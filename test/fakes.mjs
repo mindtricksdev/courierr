@@ -198,7 +198,8 @@ export async function fakeBroker({ username = 'courierr', password = 'secret', p
         } else if (p.type === 3) {
           const m = readPublish(p);
           published.push({ topic: m.topic, payload: m.payload.toString(), qos: m.qos, retain: m.retain });
-          if (m.retain) retained.set(m.topic, m.payload.toString());
+          // An empty retained message clears the topic (MQTT 3.1.1, 3.3.1.3)
+          if (m.retain) m.payload.length ? retained.set(m.topic, m.payload.toString()) : retained.delete(m.topic);
           if (m.qos === 1) s.write(packet(0x40, Buffer.from([m.id >> 8, m.id & 0xff])));
         } else if (p.type === 8) {
           const id = p.body.readUInt16BE(0);
@@ -281,9 +282,9 @@ export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, da
   const logs = [];
   const client = mqtt ?? fakeMqtt();
   const cfg = {
-    ...readConfig({ SEERR_URL: apps.seerr.url, SEERR_API_KEY: 'seerr-key', MQTT_URL: 'mqtt://courierr:secret@127.0.0.1:1', DATA_DIR: dir, SETTLE_SECONDS: '0', SEERR_PUBLIC_URL: 'https://seerr.example', JELLYFIN_PUBLIC_URL: 'https://watch.example', CLEANUP_ON_JELLYFIN_DELETE: 'true', ...env }),
+    ...readConfig({ SEERR_URL: apps.seerr.url, SEERR_API_KEY: 'seerr-key', MQTT_URL: 'mqtt://courierr:secret@127.0.0.1:1', CONFIG_DIR: dir, SETTLE_SECONDS: '0', SEERR_PUBLIC_URL: 'https://seerr.example', JELLYFIN_PUBLIC_URL: 'https://watch.example', CLEANUP_ON_JELLYFIN_DELETE: 'true', ...env }),
   };
-  const app = courierr(cfg, { mqtt: client, log: (l) => logs.push(l), commandPollMs: 5, sensorsSoonMs: 3600000, socketBackoff: [0.05], stopDelayMs: 0, ...(now ? { now } : {}) });
+  const app = courierr(cfg, { mqtt: client, log: (l) => logs.push(l), commandPollMs: 5, sensorsSoonMs: 3600000, socketBackoff: [0.05], stopDelayMs: 0, itemBatchMs: 0, ...(now ? { now } : {}) });
   if (start) await app.start();
   const t = {
     ...apps,

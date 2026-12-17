@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const file = join(process.env.DATA_DIR || '/data', 'status.json');
+const file = join(process.env.CONFIG_DIR || '/config', 'status.json');
 try {
   const s = JSON.parse(readFileSync(file, 'utf8'));
   const age = Date.now() - Date.parse(s.at);

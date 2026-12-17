@@ -1,4 +1,4 @@
-// What's new in Jellyfin's library (library.mjs tells it): "X is now available on Jellyfin", or "X is leaving soon"
+// What's new in Jellyfin's library (items.mjs hands it over, from the Webhook plugin's ItemAdded payloads): "X is now available on Jellyfin", or "X is leaving soon"
 // for a copy in Janitorr's Leaving Soon libraries. Told once per thing: a new show once (not each season and episode
 // with it), a new season of a show once, a new episode alone each; a show arriving in Leaving Soon once per season
 // (Janitorr lists seasons).
@@ -23,21 +23,16 @@ export function heads(added) {
   });
 }
 
-/** { library, notify, event, log, publicUrl(), changed() } → announce(added, { test }). */
+/** { library, notify, event, log, publicUrl(), changed() } → announce(added records, { test }). */
 export function announcer({ library, notify, event, log, publicUrl = () => '', changed = () => {} }) {
   return async function announce(added, { test = false } = {}) {
     const list = heads(added);
     if (!list.length) return [];
-    let details = new Map();
-    try {
-      details = await library.details(list.filter((r) => !r.leaving).map((r) => r.id));
-    } catch (error) {
-      log(`library: couldn't read the new items' overviews (${error.message})`);
-    }
     const out = [];
     for (const it of list) {
       const show = it.seriesId ? library.get(it.seriesId) : null;
-      const full = { ...it, year: it.year ?? show?.year, overview: details.get(it.id)?.Overview ?? '', runtimeTicks: details.get(it.id)?.RunTimeTicks ?? it.runtimeTicks };
+      // The overview and runtime came with the payload (Jellyfin's own, read when the item was told)
+      const full = { ...it, year: it.year ?? show?.year, overview: it.overview ?? '' };
       log(`jellyfin: ${it.type} "${watching(it)}" added${it.leaving ? ' (a Leaving Soon copy)' : ''}`);
       event('jellyfin', it.leaving ? 'leaving_soon' : 'item_added', { item: eventItem(it, { ids: true }) }, { test });
       out.push(await notify(it.leaving ? leavingSoon(full) : available(full, show, publicUrl()), { test }));

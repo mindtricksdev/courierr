@@ -1,42 +1,38 @@
 # Courierr
 
-What your media stack's events mean, told over MQTT. Courierr watches **Jellyfin** and **Seerr** (Jellyseerr /
-Overseerr's successor), words a message for what happened (something requested, available, leaving soon, played,
-deleted), publishes **Home Assistant sensors** for the arr stack, and, if you let it, **cleans up after a deletion in
-Jellyfin**: the movie leaves Radarr, the show leaves Sonarr, and the request leaves Seerr, so it can be asked for again.
-It never mistakes a copy (Janitorr's Leaving Soon) or an upgrade for a deletion.
+**Your arr stack's news, on MQTT, told once and told right.** Courierr watches **Jellyfin** and **Seerr** (the
+successor of Jellyseerr / Overseerr), works out what actually happened, and publishes it: ready-to-send messages, clean
+events for your automations, and **Home Assistant sensors**. When you delete something in Jellyfin, it can also
+**clean up Radarr, Sonarr and Seerr**, carefully enough that a copy or an upgrade is never mistaken for a deletion.
 
-- **Three settings.** Seerr's address and API key, and an MQTT URL. Radarr, Sonarr and Jellyfin (where they are and their
-  API keys) are read from Seerr's own settings.
-- **No inbound connections.** No port, no webhook, no Jellyfin plugin, no Jellyfin user, no media folder mounted. Courierr
-  only connects out: Jellyfin's socket and API, Seerr's API (polled every minute), Radarr's and Sonarr's APIs, the broker.
-- **No dependencies.** Plain Node 24, no packages, no build. One small image, non-root.
+Three settings, no ports, no plugins, no dependencies.
 
-```
-                 socket (activity log) + Items API ┌──────────┐  arr/notify      → your automation (phones, …)
- Jellyfin ◄────────────────────────────────────────┤          │  arr/event/…     → anything that wants to react
- Seerr    ◄──── API, polled every 60 s ─────────────┤ Courierr ├─► arr/state/…     → Home Assistant sensors (discovery)
- Radarr / Sonarr ◄── API (addresses & keys from Seerr)│          │  arr/status      online / offline (last will)
- Transmission ◄── RPC (optional: torrent count) ────┘──────────┘
-```
+## Why
 
-## What it tells
+If you run Jellyfin with Radarr, Sonarr and Seerr, you probably know these:
 
-| When | Message (`arr/notify`) | Event (`arr/event/…`) |
-|---|---|---|
-| A request is auto-approved in Seerr | "Ember Tide (2021) Requested" | `seerr/requested` |
-| It's available | "✅ Ember Tide (2021) is Now Available", with how long it took (from the request to Radarr's or Sonarr's import, not to when Seerr noticed) and who asked; `whatsapp_to` the requester | `seerr/available` |
-| A request failed / an issue was reported | "❌ … Request Failed" / "🚨 … Issue Reported" | `seerr/failed`, `seerr/issue` |
-| Something new in Jellyfin | "Ember Tide is now available on Jellyfin" (a new show once, not every episode with it) | `jellyfin/item_added` |
-| Janitorr put it in Leaving Soon | "Ember Tide is leaving soon" (per movie, per show season) | `jellyfin/leaving_soon` |
-| Someone plays something | "dan watching Far Meridian S01E01 - Pilot on TV using Android TV." (started, resumed: within 6 h of a stop of the same item by the same user, finished) | `jellyfin/playback_started`, `…_resumed`, `…_stopped` (at 0:21:00), `…_finished` |
-| A failed login, subtitles that failed | "🚨 Jellyfin Authentication Failure", "⚠️ Subtitle Download Failed" | `jellyfin/authentication_failure`, `jellyfin/subtitle_failure` |
-| Something deleted in Jellyfin (with cleanup on) | "🗑️ Ember Tide deleted": freed 2.0 GB, requested by …, Radarr: removed, Seerr: request removed | `jellyfin/item_deleted` |
+- **Notifications are scattered.** Seerr has its webhook, Jellyfin has a plugin, each arr has its own, and each speaks
+  its own format. Courierr gives you **one stream of events on MQTT** (`arr/event/...`) and **one stream of messages**
+  (`arr/notify`), already worded, for phones, Discord bridges, Node-RED or anything else that can read MQTT.
+- **Deleting in Jellyfin only half-deletes.** The file goes, but Radarr or Sonarr still has the movie or show (and may
+  download it again), and Seerr still says it's available, so nobody can request it again. With cleanup on, a real
+  deletion in Jellyfin **removes it from Radarr/Sonarr and clears the Seerr entry**, so it can be **requested again**.
+- **Copies and upgrades look like deletions.** Janitorr's *Leaving Soon* symlinks disappear, and an upgrade swaps the
+  file and gives it a new Jellyfin id. A naive script would wipe your library. Courierr waits, has Radarr/Sonarr
+  rescan, checks their history, and **does nothing when it can't be sure** ([Safety rules](#safety-rules)).
+- **Leaving Soon aware.** Works with [Janitorr](https://github.com/Schaka/janitorr): something showing up in a Leaving
+  Soon library is "leaving soon" (one message per movie or season), not "new on Jellyfin".
+- **"Available" with the real wait time.** When a request is ready, the message says who asked and **how long it
+  really took**: from the request to Radarr's or Sonarr's import, not to whenever Seerr noticed. It also carries the
+  requester, so your automation can message them directly.
+- **Playback, requests, failures.** Someone started, resumed, stopped or finished watching; a request was made,
+  became available or failed; an issue was reported; a login failed; subtitles failed to download.
+- **Home Assistant sensors with no YAML.** Shows, movies, both download queues, Seerr's requests and the latest
+  status appear on their own through MQTT discovery, as one device called **arr**.
 
-Every Seerr event also sets the **status** sensor ("Ember Tide (2021) Requested"). Messages go nowhere by themselves: an
-automation on `arr/notify` delivers them (below), or set `NOTIFY=false` and use the events only.
+## Install in a minute
 
-## Add it to an arr stack
+Add it to the compose file that already runs Seerr:
 
 ```yaml
 services:
@@ -44,127 +40,111 @@ services:
     image: ghcr.io/mindtricksdev/courierr:1
     container_name: courierr
     environment:
-      - TZ=Europe/London
       - SEERR_URL=http://seerr:5055
-      - SEERR_API_KEY=${SEERR_API_KEY}
-      - MQTT_URL=mqtt://courierr:${COURIERR_MQTT_PASSWORD}@192.168.1.10:1883
-      # Optional
-      - CLEANUP_ON_JELLYFIN_DELETE=false
-      - TRANSMISSION_URL=http://user:${TRANSMISSION_PASS}@transmission:9091
+      - SEERR_API_KEY=your-seerr-api-key # Seerr > Settings > General > API Key
+      - MQTT_URL=mqtt://user:password@192.168.1.10:1883
     volumes:
-      - ./courierr:/data
-    # A deletion being checked waits out its settle time (30 s) before a stop
-    stop_grace_period: 90s
+      - ./courierr:/config # optional, see "State"
     restart: unless-stopped
 ```
 
-Courierr must reach Radarr, Sonarr and Jellyfin **at the addresses Seerr has for them** (Seerr → Settings → Services /
-Jellyfin): put it on the same network as Seerr. `./courierr` must be writable by uid 1000.
+That's all. Radarr, Sonarr and Jellyfin (their addresses and API keys) are read from **Seerr's own settings**, so
+Courierr must reach them **at the addresses Seerr uses**: put it on the same Docker network as Seerr. Then
+`docker logs courierr` shows what it found, and Home Assistant shows a new **arr** device.
+
+To turn on the cleanup after deletions in Jellyfin, add `CLEANUP_ON_JELLYFIN_DELETE=true` (try `DRY_RUN=true` first if
+you like: everything is checked, nothing is removed, and the messages say what would have happened). When cleanup is
+on, add `stop_grace_period: 90s` so a deletion being checked can finish before the container stops.
+
+## How it fits
+
+```mermaid
+flowchart LR
+  subgraph stack [Your media stack]
+    J[Jellyfin]
+    S[Seerr]
+    RS[Radarr / Sonarr]
+  end
+  C((Courierr))
+  B[(MQTT broker)]
+  HA[Home Assistant]
+  A[Your automations]
+
+  C -- "socket: activity log<br>API: library every 30 s" --> J
+  C -- "API: requests and issues<br>every 60 s; its settings" --> S
+  C -- "API: queues, rescans,<br>cleanup" --> RS
+  C -- "arr/notify, arr/event/...,<br>arr/state/..., discovery" --> B
+  B --> HA
+  B --> A
+```
+
+Every arrow starts at Courierr: it only **connects out**. Nothing needs to reach it: no port, no webhook to set up, no
+Jellyfin plugin, no Jellyfin user, no media folder mounted. Plain Node 24, no packages, one small non-root image
+(amd64 and arm64).
+
+**Downloads in progress** are the **Radarr queue** and **Sonarr queue** sensors. They work with any download client
+(qBittorrent, Transmission, Deluge, uTorrent, SABnzbd, NZBGet...), because Radarr and Sonarr already track it for you.
 
 ## Settings
 
-| Variable | | |
+| Variable | Default | What it does |
 |---|---|---|
-| `SEERR_URL` | required | Seerr's address, `http://seerr:5055` |
-| `SEERR_API_KEY` | required | Seerr → Settings → General → API Key |
-| `MQTT_URL` | required | `mqtt://user:password@host:1883` (percent-encode special characters in the password) |
-| `CLEANUP_ON_JELLYFIN_DELETE` | `false` | `true`: a real deletion in Jellyfin removes the item from Radarr/Sonarr and Seerr (below). Off, a deletion is only an event. |
-| `TRANSMISSION_URL` | none | `http://user:password@transmission:9091`: the `torrents` sensor. Without it, no such sensor value. |
-| `MQTT_DISCOVERY` | `homeassistant` | Home Assistant's discovery prefix; `false` publishes no discovery configs (the values still go to `arr/state/…`). |
-| `NOTIFY` | `true` | `false`: no messages on `arr/notify` (events and sensors as usual). |
+| `SEERR_URL` | **required** | Seerr's address, e.g. `http://seerr:5055`. |
+| `SEERR_API_KEY` | **required** | Seerr > Settings > General > API Key. |
+| `MQTT_URL` | **required** | `mqtt://user:password@host:1883`. Percent-encode special characters in the password (`@` is `%40`). Plain MQTT only (no `mqtts://`). |
+| `CLEANUP_ON_JELLYFIN_DELETE` | `false` | `true`: a real deletion in Jellyfin removes the movie or show from Radarr/Sonarr and clears its Seerr entry ([Safety rules](#safety-rules)). `false`: a deletion is only reported (`arr/event/jellyfin/item_deleted`). |
+| `NOTIFY` | `true` | Publishes ready-to-send messages on `arr/notify`. `false`: no messages, only events and sensors (for when you'd rather word things yourself). |
+| `MQTT_DISCOVERY` | `homeassistant` | Home Assistant's MQTT discovery prefix. Change it if you changed yours; `false` publishes no discovery configs (sensor values still go to `arr/state/...`). |
+| `TZ` | `UTC` | Your time zone, for the times in messages and logs, e.g. `Europe/London`. |
 
 Advanced, rarely needed:
 
-| Variable | Default | |
+| Variable | Default | What it does |
 |---|---|---|
 | `SEERR_PUBLIC_URL` | Seerr's Application URL | Where a message's "View" button points (`https://requests.example.com`). None: no button. |
-| `JELLYFIN_PUBLIC_URL` | Seerr's Jellyfin external URL | Where posters are loaded from (`https://jellyfin.example.com`). None: no images on Jellyfin's messages. |
-| `AVAILABLE_SHORT_MESSAGE` | `"{title}" is available` | `whatsapp_message` of the available message, for a short channel. |
-| `DRY_RUN` | `false` | Every check runs, nothing is removed; the message says what would have been. |
-| `SETTLE_SECONDS` | `30` | How long a deletion must stay one before it's acted on. |
-| `SEERR_POLL_SECONDS`, `LIBRARY_POLL_SECONDS`, `SENSORS_SECONDS` | `60`, `30`, `300` | |
-| `SEERR_WEBHOOK_PORT`, `SEERR_WEBHOOK_TOKEN` | off | Take Seerr's webhook instead of polling (below). |
-| `DATA_DIR` | `/data` | |
+| `JELLYFIN_PUBLIC_URL` | Jellyfin's external URL in Seerr | Where posters in messages load from (`https://jellyfin.example.com`). None: no images. |
+| `DRY_RUN` | `false` | Every cleanup check runs, nothing is removed; the message says what would have been. |
+| `SETTLE_SECONDS` | `30` | How long something must stay gone from Jellyfin before it counts as deleted. |
+| `SEERR_POLL_SECONDS` | `60` | How often Seerr is read. |
+| `LIBRARY_POLL_SECONDS` | `30` | How often Jellyfin's library is compared. |
+| `SENSORS_SECONDS` | `300` | How often the sensors are refreshed (also soon after any event that changes them). |
+| `SEERR_WEBHOOK_PORT`, `SEERR_WEBHOOK_TOKEN` | off | Take Seerr's webhook instead of polling ([below](#how-it-gets-its-news)). |
+| `CONFIG_DIR` | `/config` | Where the state lives inside the container. |
 
-## How it gets its news
+## State
 
-**Seerr is polled** every minute: the requests changed lately, the requests still being processed, the newest issues.
-What changed becomes exactly the payload Seerr's webhook would have sent (its default JSON template:
-`notification_type` `MEDIA_AUTO_APPROVED` / `MEDIA_APPROVED` / `MEDIA_PENDING` / `MEDIA_AVAILABLE` / `MEDIA_DECLINED` /
-`MEDIA_FAILED` / `ISSUE_CREATED`, `subject`, `message`, `image`, `media`, `request`, `issue`) and goes to the same handler
-a webhook would. What was seen is kept in `/data/seerr.json`: each event is told once, a restart tells what happened
-while Courierr was stopped, and the very first poll tells nothing from before. Polling leaves Seerr's single webhook
-slot free. To use the webhook instead: set `SEERR_WEBHOOK_PORT` (and a `SEERR_WEBHOOK_TOKEN`), publish that port, point
-Seerr's webhook at `http://courierr:<port>/seerr` with the token as its Authorization header and the default payload;
-polling is then off.
+Courierr keeps a few small files in `/config`: where it is in Seerr's requests and in Jellyfin's activity log, an index
+of Jellyfin's library (so a deleted item can still be described and looked up), the last status text, and a status
+file for the health check.
 
-**Jellyfin**, with the API key Seerr has for it:
-- its **socket** (`/socket`, one outgoing connection, reconnected with backoff), subscribed to the activity log.
-  Jellyfin signals each new entry there without its content, so each signal reads the new entries from the REST
-  activity log (as does every reconnect, and every library read while the socket is down). Playback starts and stops,
-  failed logins and subtitle failures come from there. The last entry handled is kept in `/data/activity.json`.
-- its **library**, read every 30 s (one Items call: about 50 ms for 600 items). Jellyfin's socket doesn't tell an API
-  key about library changes, so Courierr keeps an index (id → name, type, year, TMDB/TVDB/IMDB ids, path, library, show
-  and season) in `/data/library.json` and compares: what's new was added, what's missing was removed (and can still be
-  described and looked up). More than 50 items (and 30%) appearing or vanishing at once is taken as Jellyfin rescanning
-  or its disk in trouble: taken in silently, nothing told, nothing removed.
-- **Leaving Soon**: a library whose name says "leaving soon" or whose folder is `leaving_soon` / `leaving-soon`
-  (Janitorr's, e.g. "Movies (Leaving Soon)"). What appears there is "leaving soon", not "available"; what leaves it is
-  never a deletion.
-- **Playback**: started / resumed / stopped / finished per user and item. Finished: Jellyfin's play count for that user
-  went up (or, without the start seen, it's played with no resume point); stopped: with the user's resume position. A
-  play read more than 10 minutes late (Courierr was stopped) is followed but not told.
+- **With a volume** on `/config` (as above), nothing is missed across restarts or recreates: whatever happened while
+  Courierr was down is reported when it starts again.
+- **Without a volume**, Courierr works just the same. Its state lives in the container, so it survives a restart, but
+  after the container is **recreated** (a new image, a changed setting) it rebuilds the library index and starts the
+  Seerr and activity cursors from "now": events from the downtime are **skipped, not replayed**, and the first start
+  reports nothing from before.
 
-**Radarr, Sonarr and Jellyfin's addresses and keys** come from Seerr (`/api/v1/settings/radarr`, `/sonarr`,
-`/jellyfin`; the default non-4K Radarr and Sonarr): read at start, every 10 minutes, and again when one of them refuses
-its key or doesn't answer (at most once a minute). A key rotated in Seerr is followed.
+The volume must be writable by uid 1000 (the image's user).
 
-## Never a copy, never a guess
+## What it tells
 
-With `CLEANUP_ON_JELLYFIN_DELETE=true`, something gone from Jellyfin's library is removed from the whole system only
-when it really was deleted:
+Example messages, with made-up titles:
 
-- **A Leaving Soon copy is never a deletion.** Janitorr's Leaving Soon libraries hold symlinks; when something leaves
-  that list its copy goes, and nothing else happens. (That's how *Glass Comet* was once "deleted".)
-- **Settled:** it must still be gone after 30 s, and Jellyfin must not have it again by then (an upgrade replaces the
-  file: Jellyfin drops the old item and adds a new one, same TMDB/TVDB id).
-- **Asked again, after a rescan:** Radarr/Sonarr rescan that one movie or show (`RescanMovie` / `RescanSeries`, waited
-  for), then are asked. **Still has a file → nothing removed** (only a copy went). A season or episode: Sonarr's episodes
-  still having files.
-- **Can't tell → nothing removed**, and the message says why (red): Radarr/Sonarr don't answer, the rescan failed or
-  didn't finish within 3 minutes, its root folder is unreachable (a disk not mounted must not read as "every file gone").
-- **Not an upgrade:** imported, upgraded or renamed in its history in the last 10 minutes → nothing removed.
-- Found in Radarr by its TMDB id (else title and year, a single match), in Sonarr by the show's TVDB id (else title and
-  year, a single match). Not known which → nothing done.
-- Then: the movie or show is removed from Radarr/Sonarr with `deleteFiles=true` (only leftovers remain: subtitles,
-  `.nfo`) and **no import exclusion**; a season or episode is **unmonitored** (so it isn't downloaded again); and the
-  **Seerr entry is deleted** so it can be requested again, only with Radarr's/Sonarr's: they had it and don't now, or
-  they didn't have it and their log says they removed it in the last 24 hours (Janitorr removes from Radarr/Sonarr
-  first, then Jellyfin drops it: re-requesting after Janitorr works).
-
-`DRY_RUN=true` runs all of it and removes nothing.
-
-## MQTT
-
-| Topic | Retained | Payload |
+| When | Message on `arr/notify` | Event |
 |---|---|---|
-| `arr/notify` | no (QoS 1) | A message, ready to send: `{ title, message, icon, color, tag, group, importance?, persistent?, image?, actions?, whatsapp_to?, whatsapp_message?, logbook?: { name, message, entity_id? } }` |
-| `arr/event/<source>/<type>` | no (QoS 1) | What happened, as JSON (fields without a value left out), with `source`, `type`, `at` |
-| `arr/state/<name>` | yes | A sensor's value: `shows`, `movies`, `sonarr_queue`, `radarr_queue`, `requests`, `requests_processing`, `torrents`, `status` |
-| `homeassistant/sensor/arr/<name>/config` | yes | Discovery: one device, **arr**; entities `sensor.arr_<name>` |
-| `arr/status` | yes | `online`, or `offline` (last will, and on stop) |
+| A request is auto-approved in Seerr | "The Glass Orchard (2024) Requested" | `seerr/requested` |
+| A request is available | "✅ The Glass Orchard (2024) is Now Available": how long it took, who asked; `whatsapp_to` the requester with `"The Glass Orchard (2024)" is ready to watch` | `seerr/available` |
+| A request failed / an issue was reported | "❌ ... Request Failed" / "🚨 ... Issue Reported" | `seerr/failed`, `seerr/issue` |
+| Something new in Jellyfin | "The Glass Orchard is now available on Jellyfin" (a new show once, not once per episode) | `jellyfin/item_added` |
+| Janitorr put it in Leaving Soon | "Harbor Lights season 2 is leaving soon" (per movie, per show season) | `jellyfin/leaving_soon` |
+| Someone plays something | "sam watching Harbor Lights S02E03 - The Tide on TV using Android TV." (started; resumed within 6 h of stopping the same item; finished) | `jellyfin/playback_started`, `..._resumed`, `..._stopped`, `..._finished` |
+| A failed login, subtitles that failed | "🚨 Jellyfin Authentication Failure", "⚠️ Subtitle Download Failed" | `jellyfin/authentication_failure`, `jellyfin/subtitle_failure` |
+| Something deleted in Jellyfin (cleanup on) | "🗑️ The Glass Orchard deleted": space freed, who requested it, "Radarr: removed, Jellyseerr: request removed" | `jellyfin/item_deleted` |
 
-The events:
+Every Seerr event also sets the **status** sensor (e.g. "The Glass Orchard (2024) Requested").
 
-| Topic | Fields |
-|---|---|
-| `arr/event/jellyfin/playback_started`, `…_resumed`, `…_stopped`, `…_finished` | `text` ("dan stopped Far Meridian S01E01 - Pilot at 21:00"), `user`, `item` `{ id, title, name, type, series, season, episode, year }`, `device`, `client`, `position` (stopped), `runtime`, `image` |
-| `arr/event/jellyfin/item_added`, `…/leaving_soon` | `item` (with `tmdb`, `imdb`, `tvdb`) |
-| `arr/event/jellyfin/item_deleted` | `item`, `outcome`: `removed`, `not_removed` (not in Radarr/Sonarr, or that failed), `copy` (a Leaving Soon copy, or Radarr/Sonarr still have its files), `not_deleted` (Jellyfin has it again, or an import/upgrade/rename a moment ago), `cant_tell`, `cleanup_off`, `unmonitored` / `not_unmonitored` (seasons, episodes: with `seasons`, `episodes`), `detail` |
-| `arr/event/jellyfin/authentication_failure`, `…/subtitle_failure` | `user`, `ip` / `item`, `provider` |
-| `arr/event/seerr/requested`, `…/available`, `…/failed`, `…/issue` | `subject`, `media_type`, `tmdb`, `tvdb`, `message`, `image`, `url`, `requester`; available also `took` ("1 h 25 min"), `took_seconds` |
-
-Delivering the messages in Home Assistant, a minimal automation:
+Messages go nowhere by themselves: something subscribed to `arr/notify` delivers them. In Home Assistant, a minimal
+automation:
 
 ```yaml
 automation:
@@ -184,20 +164,123 @@ automation:
             actions: "{{ trigger.payload_json.actions | default([]) }}"
 ```
 
+## MQTT topics
+
+| Topic | Retained | Payload |
+|---|---|---|
+| `arr/notify` | no (QoS 1) | A message, ready to send: `{ title, message, icon, color, tag, group, importance?, persistent?, image?, actions?, whatsapp_to?, whatsapp_message?, logbook?: { name, message, entity_id? } }` |
+| `arr/event/<source>/<type>` | no (QoS 1) | What happened, as JSON (empty fields left out), with `source`, `type`, `at` |
+| `arr/state/<name>` | yes | A sensor's value |
+| `homeassistant/sensor/arr/<name>/config` | yes | Discovery: one device, **arr**; entities `sensor.arr_<name>` |
+| `arr/status` | yes | `online`, or `offline` (last will, and on stop): the sensors show unavailable instead of stale numbers |
+
+The sensors:
+
+| Sensor | Value |
+|---|---|
+| `sensor.arr_shows`, `sensor.arr_movies` | Shows in Sonarr, movies in Radarr |
+| `sensor.arr_sonarr_queue`, `sensor.arr_radarr_queue` | What they're downloading or waiting to import, whatever the download client |
+| `sensor.arr_requests`, `sensor.arr_requests_processing` | Seerr's requests: all, and approved but not available yet |
+| `sensor.arr_status` | The latest thing that happened to a request |
+
+The events:
+
+| Topic | Fields |
+|---|---|
+| `arr/event/jellyfin/playback_started`, `..._resumed`, `..._stopped`, `..._finished` | `text` ("sam stopped Harbor Lights S02E03 - The Tide at 21:00"), `user`, `item` `{ id, title, name, type, series, season, episode, year }`, `device`, `client`, `position` (stopped), `runtime`, `image` |
+| `arr/event/jellyfin/item_added`, `.../leaving_soon` | `item` (with `tmdb`, `imdb`, `tvdb`) |
+| `arr/event/jellyfin/item_deleted` | `item`, `outcome`: `removed`, `not_removed` (not in Radarr/Sonarr, or removing failed), `copy` (a Leaving Soon copy, or Radarr/Sonarr still have its files), `not_deleted` (Jellyfin has it again, or an import/upgrade/rename just happened), `cant_tell`, `cleanup_off`, `unmonitored` / `not_unmonitored` (seasons, episodes: with `seasons`, `episodes`), `detail` |
+| `arr/event/jellyfin/authentication_failure`, `.../subtitle_failure` | `user`, `ip` / `item`, `provider` |
+| `arr/event/seerr/requested`, `.../available`, `.../failed`, `.../issue` | `subject`, `media_type`, `tmdb`, `tvdb`, `message`, `image`, `url`, `requester`; available also `took` ("1 h 25 min"), `took_seconds` |
+
+## Safety rules
+
+With `CLEANUP_ON_JELLYFIN_DELETE=true`, something gone from Jellyfin is removed from the rest of the stack **only when
+it really was deleted**:
+
+- **A Leaving Soon copy is never a deletion.** A library whose name says "leaving soon" or whose folder is
+  `leaving_soon` / `leaving-soon` (Janitorr's) holds symlinks; when one goes, nothing else happens.
+- **It must stay gone.** Still gone after 30 s, and Jellyfin doesn't have it again by then (an upgrade replaces the
+  file: Jellyfin drops the old item and adds a new one with the same TMDB/TVDB id).
+- **Radarr/Sonarr are asked after a rescan.** They rescan that one movie or show (and Courierr waits for it). Still
+  has a file: **nothing removed**. A season or episode: Sonarr's episodes still having files.
+- **Can't tell: nothing removed**, and the message says why: Radarr/Sonarr don't answer, the rescan failed or took more
+  than 3 minutes, or its root folder is unreachable (a disk that isn't mounted must never read as "every file gone").
+- **Not an upgrade:** imported, upgraded or renamed in the last 10 minutes: nothing removed.
+- **Only an exact match.** Found in Radarr by TMDB id (else title and year, one match only), in Sonarr by TVDB id
+  (likewise). Not sure which: nothing done.
+- **Then:** a movie or show is removed from Radarr/Sonarr with its leftover files (subtitles, `.nfo`) and **no import
+  exclusion**, so it can come back; a season or episode is **unmonitored** (so it isn't downloaded again); and the
+  **Seerr entry is cleared** so it can be requested again. Seerr is only touched along with Radarr/Sonarr: they had it
+  and don't now, or their log says they removed it in the last 24 hours (Janitorr removes from the arrs first, then
+  Jellyfin drops it, so re-requesting after Janitorr works).
+
+Courierr never deletes media itself: files are only ever removed by Radarr/Sonarr, for an item already gone from
+Jellyfin, after all the checks above.
+
+## How it gets its news
+
+**Seerr** is polled every minute: recently changed requests, requests still processing, the newest issues. Each change
+becomes exactly the payload Seerr's webhook would have sent (its default JSON: `notification_type` `MEDIA_AUTO_APPROVED`
+/ `MEDIA_APPROVED` / `MEDIA_PENDING` / `MEDIA_AVAILABLE` / `MEDIA_DECLINED` / `MEDIA_FAILED` / `ISSUE_CREATED`, `subject`,
+`message`, `image`, `media`, `request`, `issue`) and goes to the same handler the webhook would. Polling leaves Seerr's
+single webhook slot free for something else. If you'd rather push: set `SEERR_WEBHOOK_PORT` (and a
+`SEERR_WEBHOOK_TOKEN`), publish that port, point Seerr's webhook at `http://courierr:<port>/seerr` with the token as
+its Authorization header and the default payload. Polling then stops.
+
+**Jellyfin**, with the API key Seerr has for it:
+
+- Its **socket**, subscribed to the activity log: playback, failed logins and subtitle failures arrive within a second.
+  If the socket drops, the log is read over the API meanwhile and after reconnecting, so nothing is missed.
+- Its **library**, compared every 30 s (one API call, about 50 ms for 600 items). Each change becomes exactly what
+  Jellyfin's [Webhook plugin](https://github.com/jellyfin/jellyfin-plugin-webhook) would send (`NotificationType`
+  `ItemAdded` / `ItemDeleted`, `ItemId`, `ItemType`, `Name`, `Year`, `SeriesName`, `SeasonNumber`, `EpisodeNumber`,
+  `Overview`, `Provider_tmdb`, `Provider_imdb`, `Provider_tvdb`...) and goes to the same handler a webhook would. Like
+  the plugin, a new movie or show is held until Jellyfin has fetched its metadata (its provider ids), for up to
+  5 minutes. A new show's seasons and episodes are reported together, once. More than 50 items (and 30% of the
+  library) appearing or vanishing at once is taken as a rescan or a disk problem: taken in silently, nothing reported,
+  nothing removed.
+
+**Radarr and Sonarr** (their addresses and keys) come from Seerr's settings (the default non-4K servers), re-read every
+10 minutes and whenever one refuses its key, so a key rotated in Seerr is followed.
+
 ## Health and checks
 
-No port: Courierr writes `/data/status.json` every 30 s, and the image's `HEALTHCHECK` runs `node src/health.mjs`, which
-is healthy when that file is fresh and says ok: Seerr polled and Jellyfin's library read in the last 5 minutes, the
-broker connected (or within the last 10 minutes). `docker logs courierr` says everything it does, one line each.
+Courierr writes `/config/status.json` every 30 s, and the image's `HEALTHCHECK` reads it: healthy when Seerr was polled
+and Jellyfin's library read in the last 5 minutes and the broker is connected (or was, within 10 minutes).
+`docker logs courierr` shows everything it does, one line each.
 
-Trying it live, changing nothing and sending nothing:
+Try it live, changing nothing and sending nothing:
 
 ```sh
+docker exec courierr node src/check.mjs status                # its status file
 docker exec courierr node src/check.mjs services              # where Radarr, Sonarr, Jellyfin are; do they answer
 docker exec courierr node src/check.mjs deletion <jellyfin id> # what deleting that item would do (a rescan runs)
 docker exec courierr node src/check.mjs seerr <request id>     # the payload the poller makes, and the message
-docker exec courierr node src/check.mjs status
 ```
+
+## FAQ
+
+**Do I need Home Assistant?** No. Anything that reads MQTT can use the messages and events; set
+`MQTT_DISCOVERY=false` to skip the discovery configs.
+
+**Do I need the Jellyfin Webhook plugin, or a Seerr webhook?** No. Courierr reads both over their APIs. You can remove
+the plugin if Courierr was its only use.
+
+**Which download clients work?** All of them: the queue sensors come from Radarr and Sonarr.
+
+**Will it delete my files?** Only with `CLEANUP_ON_JELLYFIN_DELETE=true`, only for something you already deleted in
+Jellyfin, and only through Radarr/Sonarr after the [safety rules](#safety-rules). Start with `DRY_RUN=true` if in
+doubt.
+
+**I don't use Janitorr.** Nothing to set: without a Leaving Soon library, that part simply never triggers.
+
+**Can I change the wording?** Set `NOTIFY=false` and build your own messages from `arr/event/...`, which carry every
+fact the messages use.
+
+**Upgrading from 1.0?** Mount your state at `/config` instead of `/data` (the files are the same). `TRANSMISSION_URL`
+and `AVAILABLE_SHORT_MESSAGE` are gone: the download queues replace the torrent count, and the short message is
+`"<title>" is ready to watch`. The old `torrents` sensor is removed from Home Assistant automatically.
 
 ## Development
 

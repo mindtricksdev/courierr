@@ -7,6 +7,9 @@ import { took, titleCase } from './text.mjs';
 const HANDLED = ['MEDIA_AUTO_APPROVED', 'MEDIA_AVAILABLE', 'MEDIA_FAILED', 'ISSUE_CREATED'];
 const EVENT_NAMES = { MEDIA_AUTO_APPROVED: 'requested', MEDIA_AVAILABLE: 'available', MEDIA_FAILED: 'failed', ISSUE_CREATED: 'issue' };
 
+/** The available message for a short channel (WhatsApp): one line, the title. */
+export const shortAvailable = (title) => `"${title}" is ready to watch`;
+
 /** The fields Courierr reads, from either payload shape: Seerr's default (media.tmdbId) or a custom one (media.tmdb_id). */
 export function seerrEvent(p) {
   const media = p.media ?? {};
@@ -28,9 +31,9 @@ export function seerrEvent(p) {
 
 /**
  * { seerr, radarr, sonarr (api.mjs), notify, event, setStatus, changed, log, publicUrl() (Seerr's public address: the
- *   "View" link), availableShort ('"{title}" is available': the short message to the requester), now }.
+ *   "View" link), now }.
  */
-export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event = () => {}, setStatus = () => {}, changed = () => {}, log, publicUrl = () => '', availableShort = '"{title}" is available', now = () => Date.now() }) {
+export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event = () => {}, setStatus = () => {}, changed = () => {}, log, publicUrl = () => '', now = () => Date.now() }) {
   async function handle(payload, { test = false } = {}) {
     const ev = seerrEvent(payload);
     const what = `seerr ${ev.type} "${ev.subject}"${test ? ' (test)' : ''}`;
@@ -55,7 +58,7 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event
         message: `⏱️ ${timing}\n👤 ${ev.mediaType} req by ${requester}\n${ev.message}`,
         ...look('mdi:check-circle', '#2196F3', 'jellyseerr_available'),
         // Home Assistant sends it on WhatsApp when it has a number for the requester (the numbers stay there)
-        ...(requester ? { whatsapp_to: requester, whatsapp_message: availableShort.replaceAll('{title}', ev.subject) } : {}),
+        ...(requester ? { whatsapp_to: requester, whatsapp_message: shortAvailable(ev.subject) } : {}),
         logbook: logbook(`${titleCase(ev.mediaType)} '${ev.subject}' is now available. Fulfilled in ${timing}.`),
       };
       Object.assign(facts, { requester, took_seconds: seconds || undefined, took: timing });

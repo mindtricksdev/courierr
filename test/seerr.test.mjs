@@ -169,14 +169,13 @@ test('MEDIA_AVAILABLE → how long it took (request → Radarr import), who aske
   const t = await setup({
     seerr: (method, path) => (method === 'GET' && path === '/api/v1/movie/700101' ? [200, { mediaInfo: { requests: [{ id: 11, createdAt: '2020-01-01T00:00:00Z', requestedBy: { email: 'other@example.com' } }, { id: 12, createdAt: twoHoursAgo, requestedBy: { email: 'ana@example.com' } }] } }] : undefined),
     radarr: (method, path) => (path.startsWith('/api/v3/movie?tmdbId=700101') ? [200, [{ movieFile: { dateAdded: new Date(Date.parse(twoHoursAgo) + 85 * 60000).toISOString() } }]] : undefined),
-    env: { AVAILABLE_SHORT_MESSAGE: 's-a luat "{title}"' },
   });
   try {
     await t.app.seerr.handle(event('MEDIA_AVAILABLE'));
     const [note] = t.notes();
     assert.equal(note.title, '✅ Ember Tide (2021) is Now Available');
     assert.equal(note.message, '⏱️ 1 h 25 min\n👤 movie req by ana@example.com\nSand.');
-    assert.deepEqual([note.whatsapp_to, note.whatsapp_message], ['ana@example.com', 's-a luat "Ember Tide (2021)"']);
+    assert.deepEqual([note.whatsapp_to, note.whatsapp_message], ['ana@example.com', '"Ember Tide (2021)" is ready to watch']);
     assert.deepEqual([note.icon, note.color, note.tag, note.group, note.image], ['mdi:check-circle', '#2196F3', 'jellyseerr_available', 'jellyseerr', 'https://image.tmdb.org/tide.jpg']);
     assert.deepEqual(note.logbook, { name: 'Jellyseerr', message: "Movie 'Ember Tide (2021)' is now available. Fulfilled in 1 h 25 min.", entity_id: 'sensor.arr_status' });
     assert.deepEqual(t.mqtt.published.filter((m) => m.topic === 'arr/state/status').map((m) => [m.payload, m.retain]), [[note.title, true]]);

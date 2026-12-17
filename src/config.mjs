@@ -26,22 +26,6 @@ export function parseMqttUrl(text) {
   return { host: u.hostname, port: Number(u.port || 1883), username: decodeURIComponent(u.username), password: decodeURIComponent(u.password) };
 }
 
-/** http://user:pass@host:9091 (the RPC path /transmission/rpc is added when the URL has none). */
-export function parseTransmissionUrl(text) {
-  let u;
-  try {
-    u = new URL(text);
-  } catch {
-    throw new ConfigError('TRANSMISSION_URL is not a URL (http://user:password@transmission:9091)');
-  }
-  const user = decodeURIComponent(u.username);
-  const pass = decodeURIComponent(u.password);
-  u.username = '';
-  u.password = '';
-  if (u.pathname === '/' || u.pathname === '') u.pathname = '/transmission/rpc';
-  return { url: u.toString(), user, pass };
-}
-
 const seconds = (env, name, fallback) => {
   const v = env[name];
   if (v === undefined || v === '') return fallback * 1000;
@@ -63,15 +47,15 @@ export function readConfig(env = process.env) {
     seerr: { url: trim(need('SEERR_URL')), key: need('SEERR_API_KEY') },
     mqtt: parseMqttUrl(need('MQTT_URL')),
     cleanup: truthy(env.CLEANUP_ON_JELLYFIN_DELETE, false),
-    transmission: env.TRANSMISSION_URL ? parseTransmissionUrl(env.TRANSMISSION_URL) : null,
     // Home Assistant's discovery prefix; off: no discovery configs (the values are still published)
     discoveryPrefix: discovery === undefined || discovery === '' ? 'homeassistant' : /^(0|false|no|off)$/i.test(discovery) ? null : discovery,
+    // false: nothing on arr/notify (the events and sensors as usual)
     notify: truthy(env.NOTIFY, true),
     // Advanced (README.md): where the links in messages point, where Courierr keeps its state, a dry run
     seerrPublicUrl: trim(env.SEERR_PUBLIC_URL),
     jellyfinPublicUrl: trim(env.JELLYFIN_PUBLIC_URL),
-    availableShort: env.AVAILABLE_SHORT_MESSAGE || '"{title}" is available',
-    dataDir: env.DATA_DIR || '/data',
+    // Its state (cursors, the library index, the status file): /config, a volume or not (README.md, "State")
+    dataDir: env.CONFIG_DIR || '/config',
     dryRun: truthy(env.DRY_RUN, false),
     seerrWebhookPort: env.SEERR_WEBHOOK_PORT ? Number(env.SEERR_WEBHOOK_PORT) : null,
     seerrWebhookToken: env.SEERR_WEBHOOK_TOKEN || '',

@@ -6,6 +6,7 @@ import { outbox } from './outbox.mjs';
 import { arrSensors, AVAILABILITY } from './sensors.mjs';
 import { libraryIndex } from './library.mjs';
 import { announcer } from './added.mjs';
+import { libraryEvents } from './items.mjs';
 import { deletions } from './deletion.mjs';
 import { activityLog } from './activity.mjs';
 import { jellyfinSocket } from './socket.mjs';
@@ -13,20 +14,18 @@ import { seerrEvents } from './seerr.mjs';
 import { seerrPoller } from './seerr-poll.mjs';
 import { seerrWebhook } from './webhook.mjs';
 import { statusFile } from './status.mjs';
-import { transmission as transmissionRpc } from './transmission.mjs';
 import { VERSION } from './config.mjs';
 
 /**
  * `cfg`: readConfig()'s settings; `mqtt`: an MQTT client ({ publish, downSince }); the rest for the tests (a clock,
  * sleep, the WebSocket class, shorter timings).
  */
-export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => Date.now(), sleep, WebSocketImpl, commandPollMs, sensorsSoonMs = 15000, socketBackoff, statusEveryMs = 30000, stopDelayMs } = {}) {
+export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => Date.now(), sleep, WebSocketImpl, commandPollMs, sensorsSoonMs = 15000, socketBackoff, statusEveryMs = 30000, stopDelayMs, itemBatchMs } = {}) {
   const file = (name) => (cfg.dataDir ? join(cfg.dataDir, name) : null);
   const svc = services({ seerr: cfg.seerr, log, now });
   const publish = (topic, payload, opts) => mqtt.publish(topic, payload, opts);
   const { notify, event } = outbox({ publish, log, notify: cfg.notify, now });
-  const transmission = cfg.transmission ? transmissionRpc(cfg.transmission) : null;
-  const sensors = arrSensors({ radarr: svc.radarr, sonarr: svc.sonarr, seerr: svc.seerr, transmission, publish, log, everyMs: cfg.sensorsEveryMs, soonMs: sensorsSoonMs, stateFile: file('state.json'), discoveryPrefix: cfg.discoveryPrefix });
+  const sensors = arrSensors({ radarr: svc.radarr, sonarr: svc.sonarr, seerr: svc.seerr, publish, log, everyMs: cfg.sensorsEveryMs, soonMs: sensorsSoonMs, stateFile: file('state.json'), discoveryPrefix: cfg.discoveryPrefix });
   const jellyfinPublic = () => cfg.jellyfinPublicUrl || svc.current().jellyfin?.externalHostname?.replace(/\/+$/, '') || '';
   const seerrPublic = () => cfg.seerrPublicUrl || svc.current().main?.applicationUrl?.replace(/\/+$/, '') || '';
 
@@ -39,22 +38,15 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
     return p;
   };
 
-  let announce = null;
-  let removedItems = null;
-  const library = libraryIndex({
-    jellyfin: svc.jellyfin,
-    file: file('library.json'),
-    log,
-    now,
-    onChange: ({ added, removed }) => {
-      if (added.length) track(announce(added));
-      if (removed.length) track(removedItems.handle(removed));
-    },
-  });
-  announce = announcer({ library, notify, event, log, publicUrl: jellyfinPublic, changed: () => sensors.soon() });
-  removedItems = deletions({ radarr: svc.radarr, sonarr: svc.sonarr, seerr: svc.seerr, library, notify, event, log, cleanup: cfg.cleanup, dryRun: cfg.dryRun, settleMs: cfg.settleMs, changed: () => sensors.soon(), now, ...(sleep ? { sleep } : {}), ...(commandPollMs ? { commandPollMs } : {}) });
+  // Jellyfin's library events: library.mjs compares the library every LIBRARY_POLL_SECONDS and hands each change on as
+  // the Webhook plugin's payload (ItemAdded / ItemDeleted) to libraryItems.handle, the handler a webhook would feed
+  let libraryItems = null;
+  const library = libraryIndex({ jellyfin: svc.jellyfin, file: file('library.json'), log, now, serverUrl: jellyfinPublic, onItem: (payload) => track(libraryItems.handle(payload)) });
+  const announce = announcer({ library, notify, event, log, publicUrl: jellyfinPublic, changed: () => sensors.soon() });
+  const removedItems = deletions({ radarr: svc.radarr, sonarr: svc.sonarr, seerr: svc.seerr, library, notify, event, log, cleanup: cfg.cleanup, dryRun: cfg.dryRun, settleMs: cfg.settleMs, changed: () => sensors.soon(), now, ...(sleep ? { sleep } : {}), ...(commandPollMs ? { commandPollMs } : {}) });
+  libraryItems = libraryEvents({ library, announce, deletions: removedItems, log, now, ...(itemBatchMs !== undefined ? { batchMs: itemBatchMs } : {}) });
   const activity = activityLog({ jellyfin: svc.jellyfin, library, notify, event, log, file: file('activity.json'), publicUrl: jellyfinPublic, now, ...(sleep ? { sleep } : {}), ...(stopDelayMs !== undefined ? { stopDelayMs } : {}) });
-  const seerr = seerrEvents({ seerr: svc.seerr, radarr: svc.radarr, sonarr: svc.sonarr, notify, event, setStatus: sensors.setStatus, changed: () => sensors.soon(), log, publicUrl: seerrPublic, availableShort: cfg.availableShort, now });
+  const seerr = seerrEvents({ seerr: svc.seerr, radarr: svc.radarr, sonarr: svc.sonarr, notify, event, setStatus: sensors.setStatus, changed: () => sensors.soon(), log, publicUrl: seerrPublic, now });
   const poller = cfg.seerrWebhookPort != null ? null : seerrPoller({ seerr: svc.seerr, handle: (p) => track(seerr.handle(p)), log, file: file('seerr.json'), now });
   const webhook = cfg.seerrWebhookPort != null ? seerrWebhook({ port: cfg.seerrWebhookPort, token: cfg.seerrWebhookToken, handle: (p) => track(seerr.handle(p)), log }) : null;
   const socket = jellyfinSocket({
@@ -101,6 +93,7 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
   return {
     sensors,
     library,
+    items: libraryItems,
     activity,
     poller,
     socket,
