@@ -13,7 +13,8 @@
 //   - the Seerr entry goes only with Radarr's/Sonarr's: they had it and don't now, or (not there: Janitorr removes from
 //     Radarr/Sonarr first, then Jellyfin drops it) their log says they removed it in the last 24 hours.
 //
-// The message says who removed it: Janitorr when it was in a Leaving Soon library (library.mjs marks it `soon`), else
+// The message says who removed it: Janitorr when that very item (the movie; every season or episode that went; a whole
+// show: each of its seasons) had a copy in a Leaving Soon library (library.mjs marks it `soon`), else
 // Radarr/Sonarr by hand ("Already removed from Radarr.") or Courierr; and the space freed: Radarr's/Sonarr's size while
 // they still had it, else the library index's (Jellyfin's).
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
@@ -42,36 +43,66 @@ const folderName = (name, year) => (year ? `${name} (${year})` : name);
 /**
  * { radarr, sonarr, seerr (api.mjs), library, notify, event, log, cleanup, dryRun, settleMs, changed(), now, sleep,
  *   commandMs (how long a rescan may take), commandPollMs, file (where the checks in hand are kept) }.
- * Returns { handle(removed, { test }), resume(), stop() }.
+ * Returns { hold(removed), handle(removed, { test }), resume(), stop() }.
  *
  * A stop doesn't wait for a check: each one in hand (its settle time, the rescan) is kept in `file` from the moment it
  * starts until it's done, stop() ends them where they are, and resume() (at the next start) checks them again, with
- * what's left of their settle time. No file (no state directory): a check cut short is dropped, nothing removed.
+ * what's left of their settle time. What the library saw go is kept there even before that (hold(), called before
+ * library.json forgets it): a stop between the two (the items are gathered for a moment, items.mjs) loses nothing.
+ * No file (no state directory): a check cut short is dropped, nothing removed.
  */
 export function deletions({ radarr, sonarr, seerr, library, notify, event, log, cleanup = false, dryRun = false, settleMs = 30000, recentMs = 10 * 60000, changed = () => {}, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), commandMs = 180000, commandPollMs = 1000, file = null }) {
   const told = (it, outcome, extra = {}, test = false) => event('jellyfin', 'item_deleted', { item: eventItem(it, { ids: true }), outcome, ...extra }, { test });
 
   // The checks in hand (id → { id, kind, key, items, at }): what a stop leaves for the next start
   const pending = new Map();
+  // Gone from the library, not in a check yet (id → its record, `at` when it went): handed to handle() in a moment
+  const queued = new Map();
   const running = new Set();
   let stopping = false;
   let wake;
   const stopped = new Promise((resolve) => (wake = resolve));
+  // What the last run left (read now, so a save before resume() keeps it)
+  const left = { pending: [], queued: [] };
+  if (file) {
+    try {
+      const saved = JSON.parse(readFileSync(file, 'utf8'));
+      left.pending = saved.pending ?? [];
+      left.queued = saved.queued ?? [];
+    } catch (error) {
+      if (error.code !== 'ENOENT') log(`deletions: ${file} can't be read (${error.message}): no checks to resume`);
+    }
+    for (const e of left.pending) pending.set(e.id, e);
+    for (const r of left.queued) queued.set(r.id, r);
+  }
   function save() {
     if (!file) return;
     try {
-      writeFileSync(`${file}.tmp`, JSON.stringify({ pending: [...pending.values()] }));
+      writeFileSync(`${file}.tmp`, JSON.stringify({ pending: [...pending.values()], queued: [...queued.values()] }));
       renameSync(`${file}.tmp`, file);
     } catch (error) {
       log(`deletions: can't keep the checks in hand in ${file} (${error.message})`);
     }
   }
 
+  /** What the library saw go, kept before library.json forgets it (cleanup on; not a Leaving Soon copy). */
+  function hold(removed) {
+    if (!cleanup || !file) return;
+    const real = removed.filter((r) => !r.leaving);
+    if (!real.length) return;
+    for (const r of real) queued.set(r.id, { ...r, at: r.at ?? now() });
+    save();
+  }
+
   /** Everything removed in one read of the library: movies one by one, shows gathered (show, seasons, episodes). */
   function handle(removed, { test = false } = {}) {
     const jobs = [];
     const shows = new Map();
-    const at = now();
+    // Its settle time counts from when the library saw it go
+    const at = Math.min(now(), ...removed.map((r) => queued.get(r.id)?.at ?? Infinity));
+    // In a check from here on (kept as such when it's a real one): out of the queue, in the same save
+    let unqueued = false;
+    if (!test) for (const r of removed) unqueued = queued.delete(r.id) || unqueued;
     for (const r of removed) {
       if (r.type === 'Movie') jobs.push(check({ kind: 'movie', key: r.id, items: [r], at }, test));
       else if (['Series', 'Season', 'Episode'].includes(r.type)) {
@@ -81,6 +112,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
       }
     }
     for (const [key, items] of shows) jobs.push(check({ kind: 'show', key, items, at }, test));
+    if (unqueued) save();
     return Promise.all(jobs);
   }
 
@@ -119,24 +151,30 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
   }
   const names = (items) => [...new Set(items.map((i) => (i.type === 'Movie' || i.type === 'Series' ? `"${i.name}"` : `"${i.series}"`)))].join(', ');
 
-  /** The checks a stop cut short (the file), again: what's left of their settle time, then the rest as usual. */
+  /**
+   * The checks a stop cut short (the file), again: what's left of their settle time, then the rest as usual; and what
+   * went from the library just before the stop, before its check began (a day old at most), checked now.
+   */
   function resume() {
-    if (!file) return Promise.resolve([]);
-    let list = [];
-    try {
-      list = JSON.parse(readFileSync(file, 'utf8')).pending ?? [];
-    } catch (error) {
-      if (error.code !== 'ENOENT') log(`deletions: ${file} can't be read (${error.message}): no checks to resume`);
+    const list = left.pending.splice(0);
+    const went = left.queued.splice(0).filter((r) => queued.has(r.id));
+    const stale = went.filter((r) => now() - r.at > LATELY);
+    for (const r of stale) queued.delete(r.id);
+    const fresh_ = went.filter((r) => !stale.includes(r));
+    if (stale.length) {
+      log(`jellyfin: ${stale.length} item${stale.length > 1 ? 's' : ''} gone more than a day before this start: not checked, nothing removed`);
+      save();
     }
-    if (!list.length) return Promise.resolve([]);
-    for (const e of list) pending.set(e.id, e);
-    log(`jellyfin: ${list.length} deletion check${list.length > 1 ? 's' : ''} cut short by a stop, resumed: ${list.map((e) => names(e.items)).join(', ')}`);
-    return Promise.all(
-      list.map((e) => {
+    if (!list.length && !fresh_.length) return Promise.resolve([]);
+    if (list.length) log(`jellyfin: ${list.length} deletion check${list.length > 1 ? 's' : ''} cut short by a stop, resumed: ${list.map((e) => names(e.items)).join(', ')}`);
+    if (fresh_.length) log(`jellyfin: ${fresh_.length} item${fresh_.length > 1 ? 's' : ''} gone just before a stop, checked now: ${names(fresh_)}`);
+    return Promise.all([
+      ...list.map((e) => {
         pending.delete(e.id);
         return check({ kind: e.kind, key: e.key, items: e.items, at: e.at }, false);
       }),
-    );
+      ...(fresh_.length ? [handle(fresh_)] : []),
+    ]);
   }
 
   /** Ends the checks in hand where they are (they stay in the file). */
@@ -316,7 +354,10 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
       told(it, again.copy ? 'copy' : 'not_deleted', { detail: again.keep }, test);
       return null;
     }
-    const janitorr = !!it.soon || items.some((i) => i.soon);
+    // Janitorr's doing only when the show itself went from Leaving Soon: every season that went had its own copy there
+    // (one season leaving soon doesn't make a show deleted by hand Janitorr's)
+    const seasonsGone = items.filter((i) => i.type === 'Season' && !i.leaving);
+    const janitorr = seasonsGone.length ? seasonsGone.every((i) => i.soon) : !!it.soon;
     let removed = false;
     let by = null;
     let line;
@@ -423,10 +464,10 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
         line = `Sonarr couldn't stop monitoring ${label} (${error.message}).`;
       }
     }
-    // Janitorr's doing when every one of them was in Leaving Soon (its season or itself)
+    // Janitorr's doing when every one of them had its own copy in Leaving Soon (that season, that episode)
     const seasonItem = (n) => items.find((i) => i.type === 'Season' && i.season === n);
     const episodeItem = (e) => items.find((i) => i.type === 'Episode' && i.season === e.season && i.episode === e.episode);
-    const janitorr = gs.every((n) => seasonItem(n)?.soon || items.some((i) => i.type === 'Episode' && i.season === n && i.soon)) && ge.every((e) => episodeItem(e)?.soon || seasonItem(e.season)?.soon);
+    const janitorr = gs.every((n) => seasonItem(n)?.soon) && ge.every((e) => episodeItem(e)?.soon);
     // Sonarr's sizes while it had them, else the index's
     const seasonBytes = (n) => series.seasons?.find((s) => s.seasonNumber === n)?.statistics?.sizeOnDisk || seasonItem(n)?.size || items.filter((i) => i.type === 'Episode' && i.season === n).reduce((sum, i) => sum + (i.size ?? 0), 0);
     const bytes = gs.reduce((sum, n) => sum + seasonBytes(n), 0) + ge.reduce((sum, e) => sum + (episodeItem(e)?.size ?? 0), 0);
@@ -533,7 +574,8 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     } catch {
       // Then by the TMDB id alone
     }
-    const byPath = roots.map((root) => new RegExp(`${escape(`${root}/${folder}`)}(?:$|[/\\s"'])`));
+    // The folder itself: followed by the end of the line, a "/" or a closing quote (never a space: "/tv/Lost" isn't "/tv/Lost Girl (2010)")
+    const byPath = roots.map((root) => new RegExp(`${escape(`${root}/${folder}`)}(?:$|[/"'])`));
     const byTmdb = tmdb ? new RegExp(`^Deleted movie \\[.*\\]\\[[^\\]]*\\b${escape(String(tmdb))}\\]$`) : null;
     try {
       for (let page = 1; page <= 5; page++) {
@@ -573,6 +615,6 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     }
   }
 
-  return { handle, resume, stop };
+  return { hold, handle, resume, stop };
 }
 
