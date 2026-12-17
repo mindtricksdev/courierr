@@ -1,5 +1,5 @@
 // Courierr, wired: Seerr's settings (where Radarr, Sonarr and Jellyfin are), Jellyfin's socket and library, the Seerr
-// poller, the MQTT side. No inbound connection at all (unless SEERR_WEBHOOK_PORT asks for one).
+// poller, the MQTT side. No inbound connection at all (unless the internal seerrWebhookPort asks for one: config.mjs).
 import { join } from 'node:path';
 import { services } from './services.mjs';
 import { outbox } from './outbox.mjs';
@@ -38,7 +38,7 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
     return p;
   };
 
-  // Jellyfin's library events: library.mjs compares the library every LIBRARY_POLL_SECONDS and hands each change on as
+  // Jellyfin's library events: library.mjs compares the library every 30 s and hands each change on as
   // the Webhook plugin's payload (ItemAdded / ItemDeleted) to libraryItems.handle, the handler a webhook would feed
   let libraryItems = null;
   const library = libraryIndex({ jellyfin: svc.jellyfin, file: file('library.json'), log, now, serverUrl: jellyfinPublic, onItem: (payload) => track(libraryItems.handle(payload)) });

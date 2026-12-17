@@ -1,7 +1,7 @@
 // Jellyfin's activity log. Its socket (socket.mjs) says when there's a new entry, but not which (Jellyfin 10.9+ sends
 // ActivityLogEntry with an empty list: its listener's GetDataToSend is empty, the message is only a signal), so each
 // signal reads the new entries over REST; so does a reconnect, and every library read while the socket is down.
-// Nothing is missed, nothing told twice: the last entry handled is kept in CONFIG_DIR/activity.json (the very first
+// Nothing is missed, nothing told twice: the last entry handled is kept in /config/activity.json (the very first
 // start only notes where the log is). Entries are handled one at a time, in order:
 //   VideoPlayback, VideoPlaybackStopped   playback started / resumed / stopped / finished (playback.mjs); one read more
 //                                         than 10 minutes late is followed, not told

@@ -37,7 +37,7 @@ Add it to the compose file that already runs Seerr:
 ```yaml
 services:
   courierr:
-    image: ghcr.io/mindtricksdev/courierr:1
+    image: ghcr.io/mindtricksdev/courierr:2
     container_name: courierr
     environment:
       - SEERR_URL=http://seerr:5055
@@ -52,8 +52,9 @@ That's all. Radarr, Sonarr and Jellyfin (their addresses and API keys) are read 
 Courierr must reach them **at the addresses Seerr uses**: put it on the same Docker network as Seerr. Then
 `docker logs courierr` shows what it found, and Home Assistant shows a new **arr** device.
 
-To turn on the cleanup after deletions in Jellyfin, add `CLEANUP_ON_JELLYFIN_DELETE=true` (try `CLEANUP_DRY_RUN=true` first if
-you like: everything is checked, nothing is removed, and the messages say what would have happened). When cleanup is
+To turn on the cleanup after deletions in Jellyfin, add `CLEANUP_ON_JELLYFIN_DELETE=true` (try it with
+`CLEANUP_DRY_RUN=true` first: everything is checked, nothing is removed, and the messages say what would have
+happened; see [Try the cleanup first](#try-the-cleanup-first)). When cleanup is
 on, add `stop_grace_period: 90s` so a deletion being checked can finish before the container stops.
 
 ## How it fits
@@ -93,29 +94,30 @@ Jellyfin plugin, no Jellyfin user, no media folder mounted. Plain Node 24, no pa
 | `SEERR_API_KEY` | **required** | Seerr > Settings > General > API Key. |
 | `MQTT_URL` | **required** | `mqtt://user:password@host:1883`. Percent-encode special characters in the password (`@` is `%40`). Plain MQTT only (no `mqtts://`). |
 | `CLEANUP_ON_JELLYFIN_DELETE` | `false` | `true`: a real deletion in Jellyfin removes the movie or show from Radarr/Sonarr and clears its Seerr entry ([Safety rules](#safety-rules)). `false`: a deletion is only reported (`arr/event/jellyfin/item_deleted`). |
-| `SEND_NOTIFICATIONS` | `true` | Publishes ready-to-send messages on `arr/notify`. `false`: no messages, only events and sensors (for when you'd rather word things yourself). |
-| `CREATE_HOME_ASSISTANT_SENSORS` | `true` | Publishes Home Assistant MQTT discovery for the arr sensors (the **arr** device). `false`: no discovery configs (sensor values still go to `arr/state/...`). |
+| `CLEANUP_DRY_RUN` | `false` | With `CLEANUP_ON_JELLYFIN_DELETE=true`: a rehearsal of the cleanup ([below](#try-the-cleanup-first)). |
+| `MQTT_SEND_READABLE_NOTIFICATIONS` | `true` | Publishes ready-to-send messages on `arr/notify`. `false`: no messages, only events and sensors (for when you'd rather word things yourself). |
+| `MQTT_SYNC_HA_SENSORS` | `true` | Publishes Home Assistant MQTT discovery for the arr sensors (the **arr** device, prefix `homeassistant`). `false`: no discovery configs (sensor values still go to `arr/state/...`). |
 | `TZ` | `UTC` | Your time zone, for the times in messages and logs, e.g. `Europe/London`. |
+| `SEERR_PUBLIC_URL` | Seerr's Application URL | Where a message's "View" button points (`https://requests.example.com`), if Seerr's settings don't have it. None: no button. |
+| `JELLYFIN_PUBLIC_URL` | Jellyfin's external URL in Seerr | Where posters in messages load from (`https://jellyfin.example.com`), if Seerr's settings don't have it. None: no images. |
 
-Advanced, rarely needed:
+Nothing else is a setting: the timings (Seerr read every minute, Jellyfin's library every 30 s, a deletion confirmed
+after 30 s gone, sensors refreshed every 5 minutes) and the state directory (`/config`) are fixed. Any other variable
+is ignored.
 
-| Variable | Default | What it does |
-|---|---|---|
-| `SEERR_PUBLIC_URL` | Seerr's Application URL | Where a message's "View" button points (`https://requests.example.com`). None: no button. |
-| `JELLYFIN_PUBLIC_URL` | Jellyfin's external URL in Seerr | Where posters in messages load from (`https://jellyfin.example.com`). None: no images. |
-| `HOME_ASSISTANT_DISCOVERY_PREFIX` | `homeassistant` | Home Assistant's MQTT discovery prefix, if you changed yours. |
-| `CLEANUP_DRY_RUN` | `false` | Every cleanup check runs, nothing is removed; the message says what would have been. |
-| `JELLYFIN_DELETE_SETTLE_SECONDS` | `30` | How long something must stay gone from Jellyfin before it counts as deleted. |
-| `SEERR_POLL_SECONDS` | `60` | How often Seerr is read. |
-| `LIBRARY_POLL_SECONDS` | `30` | How often Jellyfin's library is compared. |
-| `SENSORS_REFRESH_SECONDS` | `300` | How often the sensors are refreshed (also soon after any event that changes them). |
-| `SEERR_WEBHOOK_PORT`, `SEERR_WEBHOOK_TOKEN` | off | Take Seerr's webhook instead of polling ([below](#how-it-gets-its-news)). |
-| `CONFIG_DIR` | `/config` | Where the state lives inside the container. |
+### Try the cleanup first
 
-**Renamed in 1.2**: `NOTIFY` is now `SEND_NOTIFICATIONS`, `MQTT_DISCOVERY` is `CREATE_HOME_ASSISTANT_SENSORS` (a
-prefix there becomes `HOME_ASSISTANT_DISCOVERY_PREFIX`), `DRY_RUN` is `CLEANUP_DRY_RUN`, `SETTLE_SECONDS` is
-`JELLYFIN_DELETE_SETTLE_SECONDS` and `SENSORS_SECONDS` is `SENSORS_REFRESH_SECONDS`. The old names still work in 1.x,
-with a warning in the log; they go in 2.0.
+`CLEANUP_DRY_RUN=true` (together with `CLEANUP_ON_JELLYFIN_DELETE=true`) runs the whole cleanup for real except the
+last step: every deletion in Jellyfin is checked against every [safety rule](#safety-rules), Radarr/Sonarr rescan, and
+Courierr decides everything, then **removes nothing**. The log and the message on `arr/notify` say what it **would**
+have removed (`Radarr: would be removed (dry run)`, `Jellyseerr: its entry would be removed (dry run)`). Watch a few
+deletions that way, then drop `CLEANUP_DRY_RUN` to let it act:
+
+```yaml
+    environment:
+      - CLEANUP_ON_JELLYFIN_DELETE=true
+      - CLEANUP_DRY_RUN=true # decides and reports, removes nothing; remove this line once you trust it
+```
 
 ## State
 
@@ -230,9 +232,8 @@ Jellyfin, after all the checks above.
 becomes exactly the payload Seerr's webhook would have sent (its default JSON: `notification_type` `MEDIA_AUTO_APPROVED`
 / `MEDIA_APPROVED` / `MEDIA_PENDING` / `MEDIA_AVAILABLE` / `MEDIA_DECLINED` / `MEDIA_FAILED` / `ISSUE_CREATED`, `subject`,
 `message`, `image`, `media`, `request`, `issue`) and goes to the same handler the webhook would. Polling leaves Seerr's
-single webhook slot free for something else. If you'd rather push: set `SEERR_WEBHOOK_PORT` (and a
-`SEERR_WEBHOOK_TOKEN`), publish that port, point Seerr's webhook at `http://courierr:<port>/seerr` with the token as
-its Authorization header and the default payload. Polling then stops.
+single webhook slot free for something else. (The handler is ready for a push source too, Seerr's webhook, but that
+isn't a setting: polling is how it works.)
 
 **Jellyfin**, with the API key Seerr has for it:
 
@@ -268,7 +269,7 @@ docker exec courierr node src/check.mjs seerr <request id>     # the payload the
 ## FAQ
 
 **Do I need Home Assistant?** No. Anything that reads MQTT can use the messages and events; set
-`CREATE_HOME_ASSISTANT_SENSORS=false` to skip the discovery configs.
+`MQTT_SYNC_HA_SENSORS=false` to skip the discovery configs.
 
 **Do I need the Jellyfin Webhook plugin, or a Seerr webhook?** No. Courierr reads both over their APIs. You can remove
 the plugin if Courierr was its only use.
@@ -281,10 +282,16 @@ doubt.
 
 **I don't use Janitorr.** Nothing to set: without a Leaving Soon library, that part simply never triggers.
 
-**Can I change the wording?** Set `SEND_NOTIFICATIONS=false` and build your own messages from `arr/event/...`, which carry every
+**Can I change the wording?** Set `MQTT_SEND_READABLE_NOTIFICATIONS=false` and build your own messages from `arr/event/...`, which carry every
 fact the messages use.
 
-**Upgrading from 1.0?** Mount your state at `/config` instead of `/data` (the files are the same). `TRANSMISSION_URL`
+**Upgrading from 1.x?** 2.0 removes settings, with no fallback: `SEND_NOTIFICATIONS` (or `NOTIFY`) is now
+`MQTT_SEND_READABLE_NOTIFICATIONS`, `CREATE_HOME_ASSISTANT_SENSORS` (or `MQTT_DISCOVERY`) is `MQTT_SYNC_HA_SENSORS`,
+`DRY_RUN` is `CLEANUP_DRY_RUN`. `HOME_ASSISTANT_DISCOVERY_PREFIX`, the `*_SECONDS` timings, `SEERR_WEBHOOK_PORT`/`TOKEN`
+and `CONFIG_DIR` are gone (fixed values; ignored if still set). From 1.0, also mount your state at `/config` instead of
+`/data` (the files are the same).
+
+**Upgrading from 1.0?** `TRANSMISSION_URL`
 and `AVAILABLE_SHORT_MESSAGE` are gone: the download queues replace the torrent count, and the short message is
 `"<title>" is ready to watch`. The old `torrents` sensor is removed from Home Assistant automatically.
 

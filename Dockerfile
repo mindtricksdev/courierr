@@ -3,7 +3,7 @@ FROM node:24-alpine
 WORKDIR /app
 COPY package.json LICENSE README.md ./
 COPY src ./src
-ENV NODE_ENV=production CONFIG_DIR=/config
+ENV NODE_ENV=production
 # What it remembers (the Seerr and activity cursors, the library index, the status sensor, the status file): /config,
 # owned by the image's non-root user (uid 1000). Mount a volume there to keep it across recreates; without one it lives
 # in the container (README.md, "State"). No VOLUME line on purpose: an anonymous volume would outlive a recreate unseen.

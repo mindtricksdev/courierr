@@ -7,6 +7,9 @@ export const VERSION = JSON.parse(readFileSync(new URL('../package.json', import
 /** Thrown for a setting that's missing or wrong: main.mjs says it and exits. */
 export class ConfigError extends Error {}
 
+/** Where Courierr keeps its state (fixed; mount a volume there to keep it across recreates). */
+export const DATA_DIR = '/config';
+
 const truthy = (v, fallback) => {
   if (v === undefined || v === '') return fallback;
   if (/^(1|true|yes|on)$/i.test(v)) return true;
@@ -26,40 +29,13 @@ export function parseMqttUrl(text) {
   return { host: u.hostname, port: Number(u.port || 1883), username: decodeURIComponent(u.username), password: decodeURIComponent(u.password) };
 }
 
-const seconds = (env, name, fallback) => {
-  const v = env[name];
-  if (v === undefined || v === '') return fallback * 1000;
-  const n = Number(v);
-  if (!Number.isFinite(n) || n < 0) throw new ConfigError(`${name} must be a number of seconds`);
-  return n * 1000;
-};
-
 const trim = (url) => (url ? url.replace(/\/+$/, '') : '');
 
-// Renamed in 1.2 (new name: old name). The old names still work in 1.x, with a warning in the log; gone in 2.0.
-export const RENAMED = {
-  SEND_NOTIFICATIONS: 'NOTIFY',
-  CREATE_HOME_ASSISTANT_SENSORS: 'MQTT_DISCOVERY',
-  CLEANUP_DRY_RUN: 'DRY_RUN',
-  JELLYFIN_DELETE_SETTLE_SECONDS: 'SETTLE_SECONDS',
-  SENSORS_REFRESH_SECONDS: 'SENSORS_SECONDS',
-};
-
-/** The settings, checked. `warnings`: one line per old setting name in use (main.mjs logs them). */
-export function readConfig(input = process.env) {
-  const warnings = [];
-  // The old names read as the new ones (the new one wins when both are set)
-  const env = { ...input };
-  for (const [name, old] of Object.entries(RENAMED)) {
-    if (input[old] === undefined || input[old] === '') continue;
-    warnings.push(`${old} is deprecated: use ${name}${input[name] ? ` (${old} is ignored: ${name} is set)` : ''} (README.md, "Renamed in 1.2")`);
-    if (input[name] !== undefined && input[name] !== '') continue;
-    // MQTT_DISCOVERY was the prefix or false; now a switch and HOME_ASSISTANT_DISCOVERY_PREFIX
-    if (old === 'MQTT_DISCOVERY' && !/^(0|false|no|off)$/i.test(input[old])) {
-      env[name] = 'true';
-      if (!input.HOME_ASSISTANT_DISCOVERY_PREFIX) env.HOME_ASSISTANT_DISCOVERY_PREFIX = input[old];
-    } else env[name] = input[old];
-  }
+/**
+ * The settings, checked. Only what a user needs is a setting; the timings, the state directory and the discovery
+ * prefix are fixed here. Any other variable (an old or removed setting included) is ignored.
+ */
+export function readConfig(env = process.env) {
   const need = (name) => {
     if (!env[name]) throw new ConfigError(`${name} isn't set`);
     return env[name];
@@ -75,22 +51,26 @@ export function readConfig(input = process.env) {
     seerr: { url: trim(need('SEERR_URL')), key: need('SEERR_API_KEY') },
     mqtt: parseMqttUrl(need('MQTT_URL')),
     cleanup: truthyOf('CLEANUP_ON_JELLYFIN_DELETE', false),
-    // Home Assistant's discovery prefix; null: no discovery configs (the values are still published on arr/state/...)
-    discoveryPrefix: truthyOf('CREATE_HOME_ASSISTANT_SENSORS', true) ? env.HOME_ASSISTANT_DISCOVERY_PREFIX || 'homeassistant' : null,
+    // With cleanup on: every check runs, nothing is removed; the log and the message say what would have been
+    dryRun: truthyOf('CLEANUP_DRY_RUN', false),
     // false: nothing on arr/notify (the events and sensors as usual)
-    notify: truthyOf('SEND_NOTIFICATIONS', true),
-    // Advanced (README.md): where the links in messages point, where Courierr keeps its state, a dry run
+    notify: truthyOf('MQTT_SEND_READABLE_NOTIFICATIONS', true),
+    // Home Assistant's discovery prefix; null: no discovery configs (the values are still published on arr/state/...)
+    discoveryPrefix: truthyOf('MQTT_SYNC_HA_SENSORS', true) ? 'homeassistant' : null,
+    // Where the links in messages point (else what Seerr's settings say)
     seerrPublicUrl: trim(env.SEERR_PUBLIC_URL),
     jellyfinPublicUrl: trim(env.JELLYFIN_PUBLIC_URL),
-    // Its state (cursors, the library index, the status file): /config, a volume or not (README.md, "State")
-    dataDir: env.CONFIG_DIR || '/config',
-    dryRun: truthyOf('CLEANUP_DRY_RUN', false),
-    seerrWebhookPort: env.SEERR_WEBHOOK_PORT ? Number(env.SEERR_WEBHOOK_PORT) : null,
-    seerrWebhookToken: env.SEERR_WEBHOOK_TOKEN || '',
-    seerrPollMs: seconds(env, 'SEERR_POLL_SECONDS', 60),
-    libraryPollMs: seconds(env, 'LIBRARY_POLL_SECONDS', 30),
-    settleMs: seconds(env, 'JELLYFIN_DELETE_SETTLE_SECONDS', 30),
-    sensorsEveryMs: seconds(env, 'SENSORS_REFRESH_SECONDS', 300),
-    warnings,
+    // Internal, not settings:
+    // its state (cursors, the library index, the status file): /config, a volume or not (README.md, "State")
+    dataDir: DATA_DIR,
+    // Seerr's webhook instead of polling (webhook.mjs): off; kept for a push source, not a setting
+    seerrWebhookPort: null,
+    seerrWebhookToken: '',
+    seerrPollMs: 60000,
+    libraryPollMs: 30000,
+    // How long something must stay gone from Jellyfin to count as deleted: shorter could take an upgrade or a rename
+    // (Jellyfin drops the old item, then adds the new one) for a deletion
+    settleMs: 30000,
+    sensorsEveryMs: 300000,
   };
 }

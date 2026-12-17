@@ -207,8 +207,8 @@ test("approved, failed, issue: titles, icons, colours, tags; anything else isn't
   }
 });
 
-test('the webhook stub (SEERR_WEBHOOK_PORT): the same handler, the token, and no polling', async () => {
-  const t = await setup({ env: { SEERR_WEBHOOK_PORT: '0', SEERR_WEBHOOK_TOKEN: 'tok' } });
+test('the webhook stub (internal: seerrWebhookPort): the same handler, the token, and no polling', async () => {
+  const t = await setup({ cfg: { seerrWebhookPort: 0, seerrWebhookToken: 'tok' } });
   try {
     assert.equal(t.app.poller, null);
     const port = Number(/port (\d+)/.exec(t.logs.find((l) => l.startsWith('webhook:')))[1]);

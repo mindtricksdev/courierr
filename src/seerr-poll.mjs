@@ -1,6 +1,6 @@
-// Seerr, polled (every SEERR_POLL_SECONDS, 60 by default) instead of owning its single webhook slot. Each poll reads
+// Seerr, polled (every 60 s) instead of owning its single webhook slot. Each poll reads
 // the requests changed lately (newest first), the requests still being processed, and the newest issues; it compares them
-// with what it saw before (kept in CONFIG_DIR/seerr.json) and, for what changed, makes exactly the payload Seerr's webhook
+// with what it saw before (kept in /config/seerr.json) and, for what changed, makes exactly the payload Seerr's webhook
 // would have sent (its default JSON template) and hands it to the same handler a webhook would use (seerr.mjs):
 //   a new request, approved by itself or auto-approved   MEDIA_AUTO_APPROVED (approved by someone else: MEDIA_APPROVED)
 //   a new request waiting for approval                   MEDIA_PENDING

@@ -1,6 +1,6 @@
 // Seerr's webhook, for when you'd rather give Courierr Seerr's (single) webhook slot than have it poll: off unless
-// SEERR_WEBHOOK_PORT is set, and then the poller is off. POST /seerr with Seerr's default JSON payload; with
-// SEERR_WEBHOOK_TOKEN set, Seerr must send it as its "Authorization header" (Bearer <token>, or the token alone).
+// cfg.seerrWebhookPort is set (internal, not a setting: config.mjs), and then the poller is off. POST /seerr with Seerr's default JSON payload; with
+// a token set, Seerr must send it as its "Authorization header" (Bearer <token>, or the token alone).
 // Answered at once (202), handled after, by the same handler the poller feeds.
 import { createServer } from 'node:http';
 import { timingSafeEqual, createHash } from 'node:crypto';

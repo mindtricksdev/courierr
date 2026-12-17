@@ -1,6 +1,6 @@
 {
   "name": "courierr",
-  "version": "1.2.0",
+  "version": "2.0.0",
   "description": "What Jellyfin's and Seerr's events mean for an arr stack: messages and Home Assistant sensors over MQTT, and cleanup of what was really deleted in Jellyfin. No inbound connections, no dependencies.",
   "type": "module",
   "license": "MIT",

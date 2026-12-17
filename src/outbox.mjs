@@ -4,7 +4,7 @@
 // A message:
 //   { title, message, icon, color, tag, group, importance?, persistent?, image?, actions?,
 //     whatsapp_to?: <requester's Seerr email or name>, whatsapp_message?, logbook?: { name, message, entity_id? } }
-// A test (check.mjs, test: true) or SEND_NOTIFICATIONS=false only logs the message instead of publishing it.
+// A test (check.mjs, test: true) or MQTT_SEND_READABLE_NOTIFICATIONS=false only logs the message instead of publishing it.
 
 export const TOPIC = 'arr';
 
@@ -13,7 +13,7 @@ export function outbox({ publish, log, notify: enabled = true, now = () => Date.
   async function notify(note, { test = false } = {}) {
     const who = note.whatsapp_to ? ' (and WhatsApp to the requester)' : '';
     if (test || !enabled) {
-      log(`${test ? 'test: would notify' : 'SEND_NOTIFICATIONS is off, not sent'}: "${note.title}"${who}: ${String(note.message ?? '').replaceAll('\n', ' / ')}`);
+      log(`${test ? 'test: would notify' : 'MQTT_SEND_READABLE_NOTIFICATIONS is off, not sent'}: "${note.title}"${who}: ${String(note.message ?? '').replaceAll('\n', ' / ')}`);
       return { sent: false, test, note };
     }
     publish(`${TOPIC}/notify`, clean(note), { qos: 1 });

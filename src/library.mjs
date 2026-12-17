@@ -1,8 +1,8 @@
 // Jellyfin's library, as an index Courierr keeps: every movie, show, season and episode (id → name, type, year, provider
 // ids, path, library, show and season numbers), so an item that's gone can still be described and looked up in Radarr
 // or Sonarr. Jellyfin's socket doesn't tell an API key about library changes (it sends LibraryChanged only to users'
-// sessions), so the index is read again every LIBRARY_POLL_SECONDS (one Items call, about 50 ms for 600 items) and
-// compared. It's kept in CONFIG_DIR/library.json, so what changed while Courierr was stopped is told when it starts
+// sessions), so the index is read again every 30 s (one Items call, about 50 ms for 600 items) and
+// compared. It's kept in /config/library.json, so what changed while Courierr was stopped is told when it starts
 // again; the very first read (or a start without the file) tells nothing.
 //
 // What changed becomes exactly what Jellyfin's Webhook plugin would have sent (its data object, as "Send All
