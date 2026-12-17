@@ -14,7 +14,12 @@
 //
 // Janitorr's Leaving Soon libraries (a Jellyfin library whose name says "leaving soon", or whose folder is
 // leaving_soon / leaving-soon) hold copies (symlinks) of what's about to be deleted: their items are marked `leaving`.
-// A copy going away is never a deletion.
+// A copy going away is never a deletion. Each real item a copy stands for is marked `soon` (when a copy of it was last
+// seen, kept 3 days after the copy goes: Janitorr rebuilds Leaving Soon from scratch, so the copy can go before the
+// item does), so a deletion can say Janitorr did it.
+//
+// Each movie and episode keeps its `size` (bytes, Jellyfin's MediaSources; read once per item and file, only for what's
+// new), each season and show the sum of its episodes': the space a deletion freed, even once Radarr/Sonarr forgot it.
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 
 const FIELDS = 'ProviderIds,Path,ParentId';
@@ -25,8 +30,23 @@ const MASS = { count: 50, share: 0.3 };
 // The Webhook plugin's patience for an added item without provider ids (it retries every 30 s, 10 times)
 const WAIT_READS = 10;
 const DETAILS = 'Overview,ProviderIds,Genres,Taglines,PremiereDate';
+// How long an item stays marked Leaving Soon after its copy went
+const SOON_KEPT = 3 * 86400000;
+// Sizes read for this many items per call
+const SIZE_BATCH = 100;
 
 const hasIds = (r) => !!(r && (r.tmdb || r.tvdb || r.imdb));
+
+/** What a Leaving Soon copy and its real item have in common: provider ids or name and year (a season or episode: its show's, and its numbers). */
+export function matchKeys(r, all) {
+  const of = (x, kind) => [x.tmdb && `${kind}:tmdb:${x.tmdb}`, x.tvdb && `${kind}:tvdb:${x.tvdb}`, x.imdb && `${kind}:imdb:${x.imdb}`, x.name && `${kind}:name:${x.name.toLowerCase()}|${x.year ?? ''}`].filter(Boolean);
+  if (r.type === 'Movie') return of(r, 'movie');
+  if (r.type === 'Series') return of(r, 'show');
+  const show = r.seriesId ? all.get(r.seriesId) : null;
+  if (!show || r.season == null) return [];
+  const part = r.type === 'Season' ? `:S${r.season}` : r.type === 'Episode' && r.episode != null ? `:S${r.season}E${r.episode}` : null;
+  return part ? of(show, 'show').map((k) => k + part) : [];
+}
 const pad2 = (n, w) => String(n).padStart(w, '0');
 
 /** Jellyfin's id as a .NET Guid prints it (the plugin's ItemId): 8-4-4-4-12. Other ids as they are. */
@@ -158,7 +178,61 @@ export function libraryIndex({ jellyfin, file = null, log, onItem = () => {}, se
     // Shows first, so their seasons and episodes can take their library
     const order = { Series: 0, Movie: 1, Season: 2, Episode: 3 };
     for (const it of [...list].sort((a, b) => (order[a.Type] ?? 9) - (order[b.Type] ?? 9))) next.set(it.Id, record(it, folders, it.SeriesId ? next.get(it.SeriesId) : null));
+    markLeaving(next);
+    await sizes(next);
     return next;
+  }
+
+  /** Every real item with a Leaving Soon copy now: `soon` = now; one whose copy went lately keeps its mark. */
+  function markLeaving(next) {
+    const t = now();
+    const copies = new Set();
+    for (const r of next.values()) if (r.leaving) for (const k of matchKeys(r, next)) copies.add(k);
+    for (const r of next.values()) {
+      if (r.leaving) continue;
+      const was = items.get(r.id)?.soon;
+      if (matchKeys(r, next).some((k) => copies.has(k))) r.soon = t;
+      else if (was && t - was < SOON_KEPT) r.soon = was;
+    }
+  }
+
+  /**
+   * Movies' and episodes' sizes: kept from the last read for the same file, read from Jellyfin for the rest (0: it
+   * doesn't say); seasons and shows: the sum of their episodes'. A failed read leaves them for the next one.
+   */
+  async function sizes(next) {
+    const missing = [];
+    for (const r of next.values()) {
+      if (r.leaving || (r.type !== 'Movie' && r.type !== 'Episode')) continue;
+      const was = items.get(r.id);
+      if (was?.size !== undefined && was.path === r.path) r.size = was.size;
+      else missing.push(r);
+    }
+    for (let i = 0; i < missing.length; i += SIZE_BATCH) {
+      const chunk = missing.slice(i, i + SIZE_BATCH);
+      try {
+        const list = (await jellyfin.get(`/Items?Ids=${chunk.map((r) => r.id).join(',')}&Fields=MediaSources&EnableImages=false&EnableUserData=false`))?.Items ?? [];
+        const byId = new Map(list.map((it) => [it.Id, it]));
+        for (const r of chunk) {
+          const it = byId.get(r.id);
+          if (it) r.size = (it.MediaSources ?? []).reduce((sum, m) => sum + (Number(m.Size) || 0), 0);
+        }
+      } catch (error) {
+        log(`library: couldn't read ${missing.length} item size${missing.length > 1 ? 's' : ''} (${error.message}): next time`);
+        break;
+      }
+    }
+    const sums = new Map();
+    const add = (k, n) => sums.set(k, (sums.get(k) ?? 0) + n);
+    for (const r of next.values()) {
+      if (r.type !== 'Episode' || r.leaving || !r.size) continue;
+      add(r.seriesId, r.size);
+      add(`${r.seriesId}:${r.season}`, r.size);
+    }
+    for (const r of next.values()) {
+      const n = r.type === 'Series' ? sums.get(r.id) : r.type === 'Season' ? sums.get(`${r.seriesId}:${r.season}`) : undefined;
+      if (n) r.size = n;
+    }
   }
 
   /** Jellyfin's name, id and version (the plugin's ServerId, ServerName, ServerVersion): read once. */

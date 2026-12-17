@@ -122,7 +122,8 @@ deletions that way, then drop `CLEANUP_DRY_RUN` to let it act:
 ## State
 
 Courierr keeps a few small files in `/config`: where it is in Seerr's requests and in Jellyfin's activity log, an index
-of Jellyfin's library (so a deleted item can still be described and looked up), the deletions being checked, the last
+of Jellyfin's library (so a deleted item can still be described and looked up, with its size and whether it was in
+Leaving Soon), the deletions being checked, the last
 status text, and a status file for the health check.
 
 - **With a volume** on `/config` (as above), nothing is missed across restarts or recreates: whatever happened while
@@ -153,6 +154,7 @@ Example messages, with made-up titles, as the phone shows them (title, then text
 | A failed login | **Failed Jellyfin sign-in as sam**<br>Someone tried to sign in as sam from 203.0.113.7 with the wrong password. If it wasn't them, check who has access. | High importance, stays until dismissed; a logbook entry | `jellyfin/authentication_failure` |
 | Subtitles that failed | **Subtitles for Harbor Lights S02E03 couldn't be downloaded**<br>Jellyfin couldn't download subtitles for Harbor Lights S02E03 "The Tide" from OpenSubtitles. | | `jellyfin/subtitle_failure` |
 | Something deleted in Jellyfin (cleanup on) | **The Glass Orchard was deleted**<br>Removed from Radarr. 2.1 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it. | Green when removed, grey when nothing was, red when it couldn't be checked (the text says why). A season or episode: "Harbor Lights season 2 was deleted", "Sonarr stopped monitoring season 2, so it isn't downloaded again." | `jellyfin/item_deleted` |
+| Janitorr deleted it | **The Glass Orchard was deleted**<br>Removed by Janitorr. 4.2 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it.<br><br>**Harbor Lights season 2 was deleted**<br>Removed by Janitorr. 12.0 GB freed. Sonarr stopped monitoring season 2, so it isn't downloaded again. | Janitorr's doing when it was in a Leaving Soon library (or lately was). Removed in Radarr/Sonarr by hand: "Already removed from Radarr." The space freed is Radarr's/Sonarr's size while they still had it, else Jellyfin's (kept in the library index) | `jellyfin/item_deleted` |
 
 Every Seerr event also sets the **status** sensor (e.g. "The Glass Orchard (2024) was requested").
 
@@ -203,7 +205,7 @@ The events:
 |---|---|
 | `arr/event/jellyfin/playback_started`, `..._resumed`, `..._stopped`, `..._finished` | `text` ("sam stopped Harbor Lights S02E03 - The Tide at 21:00"), `user`, `item` `{ id, title, name, type, series, season, episode, year }`, `device`, `client`, `position` (stopped), `runtime`, `image` |
 | `arr/event/jellyfin/item_added`, `.../leaving_soon` | `item` (with `tmdb`, `imdb`, `tvdb`) |
-| `arr/event/jellyfin/item_deleted` | `item`, `outcome`: `removed`, `not_removed` (not in Radarr/Sonarr, or removing failed), `copy` (a Leaving Soon copy, or Radarr/Sonarr still have its files), `not_deleted` (Jellyfin has it again, or an import/upgrade/rename just happened), `cant_tell`, `cleanup_off`, `unmonitored` / `not_unmonitored` (seasons, episodes: with `seasons`, `episodes`), `detail` |
+| `arr/event/jellyfin/item_deleted` | `item`, `outcome`: `removed`, `not_removed` (not in Radarr/Sonarr, or removing failed), `copy` (a Leaving Soon copy, or Radarr/Sonarr still have its files), `not_deleted` (Jellyfin has it again, or an import/upgrade/rename just happened), `cant_tell`, `cleanup_off`, `unmonitored` / `not_unmonitored` (seasons, episodes: with `seasons`, `episodes`), `detail`; when it went: `by` (`janitorr`, `radarr` / `sonarr`: removed there by hand, `courierr`) and `freed` (bytes) |
 | `arr/event/jellyfin/authentication_failure`, `.../subtitle_failure` | `user`, `ip` / `item`, `provider` |
 | `arr/event/seerr/requested`, `.../available`, `.../failed`, `.../issue` | `subject`, `media_type`, `tmdb`, `tvdb`, `message`, `image`, `url`, `requester`; available also `took` ("1 h 25 min"), `took_seconds` |
 
