@@ -158,10 +158,10 @@ export const FOLDERS = [
 
 /** Jellyfin items, as its API gives them. */
 export const jf = {
-  movie: (id, name, year, tmdb, { path = `/media/movies/${name} (${year})/${name} (${year}).mkv`, imdb, runtime } = {}) => ({ Id: id, Type: 'Movie', Name: name, ProductionYear: year, Path: path, ProviderIds: { Tmdb: String(tmdb), ...(imdb ? { Imdb: imdb } : {}) }, ...(runtime ? { RunTimeTicks: runtime } : {}) }),
+  movie: (id, name, year, tmdb, { path = `/media/movies/${name} (${year})/${name} (${year}).mkv`, imdb, runtime, size } = {}) => ({ Id: id, Type: 'Movie', Name: name, ProductionYear: year, Path: path, ProviderIds: { Tmdb: String(tmdb), ...(imdb ? { Imdb: imdb } : {}) }, ...(runtime ? { RunTimeTicks: runtime } : {}), ...(size ? { MediaSources: [{ Path: path, Size: size }] } : {}) }),
   series: (id, name, year, { tvdb, tmdb, path = `/media/episodes/${name} (${year})` } = {}) => ({ Id: id, Type: 'Series', Name: name, ProductionYear: year, Path: path, ProviderIds: { ...(tvdb ? { Tvdb: String(tvdb) } : {}), ...(tmdb ? { Tmdb: String(tmdb) } : {}) } }),
   season: (id, series, n) => ({ Id: id, Type: 'Season', Name: `Season ${n}`, IndexNumber: n, SeriesId: series.Id, SeriesName: series.Name, ProviderIds: {} }),
-  episode: (id, series, s, e, name, { path } = {}) => ({ Id: id, Type: 'Episode', Name: name, IndexNumber: e, ParentIndexNumber: s, SeriesId: series.Id, SeriesName: series.Name, Path: path ?? `${series.Path}/Season ${String(s).padStart(2, '0')}/${series.Name} S${s}E${e}.mkv`, ProviderIds: {} }),
+  episode: (id, series, s, e, name, { path, size } = {}) => ({ Id: id, Type: 'Episode', Name: name, IndexNumber: e, ParentIndexNumber: s, SeriesId: series.Id, SeriesName: series.Name, Path: path ?? `${series.Path}/Season ${String(s).padStart(2, '0')}/${series.Name} S${s}E${e}.mkv`, ProviderIds: {}, ...(size ? { MediaSources: [{ Size: size }] } : {}) }),
 };
 
 // ---- MQTT
