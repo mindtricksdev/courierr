@@ -1,0 +1,218 @@
+// Seerr: the poller makes Seerr's own webhook payloads, tells each event once (also across a restart), tells nothing
+// from before its first poll; the handler words them as today (timing, WhatsApp to the requester, the status sensor).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setup } from './fakes.mjs';
+import { truncate } from '../src/seerr-poll.mjs';
+
+const ANA = { id: 2, email: 'ana@example.com', displayName: 'ana' };
+const ADMIN = { id: 1, email: 'admin@example.com', displayName: 'admin' };
+const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
+
+/** A fake Seerr with requests and issues that tests change between polls. */
+function seerrState() {
+  const s = {
+    requests: [{ id: 1, status: 5, type: 'movie', createdAt: ago(60 * 24 * 30), updatedAt: ago(60 * 24 * 20), media: { mediaType: 'movie', tmdbId: 11, status: 5, status4k: 1 }, requestedBy: ANA, modifiedBy: ADMIN }],
+    issues: [],
+    movies: { 438631: { title: 'Dune', releaseDate: '2021-09-15', overview: 'Sand.', posterPath: '/dune.jpg' }, 11: { title: 'Old', releaseDate: '1999-01-01', overview: '', posterPath: null } },
+    tv: { 287296: { name: 'Honey', firstAirDate: '2026-01-01', overview: 'Bees.', posterPath: '/honey.jpg' } },
+  };
+  s.route = (method, path) => {
+    if (method !== 'GET') return undefined;
+    const u = new URL(path, 'http://x');
+    const p = u.pathname;
+    if (p === '/api/v1/request' && u.searchParams.get('filter') === 'processing') return [200, { results: s.requests.filter((r) => r.status === 2 && r.media.status < 5) }];
+    if (p === '/api/v1/request') {
+      const skip = Number(u.searchParams.get('skip'));
+      const take = Number(u.searchParams.get('take'));
+      return [200, { results: [...s.requests].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(skip, skip + take) }];
+    }
+    let m;
+    if ((m = /^\/api\/v1\/request\/(\d+)$/.exec(p))) {
+      const r = s.requests.find((x) => x.id === Number(m[1]));
+      return r ? [200, r] : [404, {}];
+    }
+    if (p === '/api/v1/issue') return [200, { results: [...s.issues].reverse() }];
+    if ((m = /^\/api\/v1\/issue\/(\d+)$/.exec(p))) return [200, s.issues.find((i) => i.id === Number(m[1]))];
+    if ((m = /^\/api\/v1\/(movie|tv)\/(\d+)$/.exec(p))) {
+      const d = (m[1] === 'movie' ? s.movies : s.tv)[m[2]];
+      if (!d) return [404, {}];
+      return [200, { ...d, mediaInfo: { requests: s.requests.filter((r) => String(r.media.tmdbId) === m[2]).map((r) => ({ id: r.id, createdAt: r.createdAt, requestedBy: r.requestedBy })) } }];
+    }
+    if (p === '/api/v1/request/count') return [200, { total: s.requests.length, processing: 0 }];
+  };
+  return s;
+}
+
+const seerrEvents = (t) => t.events().filter((e) => e.topic.startsWith('arr/event/seerr/')).map((e) => `${e.topic.slice(16)} ${e.payload.subject}`);
+
+test('the poller: the first poll tells nothing from before; then each event once (requested, available, failed, issue)', async () => {
+  const s = seerrState();
+  const t = await setup({ seerr: s.route });
+  try {
+    assert.deepEqual(seerrEvents(t), [], 'nothing from before');
+    assert.match(t.logs.join('\n'), /seerr: polling every minute from now on/);
+    // Ana asks for Dune: auto-approved
+    s.requests.push({ id: 2, status: 2, type: 'movie', createdAt: ago(0), updatedAt: ago(0), media: { mediaType: 'movie', tmdbId: 438631, status: 3, status4k: 1 }, requestedBy: ANA, modifiedBy: null });
+    await t.app.poller.poll();
+    await t.app.poller.poll();
+    await t.app.idle();
+    assert.deepEqual(seerrEvents(t), ['requested Dune (2021)']);
+    // Radarr got it, Seerr noticed: the request's media is available (the request itself not touched)
+    s.requests[1].media.status = 5;
+    await t.app.poller.poll();
+    await t.app.poller.poll();
+    await t.app.idle();
+    assert.deepEqual(seerrEvents(t), ['requested Dune (2021)', 'available Dune (2021)']);
+    const available = t.notes().find((n) => n.title === '✅ Dune (2021) is Now Available');
+    assert.equal(available.whatsapp_to, 'ana@example.com');
+    assert.deepEqual(available.actions, [{ action: 'URI', title: 'View', uri: 'https://seerr.example/movie/438631' }]);
+    // A show requested and failed; an issue reported
+    s.requests.push({ id: 3, status: 2, type: 'tv', createdAt: ago(0), updatedAt: ago(0), media: { mediaType: 'tv', tmdbId: 287296, tvdbId: 461881, status: 3 }, requestedBy: ANA, modifiedBy: ANA });
+    await t.app.poller.poll();
+    s.requests[2] = { ...s.requests[2], status: 4, updatedAt: ago(-1) };
+    s.issues.push({ id: 9, issueType: 1, status: 1, media: { mediaType: 'movie', tmdbId: 438631, status: 5 }, createdBy: ANA, comments: [{ message: 'No sound in the last scene' }] });
+    await t.app.poller.poll();
+    await t.app.poller.poll();
+    await t.app.idle();
+    assert.deepEqual(seerrEvents(t), ['requested Dune (2021)', 'available Dune (2021)', 'requested Honey (2026)', 'failed Honey (2026)', 'issue Dune (2021)']);
+    assert.equal(t.notes().at(-1).message, '🎬 Dune (2021)\n📱 Movie\n🔧 Issue reported by user\nNo sound in the last scene');
+  } finally {
+    await t.stop();
+  }
+});
+
+test("the poller's payloads are Seerr's own webhook payloads (its default template)", async () => {
+  const s = seerrState();
+  const t = await setup({ seerr: s.route });
+  try {
+    const seen = [];
+    const handle = t.app.seerr.handle;
+    t.app.seerr.handle = (p) => (seen.push(p), handle(p));
+    const r = { id: 2, status: 2, type: 'movie', createdAt: ago(0), updatedAt: ago(0), media: { mediaType: 'movie', tmdbId: 438631, tvdbId: null, status: 3, status4k: 1 }, requestedBy: ANA, modifiedBy: null };
+    const payload = await t.app.poller.payloadFor('MEDIA_AUTO_APPROVED', r);
+    assert.deepEqual(payload, {
+      notification_type: 'MEDIA_AUTO_APPROVED',
+      event: 'Movie Request Automatically Approved',
+      subject: 'Dune (2021)',
+      message: 'Sand.',
+      image: 'https://image.tmdb.org/t/p/w600_and_h900_bestv2/dune.jpg',
+      media: { media_type: 'movie', tmdbId: '438631', tvdbId: '', status: 'PROCESSING', status4k: 'UNKNOWN' },
+      request: { request_id: '2', requestedBy_email: 'ana@example.com', requestedBy_username: 'ana', requestedBy_avatar: '' },
+      issue: null,
+      comment: null,
+      extra: [],
+    });
+    assert.equal(truncate('word '.repeat(200)).length <= 500, true);
+    assert.ok(truncate('word '.repeat(200)).endsWith('word…'));
+  } finally {
+    await t.stop();
+  }
+});
+
+test('the poller survives a restart: nothing told twice, and what happened while it was stopped is told', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-seerr-'));
+  const s = seerrState();
+  try {
+    let t = await setup({ seerr: s.route, dataDir: dir });
+    s.requests.push({ id: 2, status: 2, type: 'movie', createdAt: ago(0), updatedAt: ago(0), media: { mediaType: 'movie', tmdbId: 438631, status: 3 }, requestedBy: ANA, modifiedBy: null });
+    await t.app.poller.poll();
+    await t.app.idle();
+    assert.deepEqual(seerrEvents(t), ['requested Dune (2021)']);
+    await t.stop();
+    // While stopped: Dune became available, Honey was requested (and approved by an admin: not "auto")
+    s.requests[1].media.status = 5;
+    s.requests[1].status = 5;
+    s.requests[1].updatedAt = ago(0);
+    s.requests.push({ id: 3, status: 1, type: 'tv', createdAt: ago(0), updatedAt: ago(0), media: { mediaType: 'tv', tmdbId: 287296, status: 2 }, requestedBy: ANA, modifiedBy: null });
+    t = await setup({ seerr: s.route, dataDir: dir });
+    try {
+      await t.app.poller.poll();
+      await t.app.idle();
+      assert.deepEqual(seerrEvents(t), ['available Dune (2021)'], 'Dune not requested again; Honey pending is nothing to tell');
+      s.requests[2] = { ...s.requests[2], status: 2, modifiedBy: ADMIN, updatedAt: ago(-1) };
+      await t.app.poller.poll();
+      await t.app.idle();
+      assert.deepEqual(seerrEvents(t), ['available Dune (2021)'], 'approved by an admin: MEDIA_APPROVED, which is not told (as with the webhook)');
+      assert.match(t.logs.join('\n'), /seerr MEDIA_APPROVED "Honey \(2026\)": nothing to tell/);
+    } finally {
+      await t.stop();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- the handler (the same for a webhook)
+
+const event = (type, extra = {}) => ({
+  notification_type: type,
+  subject: 'Dune (2021)',
+  message: 'Sand.',
+  image: 'https://image.tmdb.org/dune.jpg',
+  media: { media_type: 'movie', tmdbId: '438631', tvdbId: '', status: 'AVAILABLE' },
+  request: { request_id: '12', requestedBy_email: 'ana@example.com', requestedBy_username: 'ana' },
+  ...extra,
+});
+
+test('MEDIA_AVAILABLE → how long it took (request → Radarr import), who asked, WhatsApp to them, the status sensor', async () => {
+  const twoHoursAgo = new Date(Date.now() - 2 * 3600 * 1000 - 5000).toISOString();
+  const t = await setup({
+    seerr: (method, path) => (method === 'GET' && path === '/api/v1/movie/438631' ? [200, { mediaInfo: { requests: [{ id: 11, createdAt: '2020-01-01T00:00:00Z', requestedBy: { email: 'other@example.com' } }, { id: 12, createdAt: twoHoursAgo, requestedBy: { email: 'ana@example.com' } }] } }] : undefined),
+    radarr: (method, path) => (path.startsWith('/api/v3/movie?tmdbId=438631') ? [200, [{ movieFile: { dateAdded: new Date(Date.parse(twoHoursAgo) + 85 * 60000).toISOString() } }]] : undefined),
+    env: { AVAILABLE_SHORT_MESSAGE: 's-a luat "{title}"' },
+  });
+  try {
+    await t.app.seerr.handle(event('MEDIA_AVAILABLE'));
+    const [note] = t.notes();
+    assert.equal(note.title, '✅ Dune (2021) is Now Available');
+    assert.equal(note.message, '⏱️ 1 h 25 min\n👤 movie req by ana@example.com\nSand.');
+    assert.deepEqual([note.whatsapp_to, note.whatsapp_message], ['ana@example.com', 's-a luat "Dune (2021)"']);
+    assert.deepEqual([note.icon, note.color, note.tag, note.group, note.image], ['mdi:check-circle', '#2196F3', 'jellyseerr_available', 'jellyseerr', 'https://image.tmdb.org/dune.jpg']);
+    assert.deepEqual(note.logbook, { name: 'Jellyseerr', message: "Movie 'Dune (2021)' is now available. Fulfilled in 1 h 25 min.", entity_id: 'sensor.arr_status' });
+    assert.deepEqual(t.mqtt.published.filter((m) => m.topic === 'arr/state/status').map((m) => [m.payload, m.retain]), [[note.title, true]]);
+    const ev = t.events().find((e) => e.topic === 'arr/event/seerr/available');
+    assert.deepEqual([ev.payload.requester, ev.payload.took, ev.payload.took_seconds], ['ana@example.com', '1 h 25 min', 5100]);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("approved, failed, issue: titles, icons, colours, tags; anything else isn't told; a custom payload (tmdb_id) reads the same", async () => {
+  const t = await setup({});
+  try {
+    for (const type of ['MEDIA_AUTO_APPROVED', 'MEDIA_FAILED', 'ISSUE_CREATED', 'MEDIA_PENDING']) await t.app.seerr.handle(event(type));
+    await t.app.seerr.handle({ notification_type: 'MEDIA_AUTO_APPROVED', subject: 'X', media: { media_type: 'tv', tmdb_id: '5' }, request: { requested_by_username: 'bob' } });
+    const [approved, failed, issue, custom, more] = t.notes();
+    assert.equal(approved.title, 'Dune (2021) Requested');
+    assert.equal(approved.message, '👤 movie req by ana\nSand.');
+    assert.deepEqual([approved.icon, approved.color, approved.tag], ['mdi:download-circle', '#4CAF50', 'jellyseerr_approved']);
+    assert.equal(failed.title, '❌ Dune (2021) Request Failed');
+    assert.deepEqual([failed.icon, failed.color, failed.tag], ['mdi:alert-circle', '#F44336', 'jellyseerr_failed']);
+    assert.equal(issue.title, '🚨 Dune (2021) Issue Reported');
+    assert.deepEqual([issue.icon, issue.color, issue.tag], ['mdi:alert-octagon', '#FF9800', 'jellyseerr_issue']);
+    assert.equal(custom.actions[0].uri, 'https://seerr.example/tv/5');
+    assert.equal(more, undefined);
+    assert.equal(approved.whatsapp_to, undefined, 'only "available" goes to WhatsApp');
+  } finally {
+    await t.stop();
+  }
+});
+
+test('the webhook stub (SEERR_WEBHOOK_PORT): the same handler, the token, and no polling', async () => {
+  const t = await setup({ env: { SEERR_WEBHOOK_PORT: '0', SEERR_WEBHOOK_TOKEN: 'tok' } });
+  try {
+    assert.equal(t.app.poller, null);
+    const port = Number(/port (\d+)/.exec(t.logs.find((l) => l.startsWith('webhook:')))[1]);
+    const post = (auth) => fetch(`http://127.0.0.1:${port}/seerr`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: auth } : {}) }, body: JSON.stringify(event('MEDIA_AUTO_APPROVED')) });
+    assert.equal((await post('')).status, 401);
+    assert.equal((await post('Bearer tok')).status, 202);
+    await t.app.idle();
+    assert.deepEqual(t.notes().map((n) => n.title), ['Dune (2021) Requested']);
+  } finally {
+    await t.stop();
+  }
+});

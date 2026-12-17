@@ -1,0 +1,52 @@
+// The apps' APIs: JSON over HTTP. Radarr, Sonarr and Seerr take their key in X-Api-Key, Jellyfin in its Authorization
+// header. An error names the app, the method and the path (never the key, never the query). Where the app is and its key
+// can change (they're read from Seerr's settings): `target()` gives them at each call, and a refusal (401/403) asks
+// `onRefused()` to read them again, then tries once more.
+
+/**
+ * `target()` → { base, key } (or null while it isn't known); `auth`: 'x-api-key' or 'jellyfin'.
+ * Returns { name, get, post, put, del } (each resolves to the parsed JSON, or null for an empty body).
+ */
+export function api(name, target, { auth = 'x-api-key', timeout = 20000, onRefused = null } = {}) {
+  const headers = (key) => (auth === 'jellyfin' ? { Authorization: `MediaBrowser Client="Courierr", Device="Courierr", DeviceId="courierr", Version="1", Token="${key}"` } : { 'X-Api-Key': key });
+
+  async function once(method, path, body) {
+    const t = typeof target === 'function' ? target() : target;
+    if (!t?.base) throw Object.assign(new Error(`${name}: where it is isn't known yet (Seerr's settings)`), { status: 0 });
+    let response;
+    try {
+      response = await fetch(t.base + path, {
+        method,
+        headers: { ...headers(t.key ?? ''), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(timeout),
+      });
+    } catch (error) {
+      throw Object.assign(new Error(`${name} doesn't answer (${error.cause?.code ?? error.name})`), { status: 0 });
+    }
+    const text = await response.text();
+    if (!response.ok) throw Object.assign(new Error(`${name} ${method} ${path.split('?')[0]}: ${response.status}`), { status: response.status });
+    try {
+      return text ? JSON.parse(text) : null;
+    } catch {
+      throw Object.assign(new Error(`${name} ${method} ${path.split('?')[0]}: not JSON`), { status: response.status });
+    }
+  }
+
+  async function call(method, path, body) {
+    try {
+      return await once(method, path, body);
+    } catch (error) {
+      if (!onRefused || ![0, 401, 403].includes(error.status) || !(await onRefused(error))) throw error;
+      return once(method, path, body);
+    }
+  }
+
+  return {
+    name,
+    get: (path) => call('GET', path),
+    post: (path, body) => call('POST', path, body ?? {}),
+    put: (path, body) => call('PUT', path, body),
+    del: (path) => call('DELETE', path),
+  };
+}

@@ -1,0 +1,45 @@
+// What Courierr says about itself, in DATA_DIR/status.json (written every 30 s): the container's healthcheck
+// (health.mjs) reads it, so Courierr needs no port. Healthy: written in the last 2 minutes, and ok.
+//   ok   the last Seerr poll and library read succeeded within 5 minutes, and the broker is connected (or was, in the
+//        last 10 minutes: Home Assistant restarting takes a minute or two)
+import { writeFileSync, renameSync } from 'node:fs';
+
+const FRESH = 5 * 60000;
+const MQTT_GRACE = 10 * 60000;
+
+/** { file, parts: () => ({ seerrOk, libraryOk, mqttDownSince, socket, ... }), now }. */
+export function statusFile({ file, parts, log = () => {}, now = () => Date.now(), everyMs = 30000 }) {
+  let timer = null;
+  let said = '';
+  function body() {
+    const p = parts();
+    const t = now();
+    const problems = [];
+    if (p.seerrPolling && t - (p.seerrOk || 0) > FRESH) problems.push('Seerr not polled lately');
+    if (t - (p.libraryOk || 0) > FRESH) problems.push("Jellyfin's library not read lately");
+    if (p.mqttDownSince !== null && t - p.mqttDownSince > MQTT_GRACE) problems.push('not connected to the MQTT broker');
+    return { at: new Date(t).toISOString(), ok: problems.length === 0, problems, ...p };
+  }
+  function write() {
+    const b = body();
+    const now_ = b.problems.join('; ');
+    if (now_ !== said) log(now_ ? `status: ${now_}` : 'status: ok');
+    said = now_;
+    try {
+      writeFileSync(`${file}.tmp`, `${JSON.stringify(b, undefined, 1)}\n`);
+      renameSync(`${file}.tmp`, file);
+    } catch (error) {
+      log(`status: couldn't write ${file} (${error.message})`);
+    }
+    return b;
+  }
+  return {
+    body,
+    write,
+    start() {
+      timer = setInterval(write, everyMs);
+      timer.unref?.();
+    },
+    stop: () => clearInterval(timer),
+  };
+}

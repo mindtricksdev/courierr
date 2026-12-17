@@ -1,0 +1,311 @@
+// Fakes for the tests: Radarr, Sonarr and Seerr as small HTTP servers that record every call; Jellyfin with its REST
+// API and its socket (a real WebSocket endpoint, written here: no packages); an MQTT broker; and Courierr wired to them,
+// with Seerr's settings pointing at the fakes.
+import { createServer } from 'node:http';
+import { createServer as tcpServer } from 'node:net';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { courierr } from '../src/app.mjs';
+import { readConfig } from '../src/config.mjs';
+import { packetReader, readPublish, packet, matches } from '../src/mqtt.mjs';
+
+const listen = (server) => new Promise((done) => server.listen(0, '127.0.0.1', () => done(server.address().port)));
+
+/**
+ * A fake app: `route(method, path, body, headers)` answers [status, json] (undefined: 404). Every call is in `calls`
+ * as { method, path, body, key }. `route` can be replaced later (`app.route = …`).
+ */
+export async function fakeApp(route = () => undefined) {
+  const calls = [];
+  const app = { calls, route };
+  const server = createServer((req, res) => {
+    let text = '';
+    req.on('data', (c) => (text += c));
+    req.on('end', () => {
+      const body = text ? JSON.parse(text) : undefined;
+      calls.push({ method: req.method, path: req.url, body, key: req.headers['x-api-key'] });
+      const [status, json] = app.route(req.method, req.url, body, req.headers) ?? [404, { message: 'not found' }];
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(json === undefined ? '' : JSON.stringify(json));
+    });
+  });
+  const port = await listen(server);
+  return Object.assign(app, {
+    port,
+    url: `http://127.0.0.1:${port}`,
+    /** The calls that change something (not GETs, not commands: a rescan changes nothing). */
+    changes: () => calls.filter((c) => c.method !== 'GET' && !(c.method === 'POST' && c.path === '/api/v3/command' && /^Rescan/.test(c.body?.name))),
+    close: () => new Promise((done) => (server.close(done), server.closeAllConnections())),
+  });
+}
+
+// ---- Jellyfin
+
+const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+
+/** A server-side WebSocket text frame (unmasked). */
+function frame(text, opcode = 0x1) {
+  const data = Buffer.from(text);
+  const head = data.length < 126 ? Buffer.from([0x80 | opcode, data.length]) : data.length < 65536 ? Buffer.from([0x80 | opcode, 126, data.length >> 8, data.length & 0xff]) : null;
+  if (!head) throw new Error('frame too big for the fake');
+  return Buffer.concat([head, data]);
+}
+
+/** Reads the client's (masked) frames: feed(chunk) → [{ opcode, text }]. */
+function frameReader() {
+  let buf = Buffer.alloc(0);
+  return (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    const out = [];
+    for (;;) {
+      if (buf.length < 2) break;
+      let len = buf[1] & 0x7f;
+      let at = 2;
+      if (len === 126) (len = buf.readUInt16BE(2)), (at = 4);
+      else if (len === 127) (len = Number(buf.readBigUInt64BE(2))), (at = 10);
+      const masked = buf[1] & 0x80;
+      const need = at + (masked ? 4 : 0) + len;
+      if (buf.length < need) break;
+      const mask = masked ? buf.subarray(at, at + 4) : null;
+      const data = Buffer.from(buf.subarray(at + (masked ? 4 : 0), need));
+      if (mask) for (let i = 0; i < data.length; i++) data[i] ^= mask[i % 4];
+      out.push({ opcode: buf[0] & 0x0f, text: data.toString() });
+      buf = buf.subarray(need);
+    }
+    return out;
+  };
+}
+
+/**
+ * Jellyfin: `items` (its Items API, as Jellyfin's JSON: { Id, Type, Name, Path, ProviderIds, SeriesId, … }),
+ * `folders` (virtual folders), `activity` (its log, newest last), `users`, `sessions`, `userData` (itemId → UserData).
+ * Its socket takes the key in the Authorization header; `push(entries)` sends ActivityLogEntry to subscribers.
+ */
+export async function fakeJellyfin({ key = 'jellyfin-key', items = [], folders = FOLDERS, users = { u1: 'dan' } } = {}) {
+  const j = { key, items, folders, users, activity: [], sessions: [], userData: {}, calls: [], sockets: new Set(), subscribed: 0, refuse: false };
+  const authorized = (headers) => (headers.authorization ?? '').includes(`Token="${j.key}"`);
+  const server = createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    j.calls.push(`${req.method} ${u.pathname}${u.search}`);
+    const reply = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(body === undefined ? '' : JSON.stringify(body));
+    if (!authorized(req.headers)) return reply(401, {});
+    const p = u.pathname;
+    if (p === '/Library/VirtualFolders') return reply(200, j.folders);
+    if (p === '/Items') {
+      const ids = u.searchParams.get('Ids');
+      return reply(200, { Items: ids ? j.items.filter((i) => ids.split(',').includes(i.Id)) : j.items, TotalRecordCount: j.items.length });
+    }
+    let m;
+    if ((m = /^\/Items\/([^/]+)$/.exec(p))) {
+      const it = j.items.find((i) => i.Id === m[1]);
+      return it ? reply(200, { ...it, UserData: j.userData[it.Id] ?? { PlayCount: 0, PlaybackPositionTicks: 0, Played: false } }) : reply(404, {});
+    }
+    if ((m = /^\/Users\/([^/]+)$/.exec(p))) return j.users[m[1]] ? reply(200, { Id: m[1], Name: j.users[m[1]] }) : reply(404, {});
+    if (p === '/Sessions') return reply(200, j.sessions);
+    if (p === '/System/ActivityLog/Entries') return reply(200, { Items: [...j.activity].reverse(), TotalRecordCount: j.activity.length });
+    if (p === '/System/Info') return reply(200, { Version: '12.4.0' });
+    return reply(404, {});
+  });
+  server.on('upgrade', (req, socket) => {
+    if (j.refuse || !authorized(req.headers) || !req.url.startsWith('/socket')) {
+      socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      return;
+    }
+    const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + GUID).digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    const s = { socket, subscribed: false };
+    j.sockets.add(s);
+    const feed = frameReader();
+    socket.on('data', (chunk) => {
+      for (const f of feed(chunk)) {
+        if (f.opcode === 0x8) return socket.end();
+        const msg = JSON.parse(f.text);
+        if (msg.MessageType === 'ActivityLogEntryStart') (s.subscribed = true), j.subscribed++;
+      }
+    });
+    socket.on('close', () => j.sockets.delete(s));
+    socket.on('error', () => {});
+    socket.write(frame(JSON.stringify({ MessageType: 'ForceKeepAlive', Data: 60 })));
+  });
+  const port = await listen(server);
+  let nextId = 100;
+  return Object.assign(j, {
+    port,
+    url: `http://127.0.0.1:${port}`,
+    /** Adds entries to the log; sent on the socket unless `quiet` (as if the socket missed them). */
+    log(entries, { quiet = false } = {}) {
+      const list = entries.map((e) => ({ Id: ++nextId, Date: new Date().toISOString(), Severity: 'Information', ...e }));
+      j.activity.push(...list);
+      // As Jellyfin does: one signal per entry, without the entry (it's read over REST)
+      if (!quiet) for (const s of j.sockets) if (s.subscribed) for (const _ of list) s.socket.write(frame(JSON.stringify({ MessageType: 'ActivityLogEntry', Data: [] })));
+      return list;
+    },
+    /** Drops every socket (Jellyfin restarting). */
+    kick: () => j.sockets.forEach((s) => s.socket.destroy()),
+    connectedSockets: () => [...j.sockets].filter((s) => s.subscribed).length,
+    close: () => new Promise((done) => (j.sockets.forEach((s) => s.socket.destroy()), server.close(done), server.closeAllConnections())),
+  });
+}
+
+export const FOLDERS = [
+  { Name: 'Movies', ItemId: 'lib-movies', CollectionType: 'movies', Locations: ['/media/movies'] },
+  { Name: 'Shows', ItemId: 'lib-shows', CollectionType: 'tvshows', Locations: ['/media/episodes'] },
+  { Name: 'Movies (Leaving Soon)', ItemId: 'lib-ls-movies', CollectionType: 'movies', Locations: ['/data/leaving_soon/movies/media'] },
+  { Name: 'Shows (Leaving Soon)', ItemId: 'lib-ls-shows', CollectionType: 'tvshows', Locations: ['/data/leaving_soon/tv/media'] },
+];
+
+/** Jellyfin items, as its API gives them. */
+export const jf = {
+  movie: (id, name, year, tmdb, { path = `/media/movies/${name} (${year})/${name} (${year}).mkv`, imdb, runtime } = {}) => ({ Id: id, Type: 'Movie', Name: name, ProductionYear: year, Path: path, ProviderIds: { Tmdb: String(tmdb), ...(imdb ? { Imdb: imdb } : {}) }, ...(runtime ? { RunTimeTicks: runtime } : {}) }),
+  series: (id, name, year, { tvdb, tmdb, path = `/media/episodes/${name} (${year})` } = {}) => ({ Id: id, Type: 'Series', Name: name, ProductionYear: year, Path: path, ProviderIds: { ...(tvdb ? { Tvdb: String(tvdb) } : {}), ...(tmdb ? { Tmdb: String(tmdb) } : {}) } }),
+  season: (id, series, n) => ({ Id: id, Type: 'Season', Name: `Season ${n}`, IndexNumber: n, SeriesId: series.Id, SeriesName: series.Name, ProviderIds: {} }),
+  episode: (id, series, s, e, name, { path } = {}) => ({ Id: id, Type: 'Episode', Name: name, IndexNumber: e, ParentIndexNumber: s, SeriesId: series.Id, SeriesName: series.Name, Path: path ?? `${series.Path}/Season ${String(s).padStart(2, '0')}/${series.Name} S${s}E${e}.mkv`, ProviderIds: {} }),
+};
+
+// ---- MQTT
+
+/** A broker that takes one user, keeps retained messages, records every PUBLISH, answers pings. */
+export async function fakeBroker({ username = 'courierr', password = 'secret', port = 0 } = {}) {
+  const published = [];
+  const retained = new Map();
+  const clients = new Set();
+  const logins = [];
+  const server = tcpServer((s) => {
+    clients.add(s);
+    const feed = packetReader();
+    s.on('close', () => clients.delete(s));
+    s.on('error', () => {});
+    s.on('data', (chunk) => {
+      for (const p of feed(chunk)) {
+        if (p.type === 1) {
+          let at = 2 + p.body.readUInt16BE(0) + 1;
+          const flags = p.body[at];
+          at += 3;
+          const read = () => {
+            const n = p.body.readUInt16BE(at);
+            const v = p.body.subarray(at + 2, at + 2 + n).toString();
+            at += 2 + n;
+            return v;
+          };
+          const login = { clientId: read() };
+          if (flags & 0x04) login.will = { topic: read(), payload: read() };
+          if (flags & 0x80) login.username = read();
+          if (flags & 0x40) login.password = read();
+          logins.push(login);
+          s.write(Buffer.from([0x20, 2, 0, login.username === username && login.password === password ? 0 : 5]));
+        } else if (p.type === 3) {
+          const m = readPublish(p);
+          published.push({ topic: m.topic, payload: m.payload.toString(), qos: m.qos, retain: m.retain });
+          if (m.retain) retained.set(m.topic, m.payload.toString());
+          if (m.qos === 1) s.write(packet(0x40, Buffer.from([m.id >> 8, m.id & 0xff])));
+        } else if (p.type === 8) {
+          const id = p.body.readUInt16BE(0);
+          const n = p.body.readUInt16BE(2);
+          const filter = p.body.subarray(4, 4 + n).toString();
+          s.write(packet(0x90, Buffer.from([id >> 8, id & 0xff, 1])));
+          for (const [topic, payload] of retained) {
+            if (!matches(filter, topic)) continue;
+            const t = Buffer.from(topic);
+            s.write(packet(0x31, Buffer.from([t.length >> 8, t.length & 0xff]), t, Buffer.from(payload)));
+          }
+        } else if (p.type === 12) s.write(Buffer.from([0xd0, 0]));
+      }
+    });
+  });
+  await new Promise((done) => server.listen(port, '127.0.0.1', done));
+  return {
+    port: server.address().port,
+    published,
+    retained,
+    logins,
+    kick: () => clients.forEach((c) => c.destroy()),
+    close: () => new Promise((done) => (clients.forEach((c) => c.destroy()), server.close(done))),
+  };
+}
+
+/** An MQTT client that only records: published = [{ topic, payload (parsed when JSON), qos, retain }]. */
+export function fakeMqtt() {
+  const published = [];
+  return {
+    published,
+    publish(topic, payload, { qos = 0, retain = false } = {}) {
+      let body = Buffer.isBuffer(payload) ? payload.toString() : typeof payload === 'string' ? payload : JSON.stringify(payload);
+      try {
+        body = JSON.parse(body);
+      } catch {
+        // A plain value (a sensor's state)
+      }
+      published.push({ topic, payload: body, qos, retain });
+    },
+    downSince: () => null,
+  };
+}
+
+export const until = async (what, ms = 4000) => {
+  const deadline = Date.now() + ms;
+  while (!(await what())) {
+    if (Date.now() > deadline) throw new Error('timed out');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+};
+
+/** Radarr's rescan: a command, completed when asked about. */
+export const command = (method, path, body, { status = 'completed' } = {}) => {
+  if (method === 'POST' && path === '/api/v3/command') return [201, { id: 42, name: body.name, status: 'queued' }];
+  if (method === 'GET' && path === '/api/v3/command/42') return [200, { id: 42, status }];
+};
+
+/**
+ * Courierr with fakes. `radarr`, `sonarr`, `seerr`: routes; `jellyfin`: fakeJellyfin options; `env`: more settings.
+ * Seerr's settings point at the fake Radarr, Sonarr and Jellyfin. Returns everything, plus helpers and stop().
+ */
+export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, dataDir, mqtt, start = true, now } = {}) {
+  const apps = { radarr: await fakeApp(radarr), sonarr: await fakeApp(sonarr) };
+  const jelly = await fakeJellyfin(jellyfin);
+  const host = (a) => ({ hostname: '127.0.0.1', port: a.port, useSsl: false });
+  const settings = {
+    '/api/v1/settings/radarr': [{ name: 'Radarr', ...host(apps.radarr), apiKey: 'radarr-key', isDefault: true, is4k: false, id: 0 }],
+    '/api/v1/settings/sonarr': [{ name: 'Sonarr', ...host(apps.sonarr), baseUrl: '', apiKey: 'sonarr-key', isDefault: true, is4k: false, id: 0 }],
+    '/api/v1/settings/jellyfin': { name: 'J', ip: '127.0.0.1', port: jelly.port, useSsl: false, urlBase: '', externalHostname: '', apiKey: jelly.key },
+    '/api/v1/settings/main': { applicationUrl: '' },
+  };
+  const seerrRoute = seerr ?? (() => undefined);
+  apps.seerr = await fakeApp((method, path, body) => (method === 'GET' && settings[path] ? [200, settings[path]] : seerrRoute(method, path, body)));
+  apps.seerr.settings = settings;
+  apps.seerr.userRoute = seerrRoute;
+  const dir = dataDir ?? mkdtempSync(join(tmpdir(), 'courierr-'));
+  const logs = [];
+  const client = mqtt ?? fakeMqtt();
+  const cfg = {
+    ...readConfig({ SEERR_URL: apps.seerr.url, SEERR_API_KEY: 'seerr-key', MQTT_URL: 'mqtt://courierr:secret@127.0.0.1:1', DATA_DIR: dir, SETTLE_SECONDS: '0', SEERR_PUBLIC_URL: 'https://seerr.example', JELLYFIN_PUBLIC_URL: 'https://watch.example', CLEANUP_ON_JELLYFIN_DELETE: 'true', ...env }),
+  };
+  const app = courierr(cfg, { mqtt: client, log: (l) => logs.push(l), commandPollMs: 5, sensorsSoonMs: 3600000, socketBackoff: [0.05], stopDelayMs: 0, ...(now ? { now } : {}) });
+  if (start) await app.start();
+  const t = {
+    ...apps,
+    jellyfin: jelly,
+    app,
+    cfg,
+    dir,
+    logs,
+    mqtt: client,
+    /** The messages sent (arr/notify). */
+    notes: () => (client.published ?? []).filter((m) => m.topic === 'arr/notify').map((m) => m.payload),
+    /** The events told (arr/event/…): [{ topic, payload }]. */
+    events: () => (client.published ?? []).filter((m) => m.topic.startsWith('arr/event/')).map(({ topic, payload }) => ({ topic, payload })),
+    /** The library read again (as the timer would), and whatever followed handled. */
+    async rescan() {
+      await app.library.refresh();
+      await app.idle();
+    },
+    async stop({ keep = false } = {}) {
+      await app.stop();
+      await app.idle();
+      await Promise.all([apps.radarr.close(), apps.sonarr.close(), apps.seerr.close(), jelly.close()]);
+      if (!keep && !dataDir) rmSync(dir, { recursive: true, force: true });
+    },
+  };
+  return t;
+}
