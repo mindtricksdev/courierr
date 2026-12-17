@@ -262,7 +262,16 @@ export const command = (method, path, body, { status = 'completed' } = {}) => {
  * Courierr with fakes. `radarr`, `sonarr`, `seerr`: routes; `jellyfin`: fakeJellyfin options; `env`: more settings.
  * Seerr's settings point at the fake Radarr, Sonarr and Jellyfin. Returns everything, plus helpers and stop().
  */
-export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, cfg: override = {}, dataDir, mqtt, start = true, now } = {}) {
+/** A published message: exactly a notify action's data (title, message, data; nothing else at the top), flattened. */
+export function flat(call) {
+  const extra = Object.keys(call).filter((k) => !['title', 'message', 'data'].includes(k));
+  if (extra.length) throw new Error(`arr/notify: ${extra.join(', ')} at the top level`);
+  if (typeof call.message !== 'string' || !call.message) throw new Error('arr/notify: no message (a notify action needs one)');
+  if (call.data?.icon) throw new Error('arr/notify: icon is notification_icon');
+  return { title: call.title, message: call.message, ...call.data, icon: call.data?.notification_icon };
+}
+
+export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, cfg: override = {}, dataDir, mqtt, start = true, now, sleep } = {}) {
   const apps = { radarr: await fakeApp(radarr), sonarr: await fakeApp(sonarr) };
   const jelly = await fakeJellyfin(jellyfin);
   // Its log's dates on the test's clock
@@ -288,7 +297,7 @@ export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, cf
     settleMs: 0,
     ...override,
   };
-  const app = courierr(cfg, { mqtt: client, log: (l) => logs.push(l), commandPollMs: 5, sensorsSoonMs: 3600000, socketBackoff: [0.05], stopDelayMs: 0, itemBatchMs: 0, ...(now ? { now } : {}) });
+  const app = courierr(cfg, { mqtt: client, log: (l) => logs.push(l), commandPollMs: 5, sensorsSoonMs: 3600000, socketBackoff: [0.05], stopDelayMs: 0, itemBatchMs: 0, ...(now ? { now } : {}), ...(sleep ? { sleep } : {}) });
   if (start) await app.start();
   const t = {
     ...apps,
@@ -298,8 +307,10 @@ export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, cf
     dir,
     logs,
     mqtt: client,
-    /** The messages sent (arr/notify). */
-    notes: () => (client.published ?? []).filter((m) => m.topic === 'arr/notify').map((m) => m.payload),
+    /** The messages sent (arr/notify), each checked to be a notify action's data, then flattened for reading: { title, message, ...data, icon }. */
+    notes: () => (client.published ?? []).filter((m) => m.topic === 'arr/notify').map((m) => flat(m.payload)),
+    /** The messages as published: { title, message, data }. */
+    calls: () => (client.published ?? []).filter((m) => m.topic === 'arr/notify').map((m) => m.payload),
     /** The events told (arr/event/…): [{ topic, payload }]. */
     events: () => (client.published ?? []).filter((m) => m.topic.startsWith('arr/event/')).map(({ topic, payload }) => ({ topic, payload })),
     /** The library read again (as the timer would), and whatever followed handled. */

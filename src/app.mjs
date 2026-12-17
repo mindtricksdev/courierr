@@ -43,7 +43,7 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
   let libraryItems = null;
   const library = libraryIndex({ jellyfin: svc.jellyfin, file: file('library.json'), log, now, serverUrl: jellyfinPublic, onItem: (payload) => track(libraryItems.handle(payload)) });
   const announce = announcer({ library, notify, event, log, publicUrl: jellyfinPublic, changed: () => sensors.soon() });
-  const removedItems = deletions({ radarr: svc.radarr, sonarr: svc.sonarr, seerr: svc.seerr, library, notify, event, log, cleanup: cfg.cleanup, dryRun: cfg.dryRun, settleMs: cfg.settleMs, changed: () => sensors.soon(), now, ...(sleep ? { sleep } : {}), ...(commandPollMs ? { commandPollMs } : {}) });
+  const removedItems = deletions({ radarr: svc.radarr, sonarr: svc.sonarr, seerr: svc.seerr, library, notify, event, log, cleanup: cfg.cleanup, dryRun: cfg.dryRun, settleMs: cfg.settleMs, changed: () => sensors.soon(), now, ...(sleep ? { sleep } : {}), ...(commandPollMs ? { commandPollMs } : {}), file: file('deletions.json') });
   libraryItems = libraryEvents({ library, announce, deletions: removedItems, log, now, ...(itemBatchMs !== undefined ? { batchMs: itemBatchMs } : {}) });
   const activity = activityLog({ jellyfin: svc.jellyfin, library, notify, event, log, file: file('activity.json'), publicUrl: jellyfinPublic, now, ...(sleep ? { sleep } : {}), ...(stopDelayMs !== undefined ? { stopDelayMs } : {}) });
   const seerr = seerrEvents({ seerr: svc.seerr, radarr: svc.radarr, sonarr: svc.sonarr, notify, event, setStatus: sensors.setStatus, changed: () => sensors.soon(), log, publicUrl: seerrPublic, now });
@@ -110,6 +110,8 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
       if (mqtt.connected?.()) sensors.announce();
       sensors.start();
       await quietly('library', () => library.refresh());
+      // Deletions a stop cut short in their check: checked again (what's left of their settle time first)
+      track(removedItems.resume());
       await quietly('activity', () => activity.catchUp());
       socket.start();
       if (poller) await quietly('seerr', () => poller.poll());
@@ -130,6 +132,8 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
       while (busy.size) await Promise.all([...busy]);
     },
     async stop() {
+      // A deletion being checked isn't waited for: it's kept in /config and resumed at the next start
+      removedItems.stop();
       for (const t of timers) clearInterval(t);
       sensors.stop();
       svc.stop();

@@ -54,8 +54,8 @@ Courierr must reach them **at the addresses Seerr uses**: put it on the same Doc
 
 To turn on the cleanup after deletions in Jellyfin, add `CLEANUP_ON_JELLYFIN_DELETE=true` (try it with
 `CLEANUP_DRY_RUN=true` first: everything is checked, nothing is removed, and the messages say what would have
-happened; see [Try the cleanup first](#try-the-cleanup-first)). When cleanup is
-on, add `stop_grace_period: 90s` so a deletion being checked can finish before the container stops.
+happened; see [Try the cleanup first](#try-the-cleanup-first)). A deletion being checked when the container stops
+isn't lost: it's kept in `/config` and checked again when Courierr starts (see [State](#state)).
 
 ## How it fits
 
@@ -110,7 +110,7 @@ is ignored.
 `CLEANUP_DRY_RUN=true` (together with `CLEANUP_ON_JELLYFIN_DELETE=true`) runs the whole cleanup for real except the
 last step: every deletion in Jellyfin is checked against every [safety rule](#safety-rules), Radarr/Sonarr rescan, and
 Courierr decides everything, then **removes nothing**. The log and the message on `arr/notify` say what it **would**
-have removed (`Radarr: would be removed (dry run)`, `Jellyseerr: its entry would be removed (dry run)`). Watch a few
+have removed ("Radarr would remove it (dry run). Its Seerr entry would be removed (dry run)."). Watch a few
 deletions that way, then drop `CLEANUP_DRY_RUN` to let it act:
 
 ```yaml
@@ -122,37 +122,46 @@ deletions that way, then drop `CLEANUP_DRY_RUN` to let it act:
 ## State
 
 Courierr keeps a few small files in `/config`: where it is in Seerr's requests and in Jellyfin's activity log, an index
-of Jellyfin's library (so a deleted item can still be described and looked up), the last status text, and a status
-file for the health check.
+of Jellyfin's library (so a deleted item can still be described and looked up), the deletions being checked, the last
+status text, and a status file for the health check.
 
 - **With a volume** on `/config` (as above), nothing is missed across restarts or recreates: whatever happened while
-  Courierr was down is reported when it starts again.
+  Courierr was down is reported when it starts again. A deletion that was being checked when it stopped (its 30 s wait,
+  the rescan) is checked again on start, waiting only what was left of the 30 s, so a stop never has to wait for one
+  and needs no `stop_grace_period`.
 - **Without a volume**, Courierr works just the same. Its state lives in the container, so it survives a restart, but
   after the container is **recreated** (a new image, a changed setting) it rebuilds the library index and starts the
   Seerr and activity cursors from "now": events from the downtime are **skipped, not replayed**, and the first start
-  reports nothing from before.
+  reports nothing from before. A deletion being checked when the container was recreated is dropped: nothing is
+  removed for it.
 
 The volume must be writable by uid 1000 (the image's user).
 
 ## What it tells
 
-Example messages, with made-up titles:
+Example messages, with made-up titles, as the phone shows them (title, then text):
 
-| When | Message on `arr/notify` | Event |
-|---|---|---|
-| A request is auto-approved in Seerr | "The Glass Orchard (2024) Requested" | `seerr/requested` |
-| A request is available | "✅ The Glass Orchard (2024) is Now Available": how long it took, who asked; `whatsapp_to` the requester with `"The Glass Orchard (2024)" is ready to watch` | `seerr/available` |
-| A request failed / an issue was reported | "❌ ... Request Failed" / "🚨 ... Issue Reported" | `seerr/failed`, `seerr/issue` |
-| Something new in Jellyfin | "The Glass Orchard is now available on Jellyfin" (a new show once, not once per episode) | `jellyfin/item_added` |
-| Janitorr put it in Leaving Soon | "Harbor Lights season 2 is leaving soon" (per movie, per show season) | `jellyfin/leaving_soon` |
-| Someone plays something | "sam watching Harbor Lights S02E03 - The Tide on TV using Android TV." (started; resumed within 6 h of stopping the same item; finished) | `jellyfin/playback_started`, `..._resumed`, `..._stopped`, `..._finished` |
-| A failed login, subtitles that failed | "🚨 Jellyfin Authentication Failure", "⚠️ Subtitle Download Failed" | `jellyfin/authentication_failure`, `jellyfin/subtitle_failure` |
-| Something deleted in Jellyfin (cleanup on) | "🗑️ The Glass Orchard deleted": space freed, who requested it, "Radarr: removed, Jellyseerr: request removed" | `jellyfin/item_deleted` |
+| When | Message on `arr/notify` | Notes | Event |
+|---|---|---|---|
+| A request is auto-approved in Seerr | **The Glass Orchard (2024) was requested**<br>Ana asked for this movie. It was approved automatically. | Seerr's poster, a "View" button to Seerr | `seerr/requested` |
+| A request is available | **The Glass Orchard (2024) is now available**<br>Requested by Ana. It took 2 h 5 min. | Seerr's poster, "View" button; WhatsApp to the requester (`whatsapp_to`: their Seerr email) with `"The Glass Orchard (2024)" is ready to watch`; a logbook entry. The time runs from the request to Radarr's or Sonarr's import | `seerr/available` |
+| A request failed | **The request for The Glass Orchard (2024) failed**<br>Seerr couldn't hand it to Radarr. Try requesting it again, or check Radarr. | Red | `seerr/failed` |
+| An issue was reported | **Ana reported an audio problem with The Glass Orchard (2024)**<br>"No sound in the last scene" | The text is the reporter's comment | `seerr/issue` |
+| Something new in Jellyfin | **The Glass Orchard (2024) was added to Jellyfin**<br>*its overview*<br><br>**New episode of Harbor Lights**<br>Season 2, episode 3, "The Tide", is ready to watch. | The poster from Jellyfin, a "View on IMDB" button. A new show once, not once per season and episode | `jellyfin/item_added` |
+| Janitorr put it in Leaving Soon | **Harbor Lights season 2 is leaving soon**<br>It will be deleted in about 14 days unless someone watches it. To keep it, tag it janitorr_keep in Sonarr. | One per movie or show season | `jellyfin/leaving_soon` |
+| Someone plays something | **sam is watching Harbor Lights S02E03**<br>"The Tide" on Living Room TV (Jellyfin Android TV).<br><br>**sam resumed …** / **sam finished …** | Low importance, the poster; one notification per user (the newest replaces the last). Resumed: within 6 h of stopping the same item. A stop alone sends nothing | `jellyfin/playback_started`, `..._resumed`, `..._stopped`, `..._finished` |
+| A failed login | **Failed Jellyfin sign-in as sam**<br>Someone tried to sign in as sam from 203.0.113.7 with the wrong password. If it wasn't them, check who has access. | High importance, stays until dismissed; a logbook entry | `jellyfin/authentication_failure` |
+| Subtitles that failed | **Subtitles for Harbor Lights S02E03 couldn't be downloaded**<br>Jellyfin couldn't download subtitles for Harbor Lights S02E03 "The Tide" from OpenSubtitles. | | `jellyfin/subtitle_failure` |
+| Something deleted in Jellyfin (cleanup on) | **The Glass Orchard was deleted**<br>Removed from Radarr. 2.1 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it. | Green when removed, grey when nothing was, red when it couldn't be checked (the text says why). A season or episode: "Harbor Lights season 2 was deleted", "Sonarr stopped monitoring season 2, so it isn't downloaded again." | `jellyfin/item_deleted` |
 
-Every Seerr event also sets the **status** sensor (e.g. "The Glass Orchard (2024) Requested").
+Every Seerr event also sets the **status** sensor (e.g. "The Glass Orchard (2024) was requested").
 
-Messages go nowhere by themselves: something subscribed to `arr/notify` delivers them. In Home Assistant, a minimal
-automation:
+### Sending them to your phone
+
+Every message on `arr/notify` is **exactly the data of a Home Assistant notify action**: `title`, `message`, and
+`data` with the companion app's options (`tag`, `group`, `channel`, `importance`, `color`, `notification_icon`, the
+poster as `image`, `actions`). It's ready to send as a push **as it is**, poster included: no templates, no field
+mapping. In Home Assistant:
 
 ```yaml
 automation:
@@ -162,21 +171,18 @@ automation:
         topic: arr/notify
     actions:
       - action: notify.mobile_app_my_phone
-        data:
-          title: "{{ trigger.payload_json.title }}"
-          message: "{{ trigger.payload_json.message }}"
-          data:
-            tag: "{{ trigger.payload_json.tag }}"
-            group: "{{ trigger.payload_json.group }}"
-            image: "{{ trigger.payload_json.image | default('') }}"
-            actions: "{{ trigger.payload_json.actions | default([]) }}"
+        data: "{{ trigger.payload_json }}"
 ```
+
+Courierr's own extras ride inside `data` too, for an automation that does more than the push: `whatsapp_to` (the
+requester's Seerr email or name) with `whatsapp_message`, and `logbook` (`{ name, message, entity_id }`). The
+companion app ignores them.
 
 ## MQTT topics
 
 | Topic | Retained | Payload |
 |---|---|---|
-| `arr/notify` | no (QoS 1) | A message, ready to send: `{ title, message, icon, color, tag, group, importance?, persistent?, image?, actions?, whatsapp_to?, whatsapp_message?, logbook?: { name, message, entity_id? } }` |
+| `arr/notify` | no (QoS 1) | A message: a notify action's data, nothing else at the top level: `{ title, message, data: { tag, group, channel, color, notification_icon, importance?, persistent?, image?, actions?, whatsapp_to?, whatsapp_message?, logbook?: { name, message, entity_id? } } }` |
 | `arr/event/<source>/<type>` | no (QoS 1) | What happened, as JSON (empty fields left out), with `source`, `type`, `at` |
 | `arr/state/<name>` | yes | A sensor's value |
 | `homeassistant/sensor/arr/<name>/config` | yes | Discovery: one device, **arr**; entities `sensor.arr_<name>` |
@@ -284,6 +290,11 @@ doubt.
 
 **Can I change the wording?** Set `MQTT_SEND_READABLE_NOTIFICATIONS=false` and build your own messages from `arr/event/...`, which carry every
 fact the messages use.
+
+**Upgrading from 2.0?** `arr/notify` is now a notify action's data: `title` and `message` stay at the top, everything
+else moved into `data` (`icon` is `data.notification_icon`; `whatsapp_to`, `whatsapp_message`, `logbook` are in
+`data` too). An automation that copied the fields one by one becomes the one line above. The messages are reworded (no
+emoji in titles). `stop_grace_period` can go.
 
 **Upgrading from 1.x?** 2.0 removes settings, with no fallback: `SEND_NOTIFICATIONS` (or `NOTIFY`) is now
 `MQTT_SEND_READABLE_NOTIFICATIONS`, `CREATE_HOME_ASSISTANT_SENSORS` (or `MQTT_DISCOVERY`) is `MQTT_SYNC_HA_SENSORS`,

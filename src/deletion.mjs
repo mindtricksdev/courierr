@@ -12,9 +12,10 @@
 //   - imported, upgraded or renamed in its history in the last 10 minutes → nothing removed;
 //   - the Seerr entry goes only with Radarr's/Sonarr's: they had it and don't now, or (not there: Janitorr removes from
 //     Radarr/Sonarr first, then Jellyfin drops it) their log says they removed it in the last 24 hours.
+import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { size, eventItem, pad } from './text.mjs';
 
-const DELETED = { icon: 'mdi:delete-circle', group: 'jellyfin' };
+const DELETED = { icon: 'mdi:delete-circle', group: 'jellyfin', channel: 'Media library' };
 const GREEN = '#4CAF50';
 const GREY = '#9E9E9E';
 const RED = '#F44336';
@@ -26,6 +27,8 @@ const FAILED = new Set(['failed', 'aborted', 'cancelled', 'orphaned']);
 
 /** Thrown when it can't be told whether it's still there: nothing is removed. */
 export class CantTell extends Error {}
+/** Thrown when Courierr stops while a deletion is being checked: it stays in the state file and is checked at the next start. */
+export class Stopped extends Error {}
 
 const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
 const one = (list) => (list.length === 1 ? list[0] : null);
@@ -34,25 +37,115 @@ const folderName = (name, year) => (year ? `${name} (${year})` : name);
 
 /**
  * { radarr, sonarr, seerr (api.mjs), library, notify, event, log, cleanup, dryRun, settleMs, changed(), now, sleep,
- *   commandMs (how long a rescan may take), commandPollMs }. Returns { handle(removed, { test }) }.
+ *   commandMs (how long a rescan may take), commandPollMs, file (where the checks in hand are kept) }.
+ * Returns { handle(removed, { test }), resume(), stop() }.
+ *
+ * A stop doesn't wait for a check: each one in hand (its settle time, the rescan) is kept in `file` from the moment it
+ * starts until it's done, stop() ends them where they are, and resume() (at the next start) checks them again, with
+ * what's left of their settle time. No file (no state directory): a check cut short is dropped, nothing removed.
  */
-export function deletions({ radarr, sonarr, seerr, library, notify, event, log, cleanup = false, dryRun = false, settleMs = 30000, recentMs = 10 * 60000, changed = () => {}, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), commandMs = 180000, commandPollMs = 1000 }) {
+export function deletions({ radarr, sonarr, seerr, library, notify, event, log, cleanup = false, dryRun = false, settleMs = 30000, recentMs = 10 * 60000, changed = () => {}, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), commandMs = 180000, commandPollMs = 1000, file = null }) {
   const told = (it, outcome, extra = {}, test = false) => event('jellyfin', 'item_deleted', { item: eventItem(it, { ids: true }), outcome, ...extra }, { test });
+
+  // The checks in hand (id → { id, kind, key, items, at }): what a stop leaves for the next start
+  const pending = new Map();
+  const running = new Set();
+  let stopping = false;
+  let wake;
+  const stopped = new Promise((resolve) => (wake = resolve));
+  function save() {
+    if (!file) return;
+    try {
+      writeFileSync(`${file}.tmp`, JSON.stringify({ pending: [...pending.values()] }));
+      renameSync(`${file}.tmp`, file);
+    } catch (error) {
+      log(`deletions: can't keep the checks in hand in ${file} (${error.message})`);
+    }
+  }
 
   /** Everything removed in one read of the library: movies one by one, shows gathered (show, seasons, episodes). */
   function handle(removed, { test = false } = {}) {
     const jobs = [];
     const shows = new Map();
+    const at = now();
     for (const r of removed) {
-      if (r.type === 'Movie') jobs.push(movie(r, test));
+      if (r.type === 'Movie') jobs.push(check({ kind: 'movie', key: r.id, items: [r], at }, test));
       else if (['Series', 'Season', 'Episode'].includes(r.type)) {
         const key = r.type === 'Series' ? r.id : (r.seriesId ?? `name:${r.series}`);
         if (!shows.has(key)) shows.set(key, []);
         shows.get(key).push(r);
       }
     }
-    for (const [key, items] of shows) jobs.push(show(key, items, test));
-    return Promise.all(jobs.map((j) => j.catch((error) => log(`deletion failed: ${error.stack ?? error.message}`))));
+    for (const [key, items] of shows) jobs.push(check({ kind: 'show', key, items, at }, test));
+    return Promise.all(jobs);
+  }
+
+  /** One check, kept in the file while it's in hand (a real one: cleanup on, not a Leaving Soon copy, not a test). */
+  function check(entry, test) {
+    const id = `${entry.kind}:${entry.items.map((i) => i.id).sort().join(',')}`;
+    // The same check already in hand (resumed, then seen again): once
+    if (running.has(id)) return Promise.resolve(null);
+    running.add(id);
+    const keep = cleanup && !test && !entry.items.every((i) => i.leaving);
+    if (keep) {
+      pending.set(id, { id, ...entry });
+      save();
+    }
+    const job = entry.kind === 'movie' ? movie(entry.items[0], test, entry.at) : show(entry.key, entry.items, test, entry.at);
+    return job.then(
+      (result) => {
+        finished(id);
+        return result;
+      },
+      (error) => {
+        running.delete(id);
+        if (error instanceof Stopped) {
+          log(`jellyfin: the deletion check of ${names(entry.items)} stopped with Courierr: ${file && keep ? 'checked again at the next start' : 'dropped, nothing removed'}`);
+          return null;
+        }
+        finished(id);
+        log(`deletion failed: ${error.stack ?? error.message}`);
+        return null;
+      },
+    );
+  }
+  function finished(id) {
+    running.delete(id);
+    if (pending.delete(id)) save();
+  }
+  const names = (items) => [...new Set(items.map((i) => (i.type === 'Movie' || i.type === 'Series' ? `"${i.name}"` : `"${i.series}"`)))].join(', ');
+
+  /** The checks a stop cut short (the file), again: what's left of their settle time, then the rest as usual. */
+  function resume() {
+    if (!file) return Promise.resolve([]);
+    let list = [];
+    try {
+      list = JSON.parse(readFileSync(file, 'utf8')).pending ?? [];
+    } catch (error) {
+      if (error.code !== 'ENOENT') log(`deletions: ${file} can't be read (${error.message}): no checks to resume`);
+    }
+    if (!list.length) return Promise.resolve([]);
+    for (const e of list) pending.set(e.id, e);
+    log(`jellyfin: ${list.length} deletion check${list.length > 1 ? 's' : ''} cut short by a stop, resumed: ${list.map((e) => names(e.items)).join(', ')}`);
+    return Promise.all(
+      list.map((e) => {
+        pending.delete(e.id);
+        return check({ kind: e.kind, key: e.key, items: e.items, at: e.at }, false);
+      }),
+    );
+  }
+
+  /** Ends the checks in hand where they are (they stay in the file). */
+  function stop() {
+    stopping = true;
+    wake();
+  }
+
+  /** Waits out what's left of the settle time from `at` (when it went from Jellyfin); a stop ends it. */
+  async function settle(at) {
+    const left = settleMs - (now() - at);
+    if (left > 0 && !stopping) await Promise.race([sleep(left), stopped]);
+    if (stopping) throw new Stopped('stopped');
   }
 
   /** The common start: a Leaving Soon copy, or cleanup off → told and done (true). */
@@ -82,13 +175,13 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
 
   // ---- a movie
 
-  async function movie(it, test) {
+  async function movie(it, test, at = now()) {
     const what = `jellyfin: movie "${it.name}"${it.year ? ` (${it.year})` : ''} removed${test ? ' (test)' : ''}`;
     if (notOurs(it, [it], what, test)) return null;
-    const note = (color, lines) => ({ title: `🗑️ ${it.name} deleted`, message: lines.join('\n'), ...DELETED, color, tag: `jellyfin_deleted#${it.name}` });
+    const note = (color, lines) => ({ title: `${it.name} was deleted`, message: lines.join(' '), ...DELETED, color, tag: `jellyfin_deleted#${it.name}` });
     const cantTell = (why) => {
       log(`${what}: can't tell whether it's still there (${why}): nothing removed`);
-      const lines = [`Couldn't check whether it's still there (${why}): nothing was removed from Radarr or Jellyseerr.`];
+      const lines = [`Nothing was removed from Radarr or Seerr: Courierr couldn't check whether it's still there (${why}).`];
       told(it, 'cant_tell', { detail: lines.join('\n') }, test);
       return notify(note(RED, lines), { test });
     };
@@ -103,7 +196,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
 
     let again = {};
     try {
-      if (settleMs) await sleep(settleMs);
+      await settle(at);
       const back = (await fresh()).find((r) => r.type === 'Movie' && r.id !== it.id && (it.tmdb ? r.tmdb === it.tmdb : same(r.name, it.name) && r.year === it.year));
       if (back) {
         log(`${what}: Jellyfin has it again ("${back.name}", replaced): not a deletion`);
@@ -123,25 +216,26 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
 
     let removed = false;
     let line;
-    if (!m) line = "Radarr: wasn't in it";
-    else if (again.gone) (removed = true), (line = 'Radarr: already removed');
-    else if (test || dryRun) line = `Radarr: would be removed (${test ? 'test' : 'dry run'})`;
+    if (!m) line = "It wasn't in Radarr.";
+    else if (again.gone) (removed = true), (line = 'Radarr had already removed it.');
+    else if (test || dryRun) line = `Radarr would remove it (${test ? 'test' : 'dry run'}).`;
     else {
       try {
         await radarr.del(`/api/v3/movie/${m.id}?deleteFiles=true&addImportExclusion=false`);
         removed = true;
-        line = 'Radarr: removed';
+        line = 'Removed from Radarr.';
       } catch (error) {
-        line = `Radarr: couldn't remove it (${error.message})`;
+        line = `Radarr couldn't remove it (${error.message}).`;
       }
     }
     const why = m ? (removed || test || dryRun ? null : 'Radarr still has it') : await removedLately(radarr, { tmdb: it.tmdb, folder: folderName(it.name, it.year) });
-    const s = why ? { line: `Jellyseerr: left as it is (${why})` } : await forgetInSeerr('movie', it.tmdb || m?.tmdbId, test);
+    const s = why ? { line: `Its Seerr entry stays (${why}).` } : await forgetInSeerr('movie', it.tmdb || m?.tmdbId, test);
     log(`${what}: gone; ${line}; ${s.line}`);
     const lines = [];
-    if (removed && !again.gone && m.sizeOnDisk > 0) lines.push(`Freed ${size(m.sizeOnDisk)}`);
-    if (s.requester) lines.push(`Requested by ${s.requester}`);
-    lines.push(line, s.line);
+    lines.push(line);
+    if (removed && !again.gone && m.sizeOnDisk > 0) lines.push(`${size(m.sizeOnDisk)} freed.`);
+    lines.push(s.line);
+    if (s.requester) lines.push(`${s.requester} had requested it.`);
     told(it, removed ? 'removed' : 'not_removed', { detail: lines.join('\n') }, test);
     if (removed && !test) changed();
     return notify(note(removed ? GREEN : GREY, lines), { test });
@@ -149,19 +243,19 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
 
   // ---- a show, or its seasons and episodes
 
-  async function show(key, items, test) {
+  async function show(key, items, test, at = now()) {
     const whole = items.find((i) => i.type === 'Series');
     const current = whole ?? (key.startsWith('name:') ? null : library.get(key));
     const name = whole?.name ?? current?.name ?? items[0].series ?? '';
     const subject = whole ?? current ?? { ...items[0], type: 'Series', name, id: key };
     const what = `jellyfin: ${whole ? 'show' : 'parts of'} "${name}" removed (${items.length} item${items.length > 1 ? 's' : ''})${test ? ' (test)' : ''}`;
     if (notOurs(subject, items, what, test)) return null;
-    const note = (title, color, lines) => ({ title: `🗑️ ${title} deleted`, message: lines.join('\n'), ...DELETED, color, tag: `jellyfin_deleted#${name}` });
+    const note = (title, color, lines) => ({ title, message: lines.join(' '), ...DELETED, color, tag: `jellyfin_deleted#${name}` });
     const cantTell = (why) => {
       log(`${what}: can't tell whether it's still there (${why}): nothing removed`);
-      const lines = [`Couldn't check whether it's still there (${why}): nothing was removed from Sonarr or Jellyseerr.`];
+      const lines = [`Nothing was removed from Sonarr or Seerr: Courierr couldn't check whether it's still there (${why}).`];
       told(subject, 'cant_tell', { detail: lines.join('\n') }, test);
-      return notify(note(name, RED, lines), { test });
+      return notify(note(`${name} was deleted`, RED, lines), { test });
     };
 
     let series = null;
@@ -180,20 +274,20 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
       return cantTell(error.message);
     }
     try {
-      if (whole) return await deletedSeries(whole, series, { what, note, test });
+      if (whole) return await deletedSeries(whole, series, { what, note, test, at });
       if (!series) {
         log(`${what}: no single show in Sonarr by ${how}: nothing to do`);
         return null;
       }
-      return await deletedParts(subject, items, series, { what, note, test });
+      return await deletedParts(subject, items, series, { what, note, test, at });
     } catch (error) {
       if (error instanceof CantTell) return cantTell(error.message);
       throw error;
     }
   }
 
-  async function deletedSeries(it, series, { what, note, test }) {
-    if (settleMs) await sleep(settleMs);
+  async function deletedSeries(it, series, { what, note, test, at }) {
+    await settle(at);
     const back = (await fresh()).find((r) => r.type === 'Series' && r.id !== it.id && (it.tvdb ? r.tvdb === it.tvdb : same(r.name, it.name) && r.year === it.year));
     if (back) {
       log(`${what}: Jellyfin has it again ("${back.name}"): not a deletion`);
@@ -208,39 +302,40 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     }
     let removed = false;
     let line;
-    if (!series) line = "Sonarr: wasn't in it";
-    else if (again.gone) (removed = true), (line = 'Sonarr: already removed');
-    else if (test || dryRun) line = `Sonarr: would be removed (${test ? 'test' : 'dry run'})`;
+    if (!series) line = "It wasn't in Sonarr.";
+    else if (again.gone) (removed = true), (line = 'Sonarr had already removed it.');
+    else if (test || dryRun) line = `Sonarr would remove it (${test ? 'test' : 'dry run'}).`;
     else {
       try {
         await sonarr.del(`/api/v3/series/${series.id}?deleteFiles=true&addImportListExclusion=false`);
         removed = true;
-        line = 'Sonarr: removed';
+        line = 'Removed from Sonarr.';
       } catch (error) {
-        line = `Sonarr: couldn't remove it (${error.message})`;
+        line = `Sonarr couldn't remove it (${error.message}).`;
       }
     }
     const why = series ? (removed || test || dryRun ? null : 'Sonarr still has it') : await removedLately(sonarr, { folder: folderName(it.name, it.year) });
-    const s = why ? { line: `Jellyseerr: left as it is (${why})` } : await forgetInSeerr('tv', it.tmdb || series?.tmdbId, test);
+    const s = why ? { line: `Its Seerr entry stays (${why}).` } : await forgetInSeerr('tv', it.tmdb || series?.tmdbId, test);
     log(`${what}: gone; ${line}; ${s.line}`);
     const bytes = again.gone ? 0 : (series?.statistics?.sizeOnDisk ?? 0);
     const lines = [];
-    if (removed && bytes > 0) lines.push(`Freed ${size(bytes)}`);
-    if (s.requester) lines.push(`Requested by ${s.requester}`);
-    lines.push(line, s.line);
+    lines.push(line);
+    if (removed && bytes > 0) lines.push(`${size(bytes)} freed.`);
+    lines.push(s.line);
+    if (s.requester) lines.push(`${s.requester} had requested it.`);
     told(it, removed ? 'removed' : 'not_removed', { detail: lines.join('\n') }, test);
     if (removed && !test) changed();
-    return notify(note(it.name, removed ? GREEN : GREY, lines), { test });
+    return notify(note(`${it.name} was deleted`, removed ? GREEN : GREY, lines), { test });
   }
 
   /** Seasons and episodes (the show stays): unmonitored in Sonarr, so they aren't downloaded again. */
-  async function deletedParts(subject, items, series, { what, note, test }) {
+  async function deletedParts(subject, items, series, { what, note, test, at }) {
     const name = subject.name;
     let seasons = [...new Set(items.filter((i) => i.type === 'Season' && i.season != null).map((i) => i.season))].sort((a, b) => a - b);
     let episodes = items.filter((i) => i.type === 'Episode' && i.season != null && i.episode != null && !seasons.includes(i.season)).map((i) => ({ season: i.season, episode: i.episode }));
     if (!seasons.length && !episodes.length) return null;
 
-    if (settleMs) await sleep(settleMs);
+    await settle(at);
     // Jellyfin has them again (a replaced file is a new item): not deleted
     const now_ = await fresh();
     const seriesId = items[0].seriesId;
@@ -284,7 +379,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     const label = [gs.length ? `season${gs.length > 1 ? 's' : ''} ${gs.join(', ')}` : null, ge.length === 1 ? `S${pad(ge[0].season)}E${pad(ge[0].episode)}` : ge.length ? `${ge.length} episodes` : null].filter(Boolean).join(' and ');
     let line;
     let done = false;
-    if (test || dryRun) line = `Sonarr: ${label} would be unmonitored (${test ? 'test' : 'dry run'})`;
+    if (test || dryRun) line = `Sonarr would stop monitoring ${label} (${test ? 'test' : 'dry run'}).`;
     else {
       try {
         const ids = ge.map((e) => e.id);
@@ -296,19 +391,20 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
         }
         if (ids.length) await sonarr.put('/api/v3/episode/monitor', { episodeIds: ids, monitored: false });
         done = true;
-        line = `Sonarr: ${label} unmonitored, so ${gs.length + ge.length > 1 ? "they aren't" : "it isn't"} downloaded again`;
+        line = `Sonarr stopped monitoring ${label}, so ${gs.length + ge.length > 1 ? "they aren't" : "it isn't"} downloaded again.`;
       } catch (error) {
-        line = `Sonarr: couldn't unmonitor ${label} (${error.message})`;
+        line = `Sonarr couldn't stop monitoring ${label} (${error.message}).`;
       }
     }
     log(`${what}: ${label} gone; ${line}`);
     const bytes = gs.reduce((sum, n) => sum + (series.seasons?.find((s) => s.seasonNumber === n)?.statistics?.sizeOnDisk ?? 0), 0);
     const lines = [];
-    if (done && bytes > 0) lines.push(`Freed ${size(bytes)}`);
     lines.push(line);
+    if (done && bytes > 0) lines.push(`${size(bytes)} freed.`);
     told(subject, done ? 'unmonitored' : 'not_unmonitored', { seasons: gs, episodes: ge.map((e) => `S${pad(e.season)}E${pad(e.episode)}`), detail: lines.join('\n') }, test);
     if (done && !test) changed();
-    return notify(note(ge.length > 1 && !gs.length ? `${name}: ${label}` : `${name} ${label}`, done ? GREEN : GREY, lines), { test });
+    const many = gs.length + ge.length > 1;
+    return notify(note(ge.length > 1 && !gs.length ? `${label} of ${name} were deleted` : `${name} ${label} ${many ? 'were' : 'was'} deleted`, done ? GREEN : GREY, lines), { test });
   }
 
   // ---- asking Radarr and Sonarr
@@ -346,7 +442,9 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
       if (state?.status === 'completed' && state.result !== 'unsuccessful') return;
       if (FAILED.has(state?.status) || state?.result === 'unsuccessful') throw new CantTell(`${app.name}'s rescan ${state.status}`);
       if (now() > deadline) throw new CantTell(`${app.name}'s rescan didn't finish in ${Math.round(commandMs / 1000)} s`);
-      await new Promise((r) => setTimeout(r, commandPollMs));
+      if (stopping) throw new Stopped('stopped');
+      await Promise.race([new Promise((r) => setTimeout(r, commandPollMs)), stopped]);
+      if (stopping) throw new Stopped('stopped');
     }
   }
 
@@ -421,25 +519,26 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
 
   /** Seerr's entry for a movie or show deleted, so it can be requested again: { line, requester }. */
   async function forgetInSeerr(kind, tmdb, test) {
-    if (!tmdb) return { line: 'Jellyseerr: no request' };
+    if (!tmdb) return { line: 'Seerr had no request for it.' };
     let info;
     try {
       info = (await seerr.get(`/api/v1/${kind}/${encodeURIComponent(tmdb)}`))?.mediaInfo ?? null;
     } catch (error) {
-      if (error.status !== 404) return { line: `Jellyseerr: couldn't ask (${error.message})` };
+      if (error.status !== 404) return { line: `Seerr couldn't be asked about it (${error.message}).` };
       info = null;
     }
-    if (!info) return { line: 'Jellyseerr: no request' };
-    const requester = info.requests?.[0]?.requestedBy?.email ?? '';
-    if (test || dryRun) return { line: `Jellyseerr: its entry would be removed (${test ? 'test' : 'dry run'})`, requester };
+    if (!info) return { line: 'Seerr had no request for it.' };
+    const by = info.requests?.[0]?.requestedBy;
+    const requester = by?.displayName || by?.username || by?.email || '';
+    if (test || dryRun) return { line: `Its Seerr entry would be removed (${test ? 'test' : 'dry run'}).`, requester };
     try {
       await seerr.del(`/api/v1/media/${info.id}`);
-      return { line: 'Jellyseerr: request removed', requester };
+      return { line: 'Its Seerr entry was removed, so it can be requested again.', requester };
     } catch (error) {
-      return { line: `Jellyseerr: couldn't remove it (${error.message})`, requester };
+      return { line: `Seerr couldn't remove its entry (${error.message}).`, requester };
     }
   }
 
-  return { handle };
+  return { handle, resume, stop };
 }
 

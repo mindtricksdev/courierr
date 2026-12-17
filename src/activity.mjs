@@ -166,12 +166,13 @@ export function activityLog({ jellyfin, library, notify, event, log, file = null
     log(`jellyfin: failed login for ${user}${from ? ` from ${from}` : ''}`);
     event('jellyfin', 'authentication_failure', { user, ip: from });
     return notify({
-      title: '🚨 Jellyfin Authentication Failure',
-      message: `Failed login attempt for user: ${user}${from ? `\nFrom: ${from}` : ''}\n\nPlease check for unauthorized access attempts.`,
+      title: `Failed Jellyfin sign-in as ${user}`,
+      message: `Someone tried to sign in as ${user}${from ? ` from ${from}` : ''} with the wrong password. If it wasn't them, check who has access.`,
       icon: 'mdi:shield-alert',
       color: '#F44336',
       tag: 'jellyfin_auth_failure',
       group: 'jellyfin_security',
+      channel: 'Media alerts',
       importance: 'high',
       persistent: true,
       logbook: { name: 'Jellyfin Security', message: `Authentication failure for user ${user}${from ? ` from ${from}` : ''}` },
@@ -180,17 +181,20 @@ export function activityLog({ jellyfin, library, notify, event, log, file = null
 
   async function subtitleFailed(e) {
     const item = e.ItemId ? (library.get(e.ItemId) ?? (await itemFor(e.ItemId, e.UserId ?? '')).item) : null;
-    const what = item?.type === 'Episode' && item.season != null ? `${item.series} - S${pad(item.season)}E${pad(item.episode)} ${item.name}` : item ? itemTitle(item) : (e.Name ?? '');
+    const numbered = item?.type === 'Episode' && item.season != null;
+    const what = numbered ? `${item.series} S${pad(item.season)}E${pad(item.episode)} "${item.name}"` : item ? itemTitle(item) : 'an item';
+    const short = numbered ? `${item.series} S${pad(item.season)}E${pad(item.episode)}` : item ? itemTitle(item) : 'an item';
     const provider = /from\s+(.+?)\s+for\s/i.exec(e.Name ?? '')?.[1] ?? '';
     log(`jellyfin: subtitles failed for ${what}`);
     event('jellyfin', 'subtitle_failure', { item: item ? eventItem(item) : undefined, provider });
     return notify({
-      title: '⚠️ Subtitle Download Failed',
-      message: `Failed to download subtitles for:\n${what}${provider ? `\n\nProvider: ${provider}` : ''}`,
+      title: `Subtitles for ${short} couldn't be downloaded`,
+      message: `Jellyfin couldn't download subtitles for ${what}${provider ? ` from ${provider}` : ''}.`,
       icon: 'mdi:subtitles-outline',
       color: '#FF9800',
       tag: 'jellyfin_subtitle_failure',
       group: 'jellyfin',
+      channel: 'Media library',
     });
   }
 

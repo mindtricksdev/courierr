@@ -1,6 +1,6 @@
 // Courierr's entry point: the settings from the environment (config.mjs), the MQTT client (its last will says it's
-// gone, so the sensors show unavailable instead of old numbers), and a clean stop (what's in hand is finished first: a
-// deletion waits out its settle time).
+// gone, so the sensors show unavailable instead of old numbers), and a clean stop (what's in hand is finished first; a
+// deletion being checked is kept in /config and resumed at the next start, so a stop never waits 30 s for it).
 import { readConfig, ConfigError } from './config.mjs';
 import { mqttClient } from './mqtt.mjs';
 import { courierr } from './app.mjs';

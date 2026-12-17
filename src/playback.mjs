@@ -73,13 +73,12 @@ export function playbackNote(play, kind, publicUrl) {
   if (kind === 'stopped') return null;
   const { user, item, device, client } = play;
   const numbered = item.type === 'Episode' && item.season != null && item.episode != null;
-  const title = numbered ? `${item.series} S${pad(item.season)}E${pad(item.episode)}` : watching(item);
-  const where = `${device ? ` on ${device}` : ''}${client ? ` using ${client}` : ''}.`;
-  const message = {
-    started: `${user} watching ${watching(item)}${where}`,
-    resumed: `${user} resumed ${watching(item)}${where}`,
-    finished: `${user} finished ${watching(item)}${device ? ` on ${device}` : ''}.`,
-  }[kind];
+  // The title says who and what ("sam is watching Harbor Lights S02E03"), the message the episode's name and where
+  const what = numbered ? `${item.series} S${pad(item.season)}E${pad(item.episode)}` : watching(item);
+  const title = { started: `${user} is watching ${what}`, resumed: `${user} resumed ${what}`, finished: `${user} finished ${what}` }[kind];
+  const where = device ? `on ${device}${client && kind !== 'finished' ? ` (${client})` : ''}` : client && kind !== 'finished' ? `in ${client}` : '';
+  const named = numbered && item.name ? `"${item.name}"` : '';
+  const message = named ? `${named}${where ? ` ${where}` : ''}.` : where ? `${where[0].toUpperCase()}${where.slice(1)}.` : kind === 'finished' ? 'Watched to the end.' : 'Playing now.';
   return {
     title,
     message,
@@ -87,6 +86,7 @@ export function playbackNote(play, kind, publicUrl) {
     color: kind === 'finished' ? '#9E9E9E' : '#4CAF50',
     tag: `jellyfin_playback ${user}`,
     group: 'jellyfin_playback',
+    channel: 'Media playback',
     importance: 'low',
     image: poster(item, publicUrl),
   };
