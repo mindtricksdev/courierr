@@ -1,0 +1,14 @@
+{
+  "name": "courierr",
+  "version": "1.0.0",
+  "description": "What Jellyfin's and Seerr's events mean for an arr stack: messages and Home Assistant sensors over MQTT, and cleanup of what was really deleted in Jellyfin. No inbound connections, no dependencies.",
+  "type": "module",
+  "license": "MIT",
+  "repository": "github:mindtricksdev/courierr",
+  "engines": { "node": ">=24" },
+  "main": "src/main.mjs",
+  "scripts": {
+    "start": "node src/main.mjs",
+    "test": "node --test"
+  }
+}

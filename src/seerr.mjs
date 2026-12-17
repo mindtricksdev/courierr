@@ -1,0 +1,114 @@
+// Seerr's events, as its webhook sends them (the poller, seerr-poll.mjs, makes exactly those payloads; webhook.mjs can
+// take the real webhook instead): a request auto-approved, available (with how long it took, and WhatsApp to whoever
+// asked), failed, an issue reported. Each also sets the arr status sensor and is told as it is
+// (arr/event/seerr/<requested|available|failed|issue>).
+import { took, titleCase } from './text.mjs';
+
+const HANDLED = ['MEDIA_AUTO_APPROVED', 'MEDIA_AVAILABLE', 'MEDIA_FAILED', 'ISSUE_CREATED'];
+const EVENT_NAMES = { MEDIA_AUTO_APPROVED: 'requested', MEDIA_AVAILABLE: 'available', MEDIA_FAILED: 'failed', ISSUE_CREATED: 'issue' };
+
+/** The fields Courierr reads, from either payload shape: Seerr's default (media.tmdbId) or a custom one (media.tmdb_id). */
+export function seerrEvent(p) {
+  const media = p.media ?? {};
+  const request = p.request ?? {};
+  const s = (v) => (v === undefined || v === null ? '' : String(v));
+  return {
+    type: s(p.notification_type),
+    subject: s(p.subject),
+    message: s(p.message),
+    image: s(p.image),
+    mediaType: s(media.media_type),
+    tmdb: s(media.tmdb_id ?? media.tmdbId),
+    tvdb: s(media.tvdb_id ?? media.tvdbId),
+    requestId: s(request.request_id),
+    email: s(request.requested_by_email ?? request.requestedBy_email),
+    username: s(request.requested_by_username ?? request.requestedBy_username),
+  };
+}
+
+/**
+ * { seerr, radarr, sonarr (api.mjs), notify, event, setStatus, changed, log, publicUrl() (Seerr's public address: the
+ *   "View" link), availableShort ('"{title}" is available': the short message to the requester), now }.
+ */
+export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event = () => {}, setStatus = () => {}, changed = () => {}, log, publicUrl = () => '', availableShort = '"{title}" is available', now = () => Date.now() }) {
+  async function handle(payload, { test = false } = {}) {
+    const ev = seerrEvent(payload);
+    const what = `seerr ${ev.type} "${ev.subject}"${test ? ' (test)' : ''}`;
+    if (!HANDLED.includes(ev.type)) {
+      log(`${what}: nothing to tell`);
+      return null;
+    }
+    const base = publicUrl();
+    const mediaUrl = base && (ev.tmdb || ev.tvdb) ? `${base}/${ev.mediaType}/${ev.tmdb || ev.tvdb}` : '';
+    const look = (icon, color, tag) => ({ icon, color, tag, group: 'jellyseerr', image: ev.image, ...(mediaUrl ? { actions: [{ action: 'URI', title: 'View', uri: mediaUrl }] } : {}) });
+    const logbook = (message) => ({ name: 'Jellyseerr', message, entity_id: 'sensor.arr_status' });
+    const facts = { subject: ev.subject, media_type: ev.mediaType, tmdb: ev.tmdb, tvdb: ev.tvdb, message: ev.message, image: ev.image, url: mediaUrl };
+    let note;
+    if (ev.type === 'MEDIA_AUTO_APPROVED') {
+      note = { title: `${ev.subject} Requested`, message: `👤 ${ev.mediaType} req by ${ev.username}\n${ev.message}`, ...look('mdi:download-circle', '#4CAF50', 'jellyseerr_approved'), logbook: logbook(`${titleCase(ev.mediaType)} '${ev.subject}' requested by ${ev.username}`) };
+      facts.requester = ev.email || ev.username;
+    } else if (ev.type === 'MEDIA_AVAILABLE') {
+      const { requester, seconds } = await fulfilment(ev);
+      const timing = took(seconds);
+      note = {
+        title: `✅ ${ev.subject} is Now Available`,
+        message: `⏱️ ${timing}\n👤 ${ev.mediaType} req by ${requester}\n${ev.message}`,
+        ...look('mdi:check-circle', '#2196F3', 'jellyseerr_available'),
+        // Home Assistant sends it on WhatsApp when it has a number for the requester (the numbers stay there)
+        ...(requester ? { whatsapp_to: requester, whatsapp_message: availableShort.replaceAll('{title}', ev.subject) } : {}),
+        logbook: logbook(`${titleCase(ev.mediaType)} '${ev.subject}' is now available. Fulfilled in ${timing}.`),
+      };
+      Object.assign(facts, { requester, took_seconds: seconds || undefined, took: timing });
+    } else if (ev.type === 'MEDIA_FAILED') {
+      note = { title: `❌ ${ev.subject} Request Failed`, message: `${ev.message}\n⚠️ Request processing failed\n📱 ${titleCase(ev.mediaType)}`, ...look('mdi:alert-circle', '#F44336', 'jellyseerr_failed') };
+    } else {
+      note = { title: `🚨 ${ev.subject} Issue Reported`, message: `🎬 ${ev.subject}\n📱 ${titleCase(ev.mediaType)}\n🔧 Issue reported by user\n${ev.message}`, ...look('mdi:alert-octagon', '#FF9800', 'jellyseerr_issue') };
+    }
+    log(what);
+    event('seerr', EVENT_NAMES[ev.type], facts, { test });
+    if (!test) {
+      setStatus(note.title);
+      changed();
+    }
+    return notify(note, { test });
+  }
+
+  /** When it really arrived: Radarr's or Sonarr's import of its file (the newest episode file, for a show). */
+  async function arrived(ev, since) {
+    try {
+      if (ev.mediaType === 'movie' && radarr && ev.tmdb) {
+        const [movie] = (await radarr.get(`/api/v3/movie?tmdbId=${encodeURIComponent(ev.tmdb)}`)) ?? [];
+        return movie?.movieFile?.dateAdded ? Date.parse(movie.movieFile.dateAdded) : null;
+      }
+      if (ev.mediaType === 'tv' && sonarr && ev.tvdb) {
+        const [series] = (await sonarr.get(`/api/v3/series?tvdbId=${encodeURIComponent(ev.tvdb)}`)) ?? [];
+        if (!series) return null;
+        const added = ((await sonarr.get(`/api/v3/episodefile?seriesId=${series.id}`)) ?? []).map((f) => Date.parse(f.dateAdded)).filter((t) => t >= since);
+        return added.length ? Math.max(...added) : null;
+      }
+    } catch (error) {
+      log(`seerr: couldn't ask when "${ev.subject}" arrived (${error.message}): counted until now`);
+    }
+    return null;
+  }
+
+  /** Who asked for it, and how long it took: from the request (the event's own, else the first) to its import. */
+  async function fulfilment(ev) {
+    let requests = [];
+    if (ev.tmdb && (ev.mediaType === 'movie' || ev.mediaType === 'tv')) {
+      try {
+        requests = (await seerr.get(`/api/v1/${ev.mediaType}/${encodeURIComponent(ev.tmdb)}`))?.mediaInfo?.requests ?? [];
+      } catch (error) {
+        log(`seerr: couldn't read the request of "${ev.subject}" (${error.message}): timing unknown`);
+      }
+    }
+    const request = requests.find((r) => String(r.id) === ev.requestId) ?? requests[0] ?? null;
+    const requester = request?.requestedBy?.email || ev.email || ev.username;
+    const created = request?.createdAt ? Date.parse(request.createdAt) : NaN;
+    if (Number.isNaN(created)) return { requester, seconds: 0 };
+    const end = (await arrived(ev, created)) ?? now();
+    return { requester, seconds: end > created ? Math.trunc((end - created) / 1000) : 0 };
+  }
+
+  return { handle };
+}
