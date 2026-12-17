@@ -187,7 +187,7 @@ const radarrLog = () => [{ time: new Date(Date.now() - 60000).toISOString(), mes
 const SIZED = jf.movie('m-rage', 'Rage of Stars', 2024, 1001, { size: 4.2 * GB });
 const ANA = { id: 55, requests: [{ id: 3, requestedBy: { displayName: 'Ana' } }] };
 
-test('Janitorr removed it (it was in Leaving Soon; Radarr no longer has it) → "Removed by Janitorr", the size from the index', async () => {
+test('Janitorr removed it (it was in Leaving Soon; Radarr no longer has it) → "Janitorr removed Rage of Stars", the size from the index', async () => {
   const t = await setup({ radarr: notInRadarr(radarrLog()), seerr: seerrWith('movie', 1001, ANA), jellyfin: { items: [...OTHER, SIZED, COPY] } });
   try {
     assert.equal(t.app.library.get('m-rage').size, 4.2 * GB, "the index keeps Jellyfin's size");
@@ -195,8 +195,8 @@ test('Janitorr removed it (it was in Leaving Soon; Radarr no longer has it) → 
     t.jellyfin.items = OTHER;
     await t.rescan();
     const [note] = t.notes();
-    assert.equal(note.title, 'Rage of Stars was deleted');
-    assert.equal(note.message, 'Removed by Janitorr. 4.2 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it.');
+    assert.equal(note.title, 'Janitorr removed Rage of Stars');
+    assert.equal(note.message, '4.2 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it.');
     assert.equal(note.color, '#4CAF50');
     const [ev] = t.events().filter((e) => e.payload.item.id === 'm-rage');
     assert.deepEqual([ev.payload.outcome, ev.payload.by, ev.payload.freed], ['removed', 'janitorr', 4.2 * GB]);
@@ -206,7 +206,7 @@ test('Janitorr removed it (it was in Leaving Soon; Radarr no longer has it) → 
   }
 });
 
-test('Janitorr rebuilt Leaving Soon (its copy went first), then removed it → still "Removed by Janitorr"', async () => {
+test('Janitorr rebuilt Leaving Soon (its copy went first), then removed it → still "Janitorr removed"', async () => {
   const t = await setup({ radarr: notInRadarr(radarrLog()), seerr: seerrWith('movie', 1001, { id: 55, requests: [] }), jellyfin: { items: [...OTHER, SIZED, COPY] } });
   try {
     t.jellyfin.items = [...OTHER, SIZED];
@@ -214,7 +214,7 @@ test('Janitorr rebuilt Leaving Soon (its copy went first), then removed it → s
     assert.ok(t.app.library.get('m-rage').soon, 'the mark outlives the copy');
     t.jellyfin.items = OTHER;
     await t.rescan();
-    assert.equal(t.notes().find((n) => n.title === 'Rage of Stars was deleted').message, 'Removed by Janitorr. 4.2 GB freed. Its Seerr entry was removed, so it can be requested again.');
+    assert.equal(t.notes().find((n) => n.title === 'Janitorr removed Rage of Stars').message, '4.2 GB freed. Its Seerr entry was removed, so it can be requested again.');
   } finally {
     await t.stop();
   }
@@ -387,7 +387,7 @@ test('an episode whose file Sonarr still has, or imported a moment ago → not u
   }
 });
 
-test('a season Janitorr removed (in Leaving Soon; Sonarr lost its size) → "Removed by Janitorr", its episodes\' sizes from the index', async () => {
+test('a season Janitorr removed (in Leaving Soon; Sonarr lost its size) → "Janitorr removed Honey season 1", its episodes\' sizes from the index', async () => {
   const sized = [honey, jf.season('s-honey-1', honey, 1), jf.episode('e-honey-1', honey, 1, 1, 'One', { size: 6 * GB }), jf.episode('e-honey-2', honey, 1, 2, 'Two', { size: 6 * GB })];
   const ls = jf.series('ls-honey', 'Honey', 2026, { tvdb: 461881, path: '/data/leaving_soon/tv/media/Honey (2026)' });
   const copy = [ls, jf.season('ls-honey-1', ls, 1), jf.episode('ls-e1', ls, 1, 1, 'One', { path: '/data/leaving_soon/tv/media/Honey (2026)/Season 01/One.mkv' })];
@@ -399,8 +399,8 @@ test('a season Janitorr removed (in Leaving Soon; Sonarr lost its size) → "Rem
     t.jellyfin.items = [...OTHER, honey];
     await t.rescan();
     const [note] = t.notes();
-    assert.equal(note.title, 'Honey season 1 was deleted');
-    assert.equal(note.message, "Removed by Janitorr. 12 GB freed. Sonarr stopped monitoring season 1, so it isn't downloaded again.");
+    assert.equal(note.title, 'Janitorr removed Honey season 1');
+    assert.equal(note.message, "12 GB freed. Sonarr stopped monitoring season 1, so it isn't downloaded again.");
     assert.equal(t.events().find((e) => e.payload.item.id === 's-honey').payload.by, 'janitorr');
   } finally {
     await t.stop();
@@ -410,13 +410,14 @@ test('a season Janitorr removed (in Leaving Soon; Sonarr lost its size) → "Rem
   try {
     t2.jellyfin.items = [...OTHER, honey];
     await t2.rescan();
+    assert.equal(t2.notes()[0].title, 'Honey season 1 was deleted');
     assert.equal(t2.notes()[0].message, "Sonarr stopped monitoring season 1, so it isn't downloaded again. 12 GB freed.");
   } finally {
     await t2.stop();
   }
 });
 
-test('a whole show Janitorr removed (not in Sonarr any more) → "Removed by Janitorr" with its size', async () => {
+test('a whole show Janitorr removed (not in Sonarr any more) → "Janitorr removed Honey" with its size', async () => {
   const sized = [honey, jf.season('s-honey-1', honey, 1), jf.episode('e-honey-1', honey, 1, 1, 'One', { size: GB }), jf.episode('e-honey-2', honey, 1, 2, 'Two', { size: GB })];
   const ls = jf.series('ls-honey', 'Honey', 2026, { tvdb: 461881, path: '/data/leaving_soon/tv/media/Honey (2026)' });
   const sonarr = (method, path) => {
@@ -428,7 +429,8 @@ test('a whole show Janitorr removed (not in Sonarr any more) → "Removed by Jan
   try {
     t.jellyfin.items = OTHER;
     await t.rescan();
-    assert.equal(t.notes()[0].message, 'Removed by Janitorr. 2 GB freed. Its Seerr entry was removed, so it can be requested again.');
+    assert.equal(t.notes()[0].title, 'Janitorr removed Honey');
+    assert.equal(t.notes()[0].message, '2 GB freed. Its Seerr entry was removed, so it can be requested again.');
   } finally {
     await t.stop();
   }

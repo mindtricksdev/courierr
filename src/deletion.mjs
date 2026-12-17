@@ -182,7 +182,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
   async function movie(it, test, at = now()) {
     const what = `jellyfin: movie "${it.name}"${it.year ? ` (${it.year})` : ''} removed${test ? ' (test)' : ''}`;
     if (notOurs(it, [it], what, test)) return null;
-    const note = (color, lines) => ({ title: `${it.name} was deleted`, message: lines.join(' '), ...DELETED, color, tag: `jellyfin_deleted#${it.name}` });
+    const note = (color, lines, by) => ({ title: by === 'janitorr' ? `Janitorr removed ${it.name}` : `${it.name} was deleted`, message: lines.join(' '), ...DELETED, color, tag: `jellyfin_deleted#${it.name}` });
     const cantTell = (why) => {
       log(`${what}: can't tell whether it's still there (${why}): nothing removed`);
       const lines = [`Nothing was removed from Radarr or Seerr: Courierr couldn't check whether it's still there (${why}).`];
@@ -226,10 +226,10 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     let why = null;
     if (!m) {
       why = await removedLately(radarr, { tmdb: it.tmdb, folder: folderName(it.name, it.year) });
-      if (janitorr) (removed = true), (by = 'janitorr'), (line = 'Removed by Janitorr.');
+      if (janitorr) (removed = true), (by = 'janitorr'), (line = null);
       else if (!why) (removed = true), (by = 'radarr'), (line = 'Already removed from Radarr.');
       else line = 'Radarr had no record of it.';
-    } else if (again.gone) (removed = true), (by = janitorr ? 'janitorr' : 'radarr'), (line = janitorr ? 'Removed by Janitorr.' : 'Already removed from Radarr.');
+    } else if (again.gone) (removed = true), (by = janitorr ? 'janitorr' : 'radarr'), (line = janitorr ? null : 'Already removed from Radarr.');
     else if (test || dryRun) line = `Radarr would remove it (${test ? 'test' : 'dry run'}).`;
     else {
       try {
@@ -245,15 +245,16 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     const s = why ? { line: `Its Seerr entry stays (${why}).` } : await forgetInSeerr('movie', it.tmdb || m?.tmdbId, test);
     // Radarr's size while it had it, else the index's
     const bytes = m?.sizeOnDisk > 0 ? m.sizeOnDisk : (it.size ?? 0);
-    log(`${what}: gone; ${line}${removed && bytes > 0 ? ` ${size(bytes)} freed.` : ''}; ${s.line}`);
+    // Janitorr's doing is said by the title ("Janitorr removed …"), not again in the message
+    log(`${what}: gone; ${line ?? 'Removed by Janitorr.'}${removed && bytes > 0 ? ` ${size(bytes)} freed.` : ''}; ${s.line}`);
     const lines = [];
-    lines.push(line);
+    if (line) lines.push(line);
     if (removed && bytes > 0) lines.push(`${size(bytes)} freed.`);
     lines.push(s.line);
     if (s.requester) lines.push(`${s.requester} had requested it.`);
-    told(it, removed ? 'removed' : 'not_removed', { ...(by ? { by } : {}), ...(removed && bytes > 0 ? { freed: bytes } : {}), detail: lines.join('\n') }, test);
+    told(it, removed ? 'removed' : 'not_removed', { ...(by ? { by } : {}), ...(removed && bytes > 0 ? { freed: bytes } : {}), detail: [...(line ? [] : ['Removed by Janitorr.']), ...lines].join('\n') }, test);
     if (removed && !test) changed();
-    return notify(note(removed ? GREEN : GREY, lines), { test });
+    return notify(note(removed ? GREEN : GREY, lines, by), { test });
   }
 
   // ---- a show, or its seasons and episodes
@@ -322,10 +323,10 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     let why = null;
     if (!series) {
       why = await removedLately(sonarr, { folder: folderName(it.name, it.year) });
-      if (janitorr) (removed = true), (by = 'janitorr'), (line = 'Removed by Janitorr.');
+      if (janitorr) (removed = true), (by = 'janitorr'), (line = null);
       else if (!why) (removed = true), (by = 'sonarr'), (line = 'Already removed from Sonarr.');
       else line = 'Sonarr had no record of it.';
-    } else if (again.gone) (removed = true), (by = janitorr ? 'janitorr' : 'sonarr'), (line = janitorr ? 'Removed by Janitorr.' : 'Already removed from Sonarr.');
+    } else if (again.gone) (removed = true), (by = janitorr ? 'janitorr' : 'sonarr'), (line = janitorr ? null : 'Already removed from Sonarr.');
     else if (test || dryRun) line = `Sonarr would remove it (${test ? 'test' : 'dry run'}).`;
     else {
       try {
@@ -342,15 +343,16 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     // Sonarr's size while it had it, else the index's (the show's, else its episodes' that went)
     const indexed = it.size || items.filter((i) => i.type === 'Episode').reduce((sum, i) => sum + (i.size ?? 0), 0);
     const bytes = series?.statistics?.sizeOnDisk > 0 ? series.statistics.sizeOnDisk : indexed;
-    log(`${what}: gone; ${line}${removed && bytes > 0 ? ` ${size(bytes)} freed.` : ''}; ${s.line}`);
+    // Janitorr's doing is said by the title ("Janitorr removed …"), not again in the message
+    log(`${what}: gone; ${line ?? 'Removed by Janitorr.'}${removed && bytes > 0 ? ` ${size(bytes)} freed.` : ''}; ${s.line}`);
     const lines = [];
-    lines.push(line);
+    if (line) lines.push(line);
     if (removed && bytes > 0) lines.push(`${size(bytes)} freed.`);
     lines.push(s.line);
     if (s.requester) lines.push(`${s.requester} had requested it.`);
-    told(it, removed ? 'removed' : 'not_removed', { ...(by ? { by } : {}), ...(removed && bytes > 0 ? { freed: bytes } : {}), detail: lines.join('\n') }, test);
+    told(it, removed ? 'removed' : 'not_removed', { ...(by ? { by } : {}), ...(removed && bytes > 0 ? { freed: bytes } : {}), detail: [...(line ? [] : ['Removed by Janitorr.']), ...lines].join('\n') }, test);
     if (removed && !test) changed();
-    return notify(note(`${it.name} was deleted`, removed ? GREEN : GREY, lines), { test });
+    return notify(note(by === 'janitorr' ? `Janitorr removed ${it.name}` : `${it.name} was deleted`, removed ? GREEN : GREY, lines), { test });
   }
 
   /** Seasons and episodes (the show stays): unmonitored in Sonarr, so they aren't downloaded again. */
@@ -430,11 +432,13 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     const bytes = gs.reduce((sum, n) => sum + seasonBytes(n), 0) + ge.reduce((sum, e) => sum + (episodeItem(e)?.size ?? 0), 0);
     log(`${what}: ${label} gone${janitorr ? ' (Janitorr)' : ''}; ${line}${done && bytes > 0 ? ` ${size(bytes)} freed.` : ''}`);
     const freed = done && bytes > 0 ? [`${size(bytes)} freed.`] : [];
-    const lines = janitorr ? ['Removed by Janitorr.', ...freed, line] : [line, ...freed];
-    told(subject, done ? 'unmonitored' : 'not_unmonitored', { ...(janitorr ? { by: 'janitorr' } : {}), ...(done && bytes > 0 ? { freed: bytes } : {}), seasons: gs, episodes: ge.map((e) => `S${pad(e.season)}E${pad(e.episode)}`), detail: lines.join('\n') }, test);
+    // Janitorr's doing is said by the title ("Janitorr removed …"), not again in the message
+    const lines = janitorr ? [...freed, line] : [line, ...freed];
+    told(subject, done ? 'unmonitored' : 'not_unmonitored', { ...(janitorr ? { by: 'janitorr' } : {}), ...(done && bytes > 0 ? { freed: bytes } : {}), seasons: gs, episodes: ge.map((e) => `S${pad(e.season)}E${pad(e.episode)}`), detail: [...(janitorr ? ['Removed by Janitorr.'] : []), ...lines].join('\n') }, test);
     if (done && !test) changed();
     const many = gs.length + ge.length > 1;
-    return notify(note(ge.length > 1 && !gs.length ? `${label} of ${name} were deleted` : `${name} ${label} ${many ? 'were' : 'was'} deleted`, done ? GREEN : GREY, lines), { test });
+    const title = janitorr ? (ge.length > 1 && !gs.length ? `Janitorr removed ${label} of ${name}` : `Janitorr removed ${name} ${label}`) : ge.length > 1 && !gs.length ? `${label} of ${name} were deleted` : `${name} ${label} ${many ? 'were' : 'was'} deleted`;
+    return notify(note(title, done ? GREEN : GREY, lines), { test });
   }
 
   // ---- asking Radarr and Sonarr
