@@ -3,7 +3,10 @@
 // deletion removes it everywhere, and after Janitorr removed it the Seerr entry goes so it can be requested again.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { setup, jf, command } from './fakes.mjs';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { setup, jf, command, until } from './fakes.mjs';
 
 // What Courierr asked beyond the sensors' own reads (counts, queues)
 const asked = (app) => app.calls.filter((c) => !['/api/v3/movie', '/api/v3/series', '/api/v3/queue?pageSize=1'].includes(c.path));
@@ -33,7 +36,7 @@ const COPY = jf.movie('ls-rage', 'Glass Comet', 2024, 1001, { path: '/data/leavi
 
 /** Courierr with Glass Comet in Jellyfin (and its Leaving Soon copy); `gone`: the ids Jellyfin then drops. */
 async function withRage(gone, opts = {}) {
-  const t = await setup({ radarr: radarrWith(RAGE, opts.radarr), seerr: seerrWith('movie', 1001, { id: 55, requests: [{ id: 3, requestedBy: { email: 'ana@example.com' } }] }), jellyfin: { items: [...OTHER, REAL, COPY] }, env: opts.env });
+  const t = await setup({ radarr: radarrWith(RAGE, opts.radarr), seerr: seerrWith('movie', 1001, { id: 55, requests: [{ id: 3, requestedBy: { email: 'ana@example.com', displayName: 'Ana' } }] }), jellyfin: { items: [...OTHER, REAL, COPY] }, env: opts.env });
   t.jellyfin.items = t.jellyfin.items.filter((i) => !gone.includes(i.Id));
   if (opts.then) opts.then(t);
   await t.rescan();
@@ -74,8 +77,8 @@ test('a real deletion: removed from Radarr with its files, its Seerr entry delet
     assert.equal(del[0].key, 'radarr-key', "Radarr's key from Seerr's settings");
     assert.deepEqual(t.seerr.changes().map((c) => `${c.method} ${c.path}`), ['DELETE /api/v1/media/55'], 'can be requested again');
     const [note] = t.notes();
-    assert.equal(note.title, '🗑️ Glass Comet deleted');
-    assert.equal(note.message, 'Freed 2.0 GB\nRequested by ana@example.com\nRadarr: removed\nJellyseerr: request removed');
+    assert.equal(note.title, 'Glass Comet was deleted');
+    assert.equal(note.message, 'Removed from Radarr. 2.0 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it.');
     assert.deepEqual(look(note), { icon: 'mdi:delete-circle', group: 'jellyfin', color: '#4CAF50', tag: 'jellyfin_deleted#Glass Comet' });
     const [ev] = t.events();
     assert.equal(ev.topic, 'arr/event/jellyfin/item_deleted');
@@ -96,7 +99,7 @@ test("can't tell (the rescan fails, Radarr doesn't answer, its root folder unrea
       assert.deepEqual(t.radarr.changes(), []);
       assert.deepEqual(t.seerr.changes(), []);
       const [note] = t.notes();
-      assert.match(note.message, /^Couldn't check whether it's still there \(.*\): nothing was removed from Radarr or Jellyseerr\.$/);
+      assert.match(note.message, /^Nothing was removed from Radarr or Seerr: Courierr couldn't check whether it's still there \(.*\)\.$/);
       assert.match(note.message, why);
       assert.equal(note.color, '#F44336');
       assert.equal(t.events()[0].payload.outcome, 'cant_tell');
@@ -109,7 +112,7 @@ test("can't tell (the rescan fails, Radarr doesn't answer, its root folder unrea
     t.jellyfin.items = OTHER;
     await t.rescan();
     assert.deepEqual(t.seerr.changes(), []);
-    assert.match(t.notes()[0].message, /^Couldn't check whether it's still there \(Radarr GET \/api\/v3\/movie: 500\)/);
+    assert.match(t.notes()[0].message, /^Nothing was removed from Radarr or Seerr: Courierr couldn't check whether it's still there \(Radarr GET \/api\/v3\/movie: 500\)/);
   } finally {
     await t.stop();
   }
@@ -155,7 +158,7 @@ test('re-requesting after Janitorr: not in Radarr any more, its log says it remo
       t.jellyfin.items = OTHER;
       await t.rescan();
       assert.deepEqual(t.seerr.changes().map((c) => c.path), ['/api/v1/media/55'], message);
-      assert.match(t.notes()[0].message, /Radarr: wasn't in it\nJellyseerr: request removed/);
+      assert.match(t.notes()[0].message, /^It wasn't in Radarr\. Its Seerr entry was removed, so it can be requested again\.$/);
     } finally {
       await t.stop();
     }
@@ -166,7 +169,7 @@ test('re-requesting after Janitorr: not in Radarr any more, its log says it remo
     t.jellyfin.items = OTHER;
     await t.rescan();
     assert.deepEqual(t.seerr.changes(), []);
-    assert.match(t.notes()[0].message, /Jellyseerr: left as it is \(not in Radarr, and its log doesn't say it was removed lately\)/);
+    assert.match(t.notes()[0].message, /Its Seerr entry stays \(not in Radarr, and its log doesn't say it was removed lately\)\./);
   } finally {
     await t.stop();
   }
@@ -188,7 +191,7 @@ test('CLEANUP_DRY_RUN: the whole check, nothing removed, the message says what w
   try {
     assert.deepEqual(t.radarr.changes(), []);
     assert.deepEqual(t.seerr.changes(), []);
-    assert.match(t.notes()[0].message, /Radarr: would be removed \(dry run\)\nJellyseerr: its entry would be removed \(dry run\)/);
+    assert.match(t.notes()[0].message, /^Radarr would remove it \(dry run\)\. Its Seerr entry would be removed \(dry run\)\. Ana had requested it\.$/);
   } finally {
     await t.stop();
   }
@@ -221,8 +224,8 @@ test('a show deleted in Jellyfin (show, season, episodes at once) → removed fr
     assert.deepEqual(t.seerr.changes().map((c) => `${c.method} ${c.path}`), ['DELETE /api/v1/media/66']);
     const notes = t.notes();
     assert.equal(notes.length, 1);
-    assert.equal(notes[0].title, '🗑️ Copper Lane deleted');
-    assert.equal(notes[0].message, 'Freed 1.0 GB\nSonarr: removed\nJellyseerr: request removed');
+    assert.equal(notes[0].title, 'Copper Lane was deleted');
+    assert.equal(notes[0].message, 'Removed from Sonarr. 1.0 GB freed. Its Seerr entry was removed, so it can be requested again.');
   } finally {
     await t.stop();
   }
@@ -252,8 +255,8 @@ test('a season deleted (the show stays) → unmonitored in Sonarr so it is not d
     assert.deepEqual(changes.find((c) => c.path === '/api/v3/episode/monitor').body, { episodeIds: [101, 102], monitored: false });
     assert.ok(!changes.some((c) => c.method === 'DELETE'), 'the show itself stays');
     const [note] = t.notes();
-    assert.equal(note.title, '🗑️ Copper Lane season 1 deleted');
-    assert.equal(note.message, "Freed 1.0 GB\nSonarr: season 1 unmonitored, so it isn't downloaded again");
+    assert.equal(note.title, 'Copper Lane season 1 was deleted');
+    assert.equal(note.message, "Sonarr stopped monitoring season 1, so it isn't downloaded again. 1.0 GB freed.");
   } finally {
     await t.stop();
   }
@@ -309,4 +312,54 @@ test('more than 50 items vanishing at once (Jellyfin in trouble) → nothing tol
   } finally {
     await t.stop();
   }
+});
+
+test('a stop during the check: kept in /config, resumed at the next start with what is left of its settle time', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-'));
+  const file = join(dir, 'deletions.json');
+  const pending = () => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).pending : []);
+  const seerr = seerrWith('movie', 1001, { id: 55, requests: [] });
+  try {
+    // Glass Comet deleted in Jellyfin; Courierr stopped 10 s into its 30 s settle time (a sleep that never ends by itself)
+    const t = await setup({ radarr: radarrWith(RAGE), seerr, jellyfin: { items: [...OTHER, REAL] }, dataDir: dir, cfg: { settleMs: 30000 }, sleep: () => new Promise(() => {}) });
+    t.jellyfin.items = t.jellyfin.items.filter((i) => i.Id !== 'm-rage');
+    await t.app.library.refresh();
+    await until(() => pending().length === 1);
+    const stopping = Date.now();
+    await t.stop({ keep: true });
+    assert.ok(Date.now() - stopping < 2000, "the stop doesn't wait out the settle time");
+    assert.deepEqual(t.radarr.changes(), [], 'nothing removed yet');
+    assert.deepEqual(t.notes(), []);
+    assert.match(t.logs.join('\n'), /the deletion check of "Glass Comet" stopped with Courierr: checked again at the next start/);
+    const [p] = pending();
+    assert.deepEqual([p.kind, p.items.map((i) => i.id)], ['movie', ['m-rage']]);
+    writeFileSync(file, JSON.stringify({ pending: [{ ...p, at: Date.now() - 20000 }] }));
+
+    // The next start: the 10 s left are waited out, then the check goes on as usual
+    const slept = [];
+    const t2 = await setup({ radarr: radarrWith(RAGE), seerr, jellyfin: { items: [...OTHER] }, dataDir: dir, cfg: { settleMs: 30000 }, sleep: async (ms) => slept.push(ms) });
+    try {
+      await t2.app.idle();
+      assert.ok(slept.some((ms) => ms > 9000 && ms <= 10000), `waited what was left (${slept})`);
+      assert.deepEqual(t2.radarr.changes().map((c) => c.method), ['DELETE']);
+      assert.deepEqual(t2.notes().map((n) => n.title), ['Glass Comet was deleted']);
+      assert.deepEqual(pending(), [], 'done: out of the file');
+      assert.match(t2.logs.join('\n'), /1 deletion check cut short by a stop, resumed: "Glass Comet"/);
+    } finally {
+      await t2.stop({ keep: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a stop during the check without a state directory: dropped, nothing removed', async () => {
+  const t = await setup({ radarr: radarrWith(RAGE), seerr: seerrWith('movie', 1001, { id: 55, requests: [] }), jellyfin: { items: [...OTHER, REAL] }, cfg: { settleMs: 30000, dataDir: null }, sleep: () => new Promise(() => {}) });
+  t.jellyfin.items = t.jellyfin.items.filter((i) => i.Id !== 'm-rage');
+  await t.app.library.refresh();
+  await until(() => t.radarr.calls.some((c) => c.path.startsWith('/api/v3/movie?tmdbId=')));
+  await t.stop();
+  assert.deepEqual(t.radarr.changes(), []);
+  assert.deepEqual(t.notes(), []);
+  assert.match(t.logs.join('\n'), /the deletion check of "Glass Comet" stopped with Courierr: dropped, nothing removed/);
 });

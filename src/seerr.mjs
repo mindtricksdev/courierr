@@ -26,6 +26,8 @@ export function seerrEvent(p) {
     requestId: s(request.request_id),
     email: s(request.requested_by_email ?? request.requestedBy_email),
     username: s(request.requested_by_username ?? request.requestedBy_username),
+    issueType: s(p.issue?.issue_type),
+    reporter: s(p.issue?.reportedBy_username ?? p.issue?.reported_by_username),
   };
 }
 
@@ -43,19 +45,26 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event
     }
     const base = publicUrl();
     const mediaUrl = base && (ev.tmdb || ev.tvdb) ? `${base}/${ev.mediaType}/${ev.tmdb || ev.tvdb}` : '';
-    const look = (icon, color, tag) => ({ icon, color, tag, group: 'jellyseerr', image: ev.image, ...(mediaUrl ? { actions: [{ action: 'URI', title: 'View', uri: mediaUrl }] } : {}) });
-    const logbook = (message) => ({ name: 'Jellyseerr', message, entity_id: 'sensor.arr_status' });
+    const look = (icon, color, tag) => ({ icon, color, tag, group: 'jellyseerr', channel: 'Media requests', image: ev.image, ...(mediaUrl ? { actions: [{ action: 'URI', title: 'View', uri: mediaUrl }] } : {}) });
+    const logbook = (message) => ({ name: 'Seerr', message, entity_id: 'sensor.arr_status' });
     const facts = { subject: ev.subject, media_type: ev.mediaType, tmdb: ev.tmdb, tvdb: ev.tvdb, message: ev.message, image: ev.image, url: mediaUrl };
+    const kind = ev.mediaType === 'tv' ? 'show' : 'movie';
+    const arr = ev.mediaType === 'tv' ? 'Sonarr' : 'Radarr';
     let note;
     if (ev.type === 'MEDIA_AUTO_APPROVED') {
-      note = { title: `${ev.subject} Requested`, message: `👤 ${ev.mediaType} req by ${ev.username}\n${ev.message}`, ...look('mdi:download-circle', '#4CAF50', 'jellyseerr_approved'), logbook: logbook(`${titleCase(ev.mediaType)} '${ev.subject}' requested by ${ev.username}`) };
+      note = {
+        title: `${ev.subject} was requested`,
+        message: `${ev.username || 'Someone'} asked for this ${kind}. It was approved automatically.`,
+        ...look('mdi:download-circle', '#4CAF50', 'jellyseerr_approved'),
+        logbook: logbook(`${titleCase(ev.mediaType)} '${ev.subject}' requested by ${ev.username}`),
+      };
       facts.requester = ev.email || ev.username;
     } else if (ev.type === 'MEDIA_AVAILABLE') {
-      const { requester, seconds } = await fulfilment(ev);
+      const { requester, name, seconds } = await fulfilment(ev);
       const timing = took(seconds);
       note = {
-        title: `✅ ${ev.subject} is Now Available`,
-        message: `⏱️ ${timing}\n👤 ${ev.mediaType} req by ${requester}\n${ev.message}`,
+        title: `${ev.subject} is now available`,
+        message: [name && `Requested by ${name}.`, seconds > 0 && `It took ${timing}.`].filter(Boolean).join(' ') || 'Ready to watch.',
         ...look('mdi:check-circle', '#2196F3', 'jellyseerr_available'),
         // Home Assistant sends it on WhatsApp when it has a number for the requester (the numbers stay there)
         ...(requester ? { whatsapp_to: requester, whatsapp_message: shortAvailable(ev.subject) } : {}),
@@ -63,9 +72,19 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event
       };
       Object.assign(facts, { requester, took_seconds: seconds || undefined, took: timing });
     } else if (ev.type === 'MEDIA_FAILED') {
-      note = { title: `❌ ${ev.subject} Request Failed`, message: `${ev.message}\n⚠️ Request processing failed\n📱 ${titleCase(ev.mediaType)}`, ...look('mdi:alert-circle', '#F44336', 'jellyseerr_failed') };
+      note = {
+        title: `The request for ${ev.subject} failed`,
+        message: `Seerr couldn't hand it to ${arr}. Try requesting it again, or check ${arr}.`,
+        ...look('mdi:alert-circle', '#F44336', 'jellyseerr_failed'),
+      };
     } else {
-      note = { title: `🚨 ${ev.subject} Issue Reported`, message: `🎬 ${ev.subject}\n📱 ${titleCase(ev.mediaType)}\n🔧 Issue reported by user\n${ev.message}`, ...look('mdi:alert-octagon', '#FF9800', 'jellyseerr_issue') };
+      const what = { VIDEO: 'a video problem', AUDIO: 'an audio problem', SUBTITLES: 'a subtitle problem' }[ev.issueType] ?? 'a problem';
+      const said = ev.message.trim();
+      note = {
+        title: `${ev.reporter || 'Someone'} reported ${what} with ${ev.subject}`,
+        message: said ? `"${said}"` : `No details given. See the issue in Seerr.`,
+        ...look('mdi:alert-octagon', '#FF9800', 'jellyseerr_issue'),
+      };
     }
     log(what);
     event('seerr', EVENT_NAMES[ev.type], facts, { test });
@@ -107,10 +126,12 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event
     }
     const request = requests.find((r) => String(r.id) === ev.requestId) ?? requests[0] ?? null;
     const requester = request?.requestedBy?.email || ev.email || ev.username;
+    // How the message names them: their Seerr display name (the email only when that's all there is)
+    const name = request?.requestedBy?.displayName || request?.requestedBy?.username || ev.username || requester;
     const created = request?.createdAt ? Date.parse(request.createdAt) : NaN;
-    if (Number.isNaN(created)) return { requester, seconds: 0 };
+    if (Number.isNaN(created)) return { requester, name, seconds: 0 };
     const end = (await arrived(ev, created)) ?? now();
-    return { requester, seconds: end > created ? Math.trunc((end - created) / 1000) : 0 };
+    return { requester, name, seconds: end > created ? Math.trunc((end - created) / 1000) : 0 };
   }
 
   return { handle };

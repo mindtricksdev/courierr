@@ -46,8 +46,9 @@ test('playback over the socket: started, stopped at 21:00, resumed, finished; a 
     assert.deepEqual(ev[0].item, { id: 'ep1', title: 'Far Meridian S01E01 - Pilot', name: 'Pilot', type: 'Episode', series: 'Far Meridian', season: 1, episode: 1 });
     assert.deepEqual([ev[1].position, ev[1].runtime, ev[1].percent], ['21:00', '50:00', undefined], 'no percentages');
     assert.equal(ev[0].image, 'https://watch.example/Items/s-meridian/Images/Primary?maxHeight=480');
-    assert.deepEqual(t.notes().map((n) => n.message), ['dan watching Far Meridian S01E01 - Pilot on TV using Android TV.', 'dan resumed Far Meridian S01E01 - Pilot on TV using Android TV.', 'dan finished Far Meridian S01E01 - Pilot on TV.']);
-    assert.deepEqual([...new Set(t.notes().map((n) => `${n.tag}|${n.importance}|${n.title}`))], ['jellyfin_playback dan|low|Far Meridian S01E01']);
+    assert.deepEqual(t.notes().map((n) => n.message), ['"Pilot" on TV (Android TV).', '"Pilot" on TV (Android TV).', '"Pilot" on TV.']);
+    assert.deepEqual(t.notes().map((n) => n.title), ['dan is watching Far Meridian S01E01', 'dan resumed Far Meridian S01E01', 'dan finished Far Meridian S01E01']);
+    assert.deepEqual([...new Set(t.notes().map((n) => `${n.tag}|${n.importance}|${n.channel}`))], ['jellyfin_playback dan|low|Media playback']);
   } finally {
     await t.stop();
   }
@@ -124,11 +125,11 @@ test('failed login, subtitles that failed: their messages', async () => {
     t.jellyfin.log([{ Type: 'AuthenticationFailed', Name: 'Failed login try from mallory', ShortOverview: 'IP address: 10.0.0.9' }, { Type: 'SubtitleDownloadFailure', Name: 'Subtitles failed to download from OpenSubtitles for Ember Tide', ItemId: 'm-tide' }]);
     await until(() => t.notes().length === 2);
     const [auth, subs] = t.notes();
-    assert.equal(auth.title, '🚨 Jellyfin Authentication Failure');
-    assert.equal(auth.message, 'Failed login attempt for user: mallory\nFrom: 10.0.0.9\n\nPlease check for unauthorized access attempts.');
+    assert.equal(auth.title, 'Failed Jellyfin sign-in as mallory');
+    assert.equal(auth.message, "Someone tried to sign in as mallory from 10.0.0.9 with the wrong password. If it wasn't them, check who has access.");
     assert.deepEqual([auth.persistent, auth.importance, auth.logbook.name], [true, 'high', 'Jellyfin Security']);
-    assert.equal(subs.title, '⚠️ Subtitle Download Failed');
-    assert.equal(subs.message, 'Failed to download subtitles for:\nEmber Tide\n\nProvider: OpenSubtitles');
+    assert.equal(subs.title, "Subtitles for Ember Tide couldn't be downloaded");
+    assert.equal(subs.message, "Jellyfin couldn't download subtitles for Ember Tide from OpenSubtitles.");
   } finally {
     await t.stop();
   }
@@ -136,19 +137,19 @@ test('failed login, subtitles that failed: their messages', async () => {
 
 // ---- added
 
-test('a new movie → available (runtime, overview, IMDB link, poster); a Leaving Soon copy → leaving soon', async () => {
+test('a new movie → added (overview, IMDB link, poster); a Leaving Soon copy → leaving soon', async () => {
   const t = await setup({ jellyfin: { items: [lost] } });
   try {
     t.jellyfin.items.push({ ...jf.movie('m-tide', 'Ember Tide', 2021, 700101, { imdb: 'tt0700101' }), RunTimeTicks: (2 * 3600 + 35 * 60) * TICKS, Overview: 'Sand.' });
     t.jellyfin.items.push(jf.movie('ls-at', 'Second Spring', 2013, 700404, { path: '/data/leaving_soon/movies/media/Second Spring (2013)/Second Spring (2013).mkv' }));
     await t.rescan();
     const [tide, about] = t.notes();
-    assert.equal(tide.title, 'Ember Tide is now available on Jellyfin');
-    assert.equal(tide.message, 'Movie Ember Tide (2021)\nRuntime 02:35:00\nSand.');
+    assert.equal(tide.title, 'Ember Tide (2021) was added to Jellyfin');
+    assert.equal(tide.message, 'Sand.');
     assert.deepEqual(tide.actions, [{ action: 'URI', title: 'View on IMDB', uri: 'https://www.imdb.com/title/tt0700101' }]);
     assert.equal(tide.image, 'https://watch.example/Items/m-tide/Images/Primary?maxHeight=480');
     assert.equal(about.title, 'Second Spring is leaving soon');
-    assert.equal(about.message, 'Janitorr deletes it in about 14 days unless someone watches it. To keep it, tag it janitorr_keep in Radarr.');
+    assert.equal(about.message, 'It will be deleted in about 14 days unless someone watches it. To keep it, tag it janitorr_keep in Radarr.');
     assert.deepEqual([about.tag, about.group], ['jellyfin_leaving Second Spring ', 'jellyfin_leaving']);
     assert.deepEqual(t.events().map((e) => e.topic), ['arr/event/jellyfin/item_added', 'arr/event/jellyfin/leaving_soon']);
   } finally {
@@ -167,8 +168,8 @@ test('a new show is told once (not each season and episode); a new episode alone
     const ls = jf.series('ls-meridian', 'Far Meridian', 2004, { tvdb: 73739, path: '/data/leaving_soon/tv/media/Far Meridian (2004)' });
     t.jellyfin.items.push(ls, jf.season('ls-meridian-1', ls, 1), jf.season('ls-meridian-2', ls, 2), jf.episode('ls-e1', ls, 1, 1, 'Pilot', { path: '/data/leaving_soon/tv/media/Far Meridian (2004)/Season 01/x.mkv' }));
     await t.rescan();
-    assert.deepEqual(t.notes().map((n) => n.title), ['Copper Lane is now available on Jellyfin', 'Copper Lane is now available on Jellyfin', 'Far Meridian season 1 is leaving soon', 'Far Meridian season 2 is leaving soon']);
-    assert.equal(t.notes()[1].message, 'Series Copper Lane (2026)\nEpisode S01E03 - Three');
+    assert.deepEqual(t.notes().map((n) => n.title), ['Copper Lane (2026) was added to Jellyfin', 'New episode of Copper Lane', 'Far Meridian season 1 is leaving soon', 'Far Meridian season 2 is leaving soon']);
+    assert.equal(t.notes()[1].message, 'Season 1, episode 3, "Three", is ready to watch.');
   } finally {
     await t.stop();
   }
@@ -186,7 +187,7 @@ test('what was added while Courierr was stopped is told when it starts (the inde
     t = await setup({ jellyfin: { items: [...ITEMS, jf.movie('m-new', 'New', 2026, 1)] }, dataDir: dir });
     try {
       await t.app.idle();
-      assert.deepEqual(t.notes().map((n) => n.title), ['New is now available on Jellyfin']);
+      assert.deepEqual(t.notes().map((n) => n.title), ['New (2026) was added to Jellyfin']);
     } finally {
       await t.stop();
     }
@@ -222,14 +223,14 @@ test('a new movie without provider ids waits for its metadata (as the plugin doe
     assert.deepEqual(t.app.library.waiting(), ['m-quiet']);
     bare.ProviderIds = { Tmdb: '555' };
     await t.rescan();
-    assert.deepEqual(t.notes().map((n) => n.title), ['Quiet Valley is now available on Jellyfin']);
+    assert.deepEqual(t.notes().map((n) => n.title), ['Quiet Valley (2025) was added to Jellyfin']);
     assert.equal(t.events()[0].payload.item.tmdb, '555');
     // Never any ids: told after 10 reads
     t.jellyfin.items.push({ ...jf.movie('m-none', 'Nameless', 2025, 1), ProviderIds: {} });
     for (let i = 0; i < 9; i++) await t.rescan();
     assert.equal(t.notes().length, 1);
     await t.rescan();
-    assert.deepEqual(t.notes().map((n) => n.title), ['Quiet Valley is now available on Jellyfin', 'Nameless is now available on Jellyfin']);
+    assert.deepEqual(t.notes().map((n) => n.title), ['Quiet Valley (2025) was added to Jellyfin', 'Nameless (2025) was added to Jellyfin']);
   } finally {
     await t.stop();
   }
@@ -244,7 +245,7 @@ test("a push source: the plugin's own payloads (Guid ids, one per item) go throu
     const payload = (it) => ({ NotificationType: 'ItemAdded', ItemId: guid(it.Id), ItemType: it.Type, Name: it.Name, Year: 2026, Overview: 'Tides.', ...(it.SeriesId ? { SeriesName: it.SeriesName, SeriesId: guid(it.SeriesId), SeasonNumber: 1 } : { Provider_tvdb: '4242' }) });
     await Promise.all([t.app.items.handle(payload(show)), t.app.items.handle(payload(season)), t.app.items.handle({ NotificationType: 'PlaybackStart' })]);
     await t.app.idle();
-    assert.deepEqual(t.notes().map((n) => [n.title, n.message]), [['Paper Moon Bay is now available on Jellyfin', 'Series Paper Moon Bay (2026)\nTides.']]);
+    assert.deepEqual(t.notes().map((n) => [n.title, n.message]), [['Paper Moon Bay (2026) was added to Jellyfin', 'Tides.']]);
     assert.ok(t.logs.some((l) => /PlaybackStart: nothing to tell/.test(l)));
   } finally {
     await t.stop();

@@ -1,5 +1,5 @@
-// How Courierr words things: sizes, durations, an item's title. The wording is what Home Assistant's automations said
-// before Courierr took them over, so the phones see the same messages.
+// How Courierr words things: sizes, durations, an item's title. Messages read like messages: plain sentences, no emoji
+// (icons and colours ride in the notification's data).
 //
 // An item is a library index record (library.mjs): { id, type: Movie | Series | Season | Episode, name, year, tmdb,
 // imdb, tvdb, path, library, leaving, seriesId, series, season, episode, runtimeTicks }.

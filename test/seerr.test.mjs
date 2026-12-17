@@ -73,7 +73,7 @@ test('the poller: the first poll tells nothing from before; then each event once
     await t.app.poller.poll();
     await t.app.idle();
     assert.deepEqual(seerrEvents(t), ['requested Ember Tide (2021)', 'requested Old (1999)', 'available Ember Tide (2021)']);
-    const available = t.notes().find((n) => n.title === '✅ Ember Tide (2021) is Now Available');
+    const available = t.notes().find((n) => n.title === 'Ember Tide (2021) is now available');
     assert.equal(available.whatsapp_to, 'ana@example.com');
     assert.deepEqual(available.actions, [{ action: 'URI', title: 'View', uri: 'https://seerr.example/movie/700101' }]);
     // A show requested and failed; an issue reported
@@ -85,7 +85,9 @@ test('the poller: the first poll tells nothing from before; then each event once
     await t.app.poller.poll();
     await t.app.idle();
     assert.deepEqual(seerrEvents(t), ['requested Ember Tide (2021)', 'requested Old (1999)', 'available Ember Tide (2021)', 'requested Copper Lane (2026)', 'failed Copper Lane (2026)', 'issue Ember Tide (2021)']);
-    assert.equal(t.notes().at(-1).message, '🎬 Ember Tide (2021)\n📱 Movie\n🔧 Issue reported by user\nNo sound in the last scene');
+    assert.deepEqual([t.notes().at(-1).title, t.notes().at(-1).message], ['ana reported a video problem with Ember Tide (2021)', '"No sound in the last scene"']);
+    assert.equal(t.notes().at(-2).title, 'The request for Copper Lane (2026) failed');
+    assert.equal(t.notes().at(-2).message, "Seerr couldn't hand it to Sonarr. Try requesting it again, or check Sonarr.");
   } finally {
     await t.stop();
   }
@@ -167,17 +169,34 @@ const event = (type, extra = {}) => ({
 test('MEDIA_AVAILABLE → how long it took (request → Radarr import), who asked, WhatsApp to them, the status sensor', async () => {
   const twoHoursAgo = new Date(Date.now() - 2 * 3600 * 1000 - 5000).toISOString();
   const t = await setup({
-    seerr: (method, path) => (method === 'GET' && path === '/api/v1/movie/700101' ? [200, { mediaInfo: { requests: [{ id: 11, createdAt: '2020-01-01T00:00:00Z', requestedBy: { email: 'other@example.com' } }, { id: 12, createdAt: twoHoursAgo, requestedBy: { email: 'ana@example.com' } }] } }] : undefined),
+    seerr: (method, path) => (method === 'GET' && path === '/api/v1/movie/700101' ? [200, { mediaInfo: { requests: [{ id: 11, createdAt: '2020-01-01T00:00:00Z', requestedBy: { email: 'other@example.com' } }, { id: 12, createdAt: twoHoursAgo, requestedBy: { email: 'ana@example.com', displayName: 'Ana' } }] } }] : undefined),
     radarr: (method, path) => (path.startsWith('/api/v3/movie?tmdbId=700101') ? [200, [{ movieFile: { dateAdded: new Date(Date.parse(twoHoursAgo) + 85 * 60000).toISOString() } }]] : undefined),
   });
   try {
     await t.app.seerr.handle(event('MEDIA_AVAILABLE'));
     const [note] = t.notes();
-    assert.equal(note.title, '✅ Ember Tide (2021) is Now Available');
-    assert.equal(note.message, '⏱️ 1 h 25 min\n👤 movie req by ana@example.com\nSand.');
+    assert.equal(note.title, 'Ember Tide (2021) is now available');
+    assert.equal(note.message, 'Requested by Ana. It took 1 h 25 min.');
     assert.deepEqual([note.whatsapp_to, note.whatsapp_message], ['ana@example.com', '"Ember Tide (2021)" is ready to watch']);
     assert.deepEqual([note.icon, note.color, note.tag, note.group, note.image], ['mdi:check-circle', '#2196F3', 'jellyseerr_available', 'jellyseerr', 'https://image.tmdb.org/tide.jpg']);
-    assert.deepEqual(note.logbook, { name: 'Jellyseerr', message: "Movie 'Ember Tide (2021)' is now available. Fulfilled in 1 h 25 min.", entity_id: 'sensor.arr_status' });
+    assert.deepEqual(note.logbook, { name: 'Seerr', message: "Movie 'Ember Tide (2021)' is now available. Fulfilled in 1 h 25 min.", entity_id: 'sensor.arr_status' });
+    // On arr/notify exactly a notify action's data: Home Assistant passes it on as it is
+    assert.deepEqual(t.calls()[0], {
+      title: 'Ember Tide (2021) is now available',
+      message: 'Requested by Ana. It took 1 h 25 min.',
+      data: {
+        tag: 'jellyseerr_available',
+        group: 'jellyseerr',
+        channel: 'Media requests',
+        color: '#2196F3',
+        notification_icon: 'mdi:check-circle',
+        image: 'https://image.tmdb.org/tide.jpg',
+        actions: [{ action: 'URI', title: 'View', uri: 'https://seerr.example/movie/700101' }],
+        whatsapp_to: 'ana@example.com',
+        whatsapp_message: '"Ember Tide (2021)" is ready to watch',
+        logbook: { name: 'Seerr', message: "Movie 'Ember Tide (2021)' is now available. Fulfilled in 1 h 25 min.", entity_id: 'sensor.arr_status' },
+      },
+    });
     assert.deepEqual(t.mqtt.published.filter((m) => m.topic === 'arr/state/status').map((m) => [m.payload, m.retain]), [[note.title, true]]);
     const ev = t.events().find((e) => e.topic === 'arr/event/seerr/available');
     assert.deepEqual([ev.payload.requester, ev.payload.took, ev.payload.took_seconds], ['ana@example.com', '1 h 25 min', 5100]);
@@ -192,12 +211,13 @@ test("approved, failed, issue: titles, icons, colours, tags; anything else isn't
     for (const type of ['MEDIA_AUTO_APPROVED', 'MEDIA_FAILED', 'ISSUE_CREATED', 'MEDIA_PENDING']) await t.app.seerr.handle(event(type));
     await t.app.seerr.handle({ notification_type: 'MEDIA_AUTO_APPROVED', subject: 'X', media: { media_type: 'tv', tmdb_id: '5' }, request: { requested_by_username: 'bob' } });
     const [approved, failed, issue, custom, more] = t.notes();
-    assert.equal(approved.title, 'Ember Tide (2021) Requested');
-    assert.equal(approved.message, '👤 movie req by ana\nSand.');
+    assert.equal(approved.title, 'Ember Tide (2021) was requested');
+    assert.equal(approved.message, 'ana asked for this movie. It was approved automatically.');
     assert.deepEqual([approved.icon, approved.color, approved.tag], ['mdi:download-circle', '#4CAF50', 'jellyseerr_approved']);
-    assert.equal(failed.title, '❌ Ember Tide (2021) Request Failed');
+    assert.equal(failed.title, 'The request for Ember Tide (2021) failed');
     assert.deepEqual([failed.icon, failed.color, failed.tag], ['mdi:alert-circle', '#F44336', 'jellyseerr_failed']);
-    assert.equal(issue.title, '🚨 Ember Tide (2021) Issue Reported');
+    assert.deepEqual([issue.title, issue.message], ['Someone reported a problem with Ember Tide (2021)', '"Sand."']);
+    assert.equal(custom.message, 'bob asked for this show. It was approved automatically.');
     assert.deepEqual([issue.icon, issue.color, issue.tag], ['mdi:alert-octagon', '#FF9800', 'jellyseerr_issue']);
     assert.equal(custom.actions[0].uri, 'https://seerr.example/tv/5');
     assert.equal(more, undefined);
@@ -216,7 +236,7 @@ test('the webhook stub (internal: seerrWebhookPort): the same handler, the token
     assert.equal((await post('')).status, 401);
     assert.equal((await post('Bearer tok')).status, 202);
     await t.app.idle();
-    assert.deepEqual(t.notes().map((n) => n.title), ['Ember Tide (2021) Requested']);
+    assert.deepEqual(t.notes().map((n) => n.title), ['Ember Tide (2021) was requested']);
   } finally {
     await t.stop();
   }
