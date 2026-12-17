@@ -141,6 +141,8 @@ export function libraryIndex({ jellyfin, file = null, log, onItem = () => {}, se
   let known = false;
   let lastOk = 0;
   let running = null;
+  // The index changed beyond what's added and removed (a size read, a Leaving Soon mark set or dropped): kept
+  let dirty = false;
   // Added, not told yet: id → reads waited for its (or its show's) provider ids
   let waiting = new Map();
   // Removed lately: id → its record (a deletion is described from it; kept a day)
@@ -158,6 +160,7 @@ export function libraryIndex({ jellyfin, file = null, log, onItem = () => {}, se
   }
 
   function save() {
+    dirty = false;
     if (!file) return;
     try {
       const tmp = `${file}.tmp`;
@@ -193,6 +196,7 @@ export function libraryIndex({ jellyfin, file = null, log, onItem = () => {}, se
       const was = items.get(r.id)?.soon;
       if (matchKeys(r, next).some((k) => copies.has(k))) r.soon = t;
       else if (was && t - was < SOON_KEPT) r.soon = was;
+      if (!r.soon !== !was) dirty = true;
     }
   }
 
@@ -215,7 +219,7 @@ export function libraryIndex({ jellyfin, file = null, log, onItem = () => {}, se
         const byId = new Map(list.map((it) => [it.Id, it]));
         for (const r of chunk) {
           const it = byId.get(r.id);
-          if (it) r.size = (it.MediaSources ?? []).reduce((sum, m) => sum + (Number(m.Size) || 0), 0);
+          if (it) (r.size = (it.MediaSources ?? []).reduce((sum, m) => sum + (Number(m.Size) || 0), 0)), (dirty = true);
         }
       } catch (error) {
         log(`library: couldn't read ${missing.length} item size${missing.length > 1 ? 's' : ''} (${error.message}): next time`);
@@ -306,7 +310,7 @@ export function libraryIndex({ jellyfin, file = null, log, onItem = () => {}, se
       const added = ready();
       const held = fresh.filter((r) => waiting.has(r.id));
       if (held.length) log(`library: ${held.length} new item${held.length > 1 ? 's' : ''} waiting for ${held.length > 1 ? 'their' : 'its'} metadata (provider ids) before being told`);
-      if (fresh.length || removed.length || waited) save();
+      if (fresh.length || removed.length || waited || dirty) save();
       if (!added.length && !removed.length) return { added, removed };
       // Handed on, not handled here: a deletion waits out its settle time and reads the index again meanwhile
       await emit(added, removed).catch((error) => log(`library: ${error.message}`));
