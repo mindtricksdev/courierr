@@ -271,7 +271,7 @@ export function flat(call) {
   return { title: call.title, message: call.message, ...call.data, icon: call.data?.notification_icon };
 }
 
-export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, cfg: override = {}, dataDir, mqtt, start = true, now, sleep } = {}) {
+export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, cfg: override = {}, dataDir, mqtt, start = true, now, sleep, itemBatchMs = 0 } = {}) {
   const apps = { radarr: await fakeApp(radarr), sonarr: await fakeApp(sonarr) };
   const jelly = await fakeJellyfin(jellyfin);
   // Its log's dates on the test's clock
@@ -297,7 +297,7 @@ export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, cf
     settleMs: 0,
     ...override,
   };
-  const app = courierr(cfg, { mqtt: client, log: (l) => logs.push(l), commandPollMs: 5, sensorsSoonMs: 3600000, socketBackoff: [0.05], stopDelayMs: 0, itemBatchMs: 0, ...(now ? { now } : {}), ...(sleep ? { sleep } : {}) });
+  const app = courierr(cfg, { mqtt: client, log: (l) => logs.push(l), commandPollMs: 5, sensorsSoonMs: 3600000, socketBackoff: [0.05], stopDelayMs: 0, itemBatchMs, ...(now ? { now } : {}), ...(sleep ? { sleep } : {}) });
   if (start) await app.start();
   const t = {
     ...apps,

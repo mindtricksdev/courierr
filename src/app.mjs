@@ -41,9 +41,10 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
   // Jellyfin's library events: library.mjs compares the library every 30 s and hands each change on as
   // the Webhook plugin's payload (ItemAdded / ItemDeleted) to libraryItems.handle, the handler a webhook would feed
   let libraryItems = null;
-  const library = libraryIndex({ jellyfin: svc.jellyfin, file: file('library.json'), log, now, serverUrl: jellyfinPublic, onItem: (payload) => track(libraryItems.handle(payload)) });
+  let removedItems = null;
+  const library = libraryIndex({ jellyfin: svc.jellyfin, file: file('library.json'), log, now, serverUrl: jellyfinPublic, onItem: (payload) => track(libraryItems.handle(payload)), onRemoved: (records) => removedItems.hold(records) });
   const announce = announcer({ library, notify, event, log, publicUrl: jellyfinPublic, changed: () => sensors.soon() });
-  const removedItems = deletions({ radarr: svc.radarr, sonarr: svc.sonarr, seerr: svc.seerr, library, notify, event, log, cleanup: cfg.cleanup, dryRun: cfg.dryRun, settleMs: cfg.settleMs, changed: () => sensors.soon(), now, ...(sleep ? { sleep } : {}), ...(commandPollMs ? { commandPollMs } : {}), file: file('deletions.json') });
+  removedItems = deletions({ radarr: svc.radarr, sonarr: svc.sonarr, seerr: svc.seerr, library, notify, event, log, cleanup: cfg.cleanup, dryRun: cfg.dryRun, settleMs: cfg.settleMs, changed: () => sensors.soon(), now, ...(sleep ? { sleep } : {}), ...(commandPollMs ? { commandPollMs } : {}), file: file('deletions.json') });
   libraryItems = libraryEvents({ library, announce, deletions: removedItems, log, now, ...(itemBatchMs !== undefined ? { batchMs: itemBatchMs } : {}) });
   const activity = activityLog({ jellyfin: svc.jellyfin, library, notify, event, log, file: file('activity.json'), publicUrl: jellyfinPublic, now, ...(sleep ? { sleep } : {}), ...(stopDelayMs !== undefined ? { stopDelayMs } : {}) });
   const seerr = seerrEvents({ seerr: svc.seerr, radarr: svc.radarr, sonarr: svc.sonarr, notify, event, setStatus: sensors.setStatus, changed: () => sensors.soon(), log, publicUrl: seerrPublic, now });
@@ -116,12 +117,15 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
       socket.start();
       if (poller) await quietly('seerr', () => poller.poll());
       if (webhook) log(`webhook: Seerr's webhook taken on port ${await webhook.listen()} (POST /seerr): not polling`);
+      // Tracked, so a stop (idle()) waits for a read in hand
       every(cfg.libraryPollMs, () =>
-        quietly('library', async () => {
-          await library.refresh();
-          // The socket down: the activity log read over REST meanwhile
-          if (!socket.connected()) await activity.catchUp();
-        }),
+        track(
+          quietly('library', async () => {
+            await library.refresh();
+            // The socket down: the activity log read over REST meanwhile
+            if (!socket.connected()) await activity.catchUp();
+          }),
+        ),
       );
       if (poller) every(cfg.seerrPollMs, () => quietly('seerr', () => poller.poll()));
       status?.write();

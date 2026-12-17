@@ -2,7 +2,7 @@
 // from before its first poll; the handler words them as today (timing, WhatsApp to the requester, the status sensor).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setup } from './fakes.mjs';
@@ -24,7 +24,7 @@ function seerrState() {
     if (method !== 'GET') return undefined;
     const u = new URL(path, 'http://x');
     const p = u.pathname;
-    if (p === '/api/v1/request' && u.searchParams.get('filter') === 'processing') return [200, { results: s.requests.filter((r) => r.status === 2 && r.media.status < 5) }];
+    if (p === '/api/v1/request' && u.searchParams.get('filter') === 'processing') return [200, { results: s.requests.filter((r) => r.status === 2 && r.media.status <= 3) }];
     if (p === '/api/v1/request') {
       const skip = Number(u.searchParams.get('skip'));
       const take = Number(u.searchParams.get('take'));
@@ -35,7 +35,7 @@ function seerrState() {
       const r = s.requests.find((x) => x.id === Number(m[1]));
       return r ? [200, r] : [404, {}];
     }
-    if (p === '/api/v1/issue') return [200, { results: [...s.issues].reverse() }];
+    if (p === '/api/v1/issue') return [200, { results: [...s.issues].reverse().slice(Number(u.searchParams.get('skip')), Number(u.searchParams.get('skip')) + Number(u.searchParams.get('take'))) }];
     if ((m = /^\/api\/v1\/issue\/(\d+)$/.exec(p))) return [200, s.issues.find((i) => i.id === Number(m[1]))];
     if ((m = /^\/api\/v1\/(movie|tv)\/(\d+)$/.exec(p))) {
       const d = (m[1] === 'movie' ? s.movies : s.tv)[m[2]];
@@ -148,6 +148,94 @@ test('the poller survives a restart: nothing told twice, and what happened while
       assert.match(t.logs.join('\n'), /seerr MEDIA_APPROVED "Copper Lane \(2026\)": nothing to tell/);
     } finally {
       await t.stop();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** 30 shows partly available (approved, in neither list once they're old), Ember Tide processing (older than all of them). */
+function manyRequests(s) {
+  for (let id = 10; id < 40; id++) s.requests.push({ id, status: 2, type: 'tv', createdAt: ago(60 * 24 * 10), updatedAt: ago(60 * 24 * 10 - id), media: { mediaType: 'tv', tmdbId: 287296, status: 4 }, requestedBy: ANA, modifiedBy: null });
+  s.requests.push({ id: 2, status: 2, type: 'movie', createdAt: ago(60 * 24 * 20), updatedAt: ago(60 * 24 * 20), media: { mediaType: 'movie', tmdbId: 700101, status: 3 }, requestedBy: ANA, modifiedBy: null });
+}
+const seerrCalls = (t, from) => t.seerr.calls.slice(from).filter((c) => c.path.startsWith('/api/v1/request') || c.path.startsWith('/api/v1/issue'));
+
+test('a quiet minute costs a few calls (not one per followed request); one leaving the processing list is asked at once', async () => {
+  const s = seerrState();
+  manyRequests(s);
+  const t = await setup({ seerr: s.route });
+  try {
+    await t.app.poller.poll();
+    let from = t.seerr.calls.length;
+    await t.app.poller.poll();
+    const quiet = seerrCalls(t, from);
+    assert.ok(quiet.length <= 6, `a quiet poll: ${quiet.length} calls (${quiet.map((c) => c.path).join(', ')})`);
+    // In turn, a couple per poll: each followed request is asked again now and then (deleted in Seerr: forgotten)
+    s.requests = s.requests.filter((r) => r.id !== 10);
+    for (let i = 0; i < 16; i++) await t.app.poller.poll();
+    assert.ok(!t.app.poller.state().requests[10], 'deleted in Seerr: forgotten');
+    // Ember Tide's media available, the request itself untouched (and far down the modified list): asked at once
+    s.requests.find((r) => r.id === 2).media.status = 5;
+    from = t.seerr.calls.length;
+    await t.app.poller.poll();
+    await t.app.idle();
+    assert.ok(seerrCalls(t, from).some((c) => c.path === '/api/v1/request/2'));
+    assert.deepEqual(seerrEvents(t), ['available Ember Tide (2021)']);
+  } finally {
+    await t.stop();
+  }
+});
+
+test('more than 20 new issues between two polls: all told (paged back to the last one seen)', async () => {
+  const s = seerrState();
+  const t = await setup({ seerr: s.route });
+  try {
+    for (let id = 1; id <= 25; id++) s.issues.push({ id, issueType: 4, status: 1, media: { mediaType: 'movie', tmdbId: 700101, status: 5 }, createdBy: ANA, comments: [{ message: `Problem ${id}` }] });
+    await t.app.poller.poll();
+    await t.app.idle();
+    assert.equal(seerrEvents(t).length, 25);
+    assert.equal(t.app.poller.state().issue, 25);
+  } finally {
+    await t.stop();
+  }
+});
+
+test('seerr.json keeps a bounded window: done with for 30 days, open for 180, from-before entries counted from now', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-seerr-'));
+  const s = seerrState();
+  const day = 86400000;
+  const requests = {
+    1: { status: 5, available: true, at: Date.now() - 31 * day },
+    50: { status: 4, available: false, at: Date.now() - 40 * day },
+    51: { status: 2, available: false, at: Date.now() - 100 * day, processing: false, asked: Date.now() },
+    52: { status: 2, available: false, at: Date.now() - 181 * day, processing: false, asked: Date.now() },
+    53: { status: 5, available: true },
+  };
+  // 51: still in Seerr (asked in turn: nothing changed, its window not renewed)
+  s.requests.push({ id: 51, status: 2, type: 'tv', createdAt: ago(60 * 24 * 200), updatedAt: ago(60 * 24 * 100), media: { mediaType: 'tv', tmdbId: 287296, status: 4 }, requestedBy: ANA, modifiedBy: null });
+  const file = join(dir, 'seerr.json');
+  writeFileSync(file, JSON.stringify({ since: Date.now(), cursor: Date.now(), requests, issue: 0 }));
+  try {
+    let t = await setup({ seerr: s.route, dataDir: dir });
+    try {
+      const kept = JSON.parse(readFileSync(file, 'utf8')).requests;
+      for (const id of ['1', '50', '52']) assert.ok(!kept[id], `${id} dropped`);
+      for (const id of ['51', '53']) assert.ok(kept[id], `${id} kept`);
+    } finally {
+      await t.stop({ keep: true });
+    }
+    // At most 1000: the oldest go first
+    const many = {};
+    for (let id = 1000; id < 2100; id++) many[id] = { status: 3, available: false, at: Date.now() - (id - 1000) * 60000 };
+    writeFileSync(file, JSON.stringify({ since: Date.now(), cursor: Date.now(), requests: many, issue: 0 }));
+    t = await setup({ seerr: s.route, dataDir: dir });
+    try {
+      const kept = JSON.parse(readFileSync(file, 'utf8')).requests;
+      assert.equal(Object.keys(kept).length, 1000);
+      assert.ok(kept['1000'] && kept['1990'] && !kept['2000'] && !kept['2099'], 'the oldest went');
+    } finally {
+      await t.stop({ keep: true });
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

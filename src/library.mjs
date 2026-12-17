@@ -14,9 +14,10 @@
 //
 // Janitorr's Leaving Soon libraries (a Jellyfin library whose name says "leaving soon", or whose folder is
 // leaving_soon / leaving-soon) hold copies (symlinks) of what's about to be deleted: their items are marked `leaving`.
-// A copy going away is never a deletion. Each real item a copy stands for is marked `soon` (when a copy of it was last
-// seen, kept 3 days after the copy goes: Janitorr rebuilds Leaving Soon from scratch, so the copy can go before the
-// item does), so a deletion can say Janitorr did it.
+// A copy going away is never a deletion. Each real item a copy stands for is marked `soon`, that very item only (a
+// show's copy marks the show, a season's that season, an episode's that episode): when its copy was last seen, kept 3
+// days after the copy goes (Janitorr rebuilds Leaving Soon from scratch, so the copy can go before the item does), so a
+// deletion can say Janitorr did it.
 //
 // Each movie and episode keeps its `size` (bytes, Jellyfin's MediaSources; read once per item and file, only for what's
 // new), each season and show the sum of its episodes': the space a deletion freed, even once Radarr/Sonarr forgot it.
@@ -132,10 +133,11 @@ export function record(item, folders, series = null) {
 
 /**
  * { jellyfin (api.mjs), file (library.json, or null), log, onItem(payload) (each change, as the Webhook plugin's
- *   payload: items.mjs handles it), serverUrl() (the plugin's ServerUrl: Jellyfin's public address) }.
+ *   payload: items.mjs handles it), onRemoved(records) (what went, before library.json forgets it: deletion.mjs keeps
+ *   it, so a stop in between loses nothing), serverUrl() (the plugin's ServerUrl: Jellyfin's public address) }.
  * Returns { refresh(), get(id), gone(id), all(), folders(), loaded(), details(ids), lastOk(), waiting() }.
  */
-export function libraryIndex({ jellyfin, file = null, log, onItem = () => {}, serverUrl = () => '', now = () => Date.now() }) {
+export function libraryIndex({ jellyfin, file = null, log, onItem = () => {}, onRemoved = () => {}, serverUrl = () => '', now = () => Date.now() }) {
   let items = new Map();
   let folders = [];
   let known = false;
@@ -310,6 +312,8 @@ export function libraryIndex({ jellyfin, file = null, log, onItem = () => {}, se
       const added = ready();
       const held = fresh.filter((r) => waiting.has(r.id));
       if (held.length) log(`library: ${held.length} new item${held.length > 1 ? 's' : ''} waiting for ${held.length > 1 ? 'their' : 'its'} metadata (provider ids) before being told`);
+      // What went is kept elsewhere first (deletion.mjs), then forgotten here
+      if (removed.length) onRemoved(removed.map((r) => removedLately.get(r.id)));
       if (fresh.length || removed.length || waited || dirty) save();
       if (!added.length && !removed.length) return { added, removed };
       // Handed on, not handled here: a deletion waits out its settle time and reads the index again meanwhile

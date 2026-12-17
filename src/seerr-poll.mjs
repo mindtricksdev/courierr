@@ -10,6 +10,13 @@
 //   a new issue                                          ISSUE_CREATED
 // Each is told once: what was seen is saved after every event, so a restart picks up where it was (and tells what
 // happened while it was stopped). The very first poll only notes what's there: no history is told.
+//
+// A quiet minute costs about five calls: the changed requests are paged only back to the newest change already seen
+// (a cursor on updatedAt; Seerr marks a request completed when its media becomes available, so that shows there), the
+// processing ones, the new issues (paged back to the last one seen). A followed request in neither list is asked on its
+// own right away when it just left the processing list, else a couple per poll in turn (a request deleted in Seerr, a
+// change only its media shows). seerr.json keeps a bounded window: a request done with (available, declined, failed)
+// for 30 days after its last change, any other for 180, at most 1000.
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 
 export const REQUEST = { PENDING: 1, APPROVED: 2, DECLINED: 3, FAILED: 4, COMPLETED: 5 };
@@ -19,6 +26,13 @@ const ISSUE_STATUS = { 1: 'OPEN', 2: 'RESOLVED' };
 const POSTER = 'https://image.tmdb.org/t/p/w600_and_h900_bestv2';
 // A request created this long before the last poll is still "new" (clocks, a slow poll)
 const SLACK = 5 * 60000;
+// Followed requests in neither list asked per poll, in turn
+const SWEEP = 2;
+// How long seerr.json keeps a request after its last change: done with it, still open; and at most this many
+const DONE_KEPT = 30 * 86400000;
+const OPEN_KEPT = 180 * 86400000;
+const MAX_KEPT = 1000;
+const PAGES = 5;
 
 /** Seerr's truncation of an overview: 500 characters, cut at a space, with an ellipsis. */
 export function truncate(text, length = 500) {
@@ -39,6 +53,8 @@ export function seerrPoller({ seerr, handle, log, file = null, now = () => Date.
   } catch {
     // None yet: the first poll notes what's there
   }
+  // From before the window was kept (no `at`): counted from now
+  for (const seen of Object.values(state?.requests ?? {})) seen.at ??= now();
   let lastOk = 0;
   let running = null;
   const titles = new Map();
@@ -115,27 +131,56 @@ export function seerrPoller({ seerr, handle, log, file = null, now = () => Date.
     }
   }
 
-  /** The requests to look at: changed lately (paged back to the last poll) and still being processed; by id. */
-  async function requests(since) {
+  const changedAt = (r) => Date.parse(r.updatedAt ?? r.createdAt) || 0;
+  const done = (seen) => seen.available || [REQUEST.DECLINED, REQUEST.FAILED].includes(seen.status);
+
+  /**
+   * The requests to look at: changed since the cursor (the newest change seen, paged back to it) and still being
+   * processed; by id, and the processing ones' ids.
+   */
+  async function requests(cursor) {
     const byId = new Map();
-    for (let page = 0; page < 5; page++) {
+    for (let page = 0; page < PAGES; page++) {
       const { results = [] } = (await seerr.get(`/api/v1/request?take=20&skip=${page * 20}&sort=modified&filter=all`)) ?? {};
       for (const r of results) byId.set(r.id, r);
-      if (results.length < 20 || results.some((r) => Date.parse(r.updatedAt ?? r.createdAt) < since)) break;
+      if (results.length < 20 || results.some((r) => changedAt(r) < cursor)) break;
     }
     const { results: open = [] } = (await seerr.get('/api/v1/request?take=100&skip=0&filter=processing')) ?? {};
     for (const r of open) byId.set(r.id, r);
-    return byId;
+    return { byId, processing: new Set(open.map((r) => r.id)) };
+  }
+
+  /** The issues newer than the last one told (newest first, paged back to it). */
+  async function newIssues(last) {
+    const out = [];
+    for (let page = 0; page < PAGES; page++) {
+      const results = (await seerr.get(`/api/v1/issue?take=20&skip=${page * 20}&sort=added&filter=all`))?.results ?? [];
+      out.push(...results);
+      if (results.length < 20 || results.some((i) => i.id <= last)) break;
+    }
+    return out;
+  }
+
+  /** seerr.json's window: a request done with kept 30 days after its last change, any other 180, at most 1000. */
+  function prune() {
+    const t = now();
+    for (const [id, seen] of Object.entries(state.requests)) if (t - seen.at > (done(seen) ? DONE_KEPT : OPEN_KEPT)) delete state.requests[id];
+    const ids = Object.keys(state.requests);
+    if (ids.length > MAX_KEPT) for (const id of ids.sort((a, b) => state.requests[b].at - state.requests[a].at).slice(MAX_KEPT)) delete state.requests[id];
   }
 
   async function once() {
     const first = !state;
     const since = (state?.since ?? now()) - SLACK;
-    const byId = await requests(since);
-    // What it followed that's in neither list any more (it became available, failed, was deleted): asked one by one
+    const { byId, processing } = await requests((state?.cursor ?? state?.since ?? now()) - SLACK);
+    // What it followed that's in neither list: asked on its own when it just left the processing list (available,
+    // failed?), else a few per poll in turn (deleted in Seerr, or only its media changed)
     if (state) {
-      for (const [id, seen] of Object.entries(state.requests)) {
-        if (byId.has(Number(id)) || seen.available || [REQUEST.DECLINED, REQUEST.FAILED].includes(seen.status)) continue;
+      const away = Object.entries(state.requests).filter(([id, seen]) => !byId.has(Number(id)) && !done(seen));
+      const left = away.filter(([, seen]) => seen.processing);
+      const turn = away.filter(([, seen]) => !seen.processing).sort(([, a], [, b]) => (a.asked ?? 0) - (b.asked ?? 0)).slice(0, SWEEP);
+      for (const [id, seen] of [...left, ...turn]) {
+        seen.asked = now();
         try {
           byId.set(Number(id), await seerr.get(`/api/v1/request/${id}`));
         } catch (error) {
@@ -146,11 +191,12 @@ export function seerrPoller({ seerr, handle, log, file = null, now = () => Date.
         }
       }
     }
-    const issues = (await seerr.get('/api/v1/issue?take=20&skip=0&sort=added&filter=all'))?.results ?? [];
+    const issues = await newIssues(state?.issue ?? Infinity);
+    const cursor = Math.max(state?.cursor ?? 0, ...[...byId.values()].map(changedAt));
 
     if (first) {
-      state = { since: now(), requests: {}, issue: issues.reduce((m, i) => Math.max(m, i.id), 0) };
-      for (const r of byId.values()) state.requests[r.id] = { status: r.status, available: isAvailable(r) };
+      state = { since: now(), cursor, requests: {}, issue: issues.reduce((m, i) => Math.max(m, i.id), 0) };
+      for (const r of byId.values()) state.requests[r.id] = { status: r.status, available: isAvailable(r), at: now(), processing: processing.has(r.id) };
       save();
       log(`seerr: polling every minute from now on (${byId.size} recent or open requests noted, nothing told from before)`);
       return;
@@ -158,7 +204,7 @@ export function seerrPoller({ seerr, handle, log, file = null, now = () => Date.
 
     for (const r of [...byId.values()].sort((a, b) => a.id - b.id)) {
       const seen = state.requests[r.id];
-      const set = (patch) => () => (state.requests[r.id] = { ...(state.requests[r.id] ?? {}), ...patch });
+      const set = (patch) => () => (state.requests[r.id] = { ...(state.requests[r.id] ?? {}), ...patch, at: now() });
       if (!seen) {
         // Requested since the last poll; one only noticed now (an old request changed) is noted, not told
         if (Date.parse(r.createdAt) < since) {
@@ -183,7 +229,11 @@ export function seerrPoller({ seerr, handle, log, file = null, now = () => Date.
       const full = await seerr.get(`/api/v1/issue/${i.id}`).catch(() => i);
       await tell(await issuePayload(full), () => (state.issue = Math.max(state.issue, i.id)));
     }
+    // Which followed ones are processing now (one leaving that list is asked on its own next time)
+    for (const [id, seen] of Object.entries(state.requests)) seen.processing = processing.has(Number(id));
     state.since = now();
+    state.cursor = cursor;
+    prune();
     save();
   }
 

@@ -154,7 +154,7 @@ Example messages, with made-up titles, as the phone shows them (title, then text
 | A failed login | **Failed Jellyfin sign-in as sam**<br>Someone tried to sign in as sam from 203.0.113.7 with the wrong password. If it wasn't them, check who has access. | High importance, stays until dismissed; a logbook entry | `jellyfin/authentication_failure` |
 | Subtitles that failed | **Subtitles for Harbor Lights S02E03 couldn't be downloaded**<br>Jellyfin couldn't download subtitles for Harbor Lights S02E03 "The Tide" from OpenSubtitles. | | `jellyfin/subtitle_failure` |
 | Something deleted in Jellyfin (cleanup on) | **The Glass Orchard was deleted**<br>Removed from Radarr. 2.1 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it. | Green when removed, grey when nothing was, red when it couldn't be checked (the text says why). A season or episode: "Harbor Lights season 2 was deleted", "Sonarr stopped monitoring season 2, so it isn't downloaded again." | `jellyfin/item_deleted` |
-| Janitorr deleted it | **Janitorr removed The Glass Orchard**<br>4.2 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it.<br><br>**Janitorr removed Harbor Lights season 2**<br>12 GB freed. Sonarr stopped monitoring season 2, so it isn't downloaded again. | Janitorr's doing when it was in a Leaving Soon library (or lately was); otherwise the title is "The Glass Orchard was deleted" (removed in Radarr/Sonarr by hand: "Already removed from Radarr."). The space freed is Radarr's/Sonarr's size while they still had it, else Jellyfin's (kept in the library index) | `jellyfin/item_deleted` |
+| Janitorr deleted it | **Janitorr removed The Glass Orchard**<br>4.2 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it.<br><br>**Janitorr removed Harbor Lights season 2**<br>12 GB freed. Sonarr stopped monitoring season 2, so it isn't downloaded again. | Janitorr's doing when that very item had a copy in a Leaving Soon library (or lately did: the movie; the season or episode; a whole show, each of its seasons); otherwise the title is "The Glass Orchard was deleted" (removed in Radarr/Sonarr by hand: "Already removed from Radarr."). The space freed is Radarr's/Sonarr's size while they still had it, else Jellyfin's (kept in the library index) | `jellyfin/item_deleted` |
 
 Every Seerr event also sets the **status** sensor (e.g. "The Glass Orchard (2024) was requested").
 
@@ -229,14 +229,20 @@ it really was deleted**:
   exclusion**, so it can come back; a season or episode is **unmonitored** (so it isn't downloaded again); and the
   **Seerr entry is cleared** so it can be requested again. Seerr is only touched along with Radarr/Sonarr: they had it
   and don't now, or their log says they removed it in the last 24 hours (Janitorr removes from the arrs first, then
-  Jellyfin drops it, so re-requesting after Janitorr works).
+  Jellyfin drops it, so re-requesting after Janitorr works). Their log must name that very folder (`/tv/Far Meridian` is not
+  `/tv/Far Meridian Girls (2010)`).
+- **A stop loses nothing.** What went from Jellyfin is kept in `/config/deletions.json` before the library index
+  forgets it, and a check in hand stays there until it's done: both are checked again at the next start.
 
 Courierr never deletes media itself: files are only ever removed by Radarr/Sonarr, for an item already gone from
 Jellyfin, after all the checks above.
 
 ## How it gets its news
 
-**Seerr** is polled every minute: recently changed requests, requests still processing, the newest issues. Each change
+**Seerr** is polled every minute: the requests changed since the last change seen, the ones still processing, the new
+issues (a quiet minute is about five calls; a followed request in neither list is asked on its own when it leaves the
+processing list, else a couple per minute in turn). `/config/seerr.json` keeps a bounded window (a request done with:
+30 days after its last change; any other: 180; at most 1000). Each change
 becomes exactly the payload Seerr's webhook would have sent (its default JSON: `notification_type` `MEDIA_AUTO_APPROVED`
 / `MEDIA_APPROVED` / `MEDIA_PENDING` / `MEDIA_AVAILABLE` / `MEDIA_DECLINED` / `MEDIA_FAILED` / `ISSUE_CREATED`, `subject`,
 `message`, `image`, `media`, `request`, `issue`) and goes to the same handler the webhook would. Polling leaves Seerr's
