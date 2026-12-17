@@ -78,7 +78,7 @@ test('a real deletion: removed from Radarr with its files, its Seerr entry delet
     assert.deepEqual(t.seerr.changes().map((c) => `${c.method} ${c.path}`), ['DELETE /api/v1/media/55'], 'can be requested again');
     const [note] = t.notes();
     assert.equal(note.title, 'Rage of Stars was deleted');
-    assert.equal(note.message, 'Removed from Radarr. 2.0 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it.');
+    assert.equal(note.message, 'Removed from Radarr. 2 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it.');
     assert.deepEqual(look(note), { icon: 'mdi:delete-circle', group: 'jellyfin', color: '#4CAF50', tag: 'jellyfin_deleted#Rage of Stars' });
     const [ev] = t.events();
     assert.equal(ev.topic, 'arr/event/jellyfin/item_deleted');
@@ -262,7 +262,7 @@ test("Radarr still knew its size → Radarr's, not the index's", async () => {
   try {
     t.jellyfin.items = OTHER;
     await t.rescan();
-    assert.equal(t.notes()[0].message, 'Already removed from Radarr. 2.0 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it.');
+    assert.equal(t.notes()[0].message, 'Already removed from Radarr. 2 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it.');
   } finally {
     await t.stop();
   }
@@ -271,7 +271,7 @@ test("Radarr still knew its size → Radarr's, not the index's", async () => {
   try {
     t2.jellyfin.items = OTHER;
     await t2.rescan();
-    assert.equal(t2.notes()[0].message, 'Removed from Radarr. 2.0 GB freed. Its Seerr entry was removed, so it can be requested again.');
+    assert.equal(t2.notes()[0].message, 'Removed from Radarr. 2 GB freed. Its Seerr entry was removed, so it can be requested again.');
   } finally {
     await t2.stop();
   }
@@ -327,7 +327,7 @@ test('a show deleted in Jellyfin (show, season, episodes at once) → removed fr
     const notes = t.notes();
     assert.equal(notes.length, 1);
     assert.equal(notes[0].title, 'Honey was deleted');
-    assert.equal(notes[0].message, 'Removed from Sonarr. 1.0 GB freed. Its Seerr entry was removed, so it can be requested again.');
+    assert.equal(notes[0].message, 'Removed from Sonarr. 1 GB freed. Its Seerr entry was removed, so it can be requested again.');
   } finally {
     await t.stop();
   }
@@ -358,7 +358,7 @@ test('a season deleted (the show stays) → unmonitored in Sonarr so it is not d
     assert.ok(!changes.some((c) => c.method === 'DELETE'), 'the show itself stays');
     const [note] = t.notes();
     assert.equal(note.title, 'Honey season 1 was deleted');
-    assert.equal(note.message, "Sonarr stopped monitoring season 1, so it isn't downloaded again. 1.0 GB freed.");
+    assert.equal(note.message, "Sonarr stopped monitoring season 1, so it isn't downloaded again. 1 GB freed.");
   } finally {
     await t.stop();
   }
@@ -400,7 +400,7 @@ test('a season Janitorr removed (in Leaving Soon; Sonarr lost its size) → "Rem
     await t.rescan();
     const [note] = t.notes();
     assert.equal(note.title, 'Honey season 1 was deleted');
-    assert.equal(note.message, "Removed by Janitorr. 12.0 GB freed. Sonarr stopped monitoring season 1, so it isn't downloaded again.");
+    assert.equal(note.message, "Removed by Janitorr. 12 GB freed. Sonarr stopped monitoring season 1, so it isn't downloaded again.");
     assert.equal(t.events().find((e) => e.payload.item.id === 's-honey').payload.by, 'janitorr');
   } finally {
     await t.stop();
@@ -410,7 +410,7 @@ test('a season Janitorr removed (in Leaving Soon; Sonarr lost its size) → "Rem
   try {
     t2.jellyfin.items = [...OTHER, honey];
     await t2.rescan();
-    assert.equal(t2.notes()[0].message, "Sonarr stopped monitoring season 1, so it isn't downloaded again. 12.0 GB freed.");
+    assert.equal(t2.notes()[0].message, "Sonarr stopped monitoring season 1, so it isn't downloaded again. 12 GB freed.");
   } finally {
     await t2.stop();
   }
@@ -428,7 +428,7 @@ test('a whole show Janitorr removed (not in Sonarr any more) → "Removed by Jan
   try {
     t.jellyfin.items = OTHER;
     await t.rescan();
-    assert.equal(t.notes()[0].message, 'Removed by Janitorr. 2.0 GB freed. Its Seerr entry was removed, so it can be requested again.');
+    assert.equal(t.notes()[0].message, 'Removed by Janitorr. 2 GB freed. Its Seerr entry was removed, so it can be requested again.');
   } finally {
     await t.stop();
   }

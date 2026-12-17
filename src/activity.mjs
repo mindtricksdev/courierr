@@ -10,7 +10,7 @@
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { playbackTracker, playbackEvent, playbackNote } from './playback.mjs';
 import { record } from './library.mjs';
-import { itemTitle, watching, eventItem, pad } from './text.mjs';
+import { itemTitle, watching, eventItem, pad, ago } from './text.mjs';
 
 // A play read this late (Courierr was stopped, the socket down) is followed but not told: old news on the phones
 const STALE = 10 * 60000;
@@ -152,7 +152,7 @@ export function activityLog({ jellyfin, library, notify, event, log, file = null
 
   async function tell(play, kind, e) {
     const late = now() - Date.parse(e.Date);
-    if (late > STALE) return log(`jellyfin: ${play.user} ${kind} ${watching(play.item)} ${Math.round(late / 60000)} min ago: too late to tell`);
+    if (late > STALE) return log(`jellyfin: ${play.user} ${kind} ${watching(play.item)} ${ago(late / 1000)}: too late to tell`);
     const body = playbackEvent(play, kind, publicUrl());
     log(`jellyfin: ${body.text}`);
     event('jellyfin', `playback_${kind}`, body);

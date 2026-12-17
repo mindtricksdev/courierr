@@ -17,7 +17,7 @@
 // Radarr/Sonarr by hand ("Already removed from Radarr.") or Courierr; and the space freed: Radarr's/Sonarr's size while
 // they still had it, else the library index's (Jellyfin's).
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
-import { size, eventItem, pad } from './text.mjs';
+import { size, ago, eventItem, pad } from './text.mjs';
 
 const DELETED = { icon: 'mdi:delete-circle', group: 'jellyfin', channel: 'Media library' };
 const GREEN = '#4CAF50';
@@ -514,7 +514,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
       .filter((r) => t - Date.parse(r.date) < recentMs && (IMPORTED.has(r.eventType) || RENAMED.has(r.eventType) || (DELETED_FILE.has(r.eventType) && r.data?.reason === 'Upgrade')))
       .sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
   }
-  const said = (app, r) => `${app.name} ${IMPORTED.has(r.eventType) ? 'imported' : RENAMED.has(r.eventType) ? 'renamed' : 'upgraded'} it ${Math.max(0, Math.round((now() - Date.parse(r.date)) / 60000))} min ago`;
+  const said = (app, r) => `${app.name} ${IMPORTED.has(r.eventType) ? 'imported' : RENAMED.has(r.eventType) ? 'renamed' : 'upgraded'} it ${ago((now() - Date.parse(r.date)) / 1000)}`;
 
   /**
    * Whether Radarr or Sonarr removed it lately (Janitorr removes it there first, then Jellyfin drops it): null when its
