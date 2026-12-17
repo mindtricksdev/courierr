@@ -220,6 +220,29 @@ test('Janitorr rebuilt Leaving Soon (its copy went first), then removed it → s
   }
 });
 
+test('sizes and Leaving Soon marks are kept in library.json, also for an index from before (nothing else changed)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-'));
+  const file = join(dir, 'library.json');
+  const saved = () => JSON.parse(readFileSync(file, 'utf8')).items.find((r) => r.id === 'm-rage');
+  try {
+    const t = await setup({ radarr: notInRadarr(), jellyfin: { items: [...OTHER, SIZED, COPY] }, dataDir: dir });
+    await t.stop({ keep: true });
+    assert.equal(saved().size, 4.2 * GB);
+    assert.ok(saved().soon);
+    // An index written by 2.1 (no sizes, no marks): the next read fills them in and keeps them
+    const old = JSON.parse(readFileSync(file, 'utf8'));
+    for (const r of old.items) delete r.size, delete r.soon;
+    writeFileSync(file, JSON.stringify(old));
+    const t2 = await setup({ radarr: notInRadarr(), jellyfin: { items: [...OTHER, SIZED, COPY] }, dataDir: dir });
+    await t2.rescan();
+    await t2.stop({ keep: true });
+    assert.equal(saved().size, 4.2 * GB);
+    assert.ok(saved().soon);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('removed in Radarr by hand (never in Leaving Soon) → "Already removed from Radarr", the size from the index', async () => {
   const t = await setup({ radarr: notInRadarr(radarrLog()), seerr: seerrWith('movie', 1001, { id: 55, requests: [] }), jellyfin: { items: [...OTHER, SIZED] } });
   try {
