@@ -96,7 +96,7 @@ test('a play read more than 10 minutes late (Courierr stopped meanwhile) is foll
   try {
     await until(() => t.jellyfin.connectedSockets() === 1);
     t.jellyfin.log([{ ...playing, Date: new Date(Date.now() - 3600000).toISOString() }]);
-    await until(() => t.logs.some((l) => /60 min ago: too late to tell/.test(l)));
+    await until(() => t.logs.some((l) => /1 h ago: too late to tell/.test(l)));
     assert.deepEqual(playback(t), []);
     assert.deepEqual(t.notes(), []);
   } finally {
@@ -149,7 +149,7 @@ test('a new movie â†’ added (overview, IMDB link, poster); a Leaving Soon copy â
     assert.deepEqual(tide.actions, [{ action: 'URI', title: 'View on IMDB', uri: 'https://www.imdb.com/title/tt0700101' }]);
     assert.equal(tide.image, 'https://watch.example/Items/m-tide/Images/Primary?maxHeight=480');
     assert.equal(about.title, 'Second Spring is leaving soon');
-    assert.equal(about.message, 'It will be deleted in about 14 days unless someone watches it. To keep it, tag it janitorr_keep in Radarr.');
+    assert.equal(about.message, 'It will be deleted in about 2 weeks unless someone watches it. To keep it, tag it janitorr_keep in Radarr.');
     assert.deepEqual([about.tag, about.group], ['jellyfin_leaving Second Spring ', 'jellyfin_leaving']);
     assert.deepEqual(t.events().map((e) => e.topic), ['arr/event/jellyfin/item_added', 'arr/event/jellyfin/leaving_soon']);
   } finally {

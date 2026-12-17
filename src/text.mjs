@@ -1,27 +1,15 @@
-// How Courierr words things: sizes, durations, an item's title. Messages read like messages: plain sentences, no emoji
-// (icons and colours ride in the notification's data).
+// How Courierr words things: sizes and durations (format.mjs), an item's title. Messages read like messages: plain
+// sentences, no emoji (icons and colours ride in the notification's data).
 //
 // An item is a library index record (library.mjs): { id, type: Movie | Series | Season | Episode, name, year, tmdb,
 // imdb, tvdb, path, library, leaving, seriesId, series, season, episode, runtimeTicks }.
 
-/** Bytes as "Freed" says them: 1.5 GB from a gigabyte up, else whole MB. */
-export function size(bytes) {
-  const b = Number(bytes) || 0;
-  return b >= 1073741824 ? `${(b / 1073741824).toFixed(1)} GB` : `${Math.round(b / 1048576)} MB`;
-}
+import { duration } from './format.mjs';
 
-/** How long a request took, as people say it: under a minute, 42 min, 2 h 5 min, 3 days 4 h; unknown at 0. */
-export function took(seconds) {
-  const s = Math.trunc(Number(seconds) || 0);
-  if (s <= 0) return 'unknown';
-  if (s < 60) return 'under a minute';
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m} min`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h} h${m % 60 ? ` ${m % 60} min` : ''}`;
-  const d = Math.floor(h / 24);
-  return `${d} day${d === 1 ? '' : 's'}${h % 24 ? ` ${h % 24} h` : ''}`;
-}
+export { size, duration, ago } from './format.mjs';
+
+/** How long a request took (format.mjs's duration), or unknown at 0. */
+export const took = (seconds) => (Number(seconds) > 0 ? duration(seconds) : 'unknown');
 
 /** Jinja's `| title` on a word (movie → Movie, tv → Tv). */
 export const titleCase = (s) => String(s ?? '').replace(/\w\S*/g, (w) => w[0].toUpperCase() + w.slice(1).toLowerCase());

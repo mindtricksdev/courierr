@@ -140,7 +140,7 @@ The volume must be writable by uid 1000 (the image's user).
 
 ## What it tells
 
-Example messages, with made-up titles, as the phone shows them (title, then text):
+Example messages, with made-up titles, as the phone shows them (title, then text). Numbers read the way people say them: sizes as "850 MB", "4.2 GB", "12 GB", "1.3 TB"; times as "under a minute", "42 min", "2 h 5 min", "3 days", "2 weeks", "11 months", "a year".
 
 | When | Message on `arr/notify` | Notes | Event |
 |---|---|---|---|
@@ -149,12 +149,12 @@ Example messages, with made-up titles, as the phone shows them (title, then text
 | A request failed | **The request for The Glass Orchard (2024) failed**<br>Seerr couldn't hand it to Radarr. Try requesting it again, or check Radarr. | Red | `seerr/failed` |
 | An issue was reported | **Ana reported an audio problem with The Glass Orchard (2024)**<br>"No sound in the last scene" | The text is the reporter's comment | `seerr/issue` |
 | Something new in Jellyfin | **The Glass Orchard (2024) was added to Jellyfin**<br>*its overview*<br><br>**New episode of Harbor Lights**<br>Season 2, episode 3, "The Tide", is ready to watch. | The poster from Jellyfin, a "View on IMDB" button. A new show once, not once per season and episode | `jellyfin/item_added` |
-| Janitorr put it in Leaving Soon | **Harbor Lights season 2 is leaving soon**<br>It will be deleted in about 14 days unless someone watches it. To keep it, tag it janitorr_keep in Sonarr. | One per movie or show season | `jellyfin/leaving_soon` |
+| Janitorr put it in Leaving Soon | **Harbor Lights season 2 is leaving soon**<br>It will be deleted in about 2 weeks unless someone watches it. To keep it, tag it janitorr_keep in Sonarr. | One per movie or show season | `jellyfin/leaving_soon` |
 | Someone plays something | **sam is watching Harbor Lights S02E03**<br>"The Tide" on Living Room TV (Jellyfin Android TV).<br><br>**sam resumed …** / **sam finished …** | Low importance, the poster; one notification per user (the newest replaces the last). Resumed: within 6 h of stopping the same item. A stop alone sends nothing | `jellyfin/playback_started`, `..._resumed`, `..._stopped`, `..._finished` |
 | A failed login | **Failed Jellyfin sign-in as sam**<br>Someone tried to sign in as sam from 203.0.113.7 with the wrong password. If it wasn't them, check who has access. | High importance, stays until dismissed; a logbook entry | `jellyfin/authentication_failure` |
 | Subtitles that failed | **Subtitles for Harbor Lights S02E03 couldn't be downloaded**<br>Jellyfin couldn't download subtitles for Harbor Lights S02E03 "The Tide" from OpenSubtitles. | | `jellyfin/subtitle_failure` |
 | Something deleted in Jellyfin (cleanup on) | **The Glass Orchard was deleted**<br>Removed from Radarr. 2.1 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it. | Green when removed, grey when nothing was, red when it couldn't be checked (the text says why). A season or episode: "Harbor Lights season 2 was deleted", "Sonarr stopped monitoring season 2, so it isn't downloaded again." | `jellyfin/item_deleted` |
-| Janitorr deleted it | **The Glass Orchard was deleted**<br>Removed by Janitorr. 4.2 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it.<br><br>**Harbor Lights season 2 was deleted**<br>Removed by Janitorr. 12.0 GB freed. Sonarr stopped monitoring season 2, so it isn't downloaded again. | Janitorr's doing when it was in a Leaving Soon library (or lately was). Removed in Radarr/Sonarr by hand: "Already removed from Radarr." The space freed is Radarr's/Sonarr's size while they still had it, else Jellyfin's (kept in the library index) | `jellyfin/item_deleted` |
+| Janitorr deleted it | **The Glass Orchard was deleted**<br>Removed by Janitorr. 4.2 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it.<br><br>**Harbor Lights season 2 was deleted**<br>Removed by Janitorr. 12 GB freed. Sonarr stopped monitoring season 2, so it isn't downloaded again. | Janitorr's doing when it was in a Leaving Soon library (or lately was). Removed in Radarr/Sonarr by hand: "Already removed from Radarr." The space freed is Radarr's/Sonarr's size while they still had it, else Jellyfin's (kept in the library index) | `jellyfin/item_deleted` |
 
 Every Seerr event also sets the **status** sensor (e.g. "The Glass Orchard (2024) was requested").
 
