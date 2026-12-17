@@ -15,7 +15,6 @@ try {
   console.error(`courierr: ${error.message} (README.md, "Settings")`);
   process.exit(1);
 }
-for (const warning of cfg.warnings) log(`courierr: ${warning}`);
 
 let connected = () => {};
 const mqtt = mqttClient({ ...cfg.mqtt, clientId: 'courierr', will: { topic: AVAILABILITY, payload: 'offline', qos: 1, retain: true }, onConnect: () => connected(), log });

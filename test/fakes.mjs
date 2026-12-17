@@ -262,7 +262,7 @@ export const command = (method, path, body, { status = 'completed' } = {}) => {
  * Courierr with fakes. `radarr`, `sonarr`, `seerr`: routes; `jellyfin`: fakeJellyfin options; `env`: more settings.
  * Seerr's settings point at the fake Radarr, Sonarr and Jellyfin. Returns everything, plus helpers and stop().
  */
-export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, dataDir, mqtt, start = true, now } = {}) {
+export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, cfg: override = {}, dataDir, mqtt, start = true, now } = {}) {
   const apps = { radarr: await fakeApp(radarr), sonarr: await fakeApp(sonarr) };
   const jelly = await fakeJellyfin(jellyfin);
   // Its log's dates on the test's clock
@@ -282,7 +282,11 @@ export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, da
   const logs = [];
   const client = mqtt ?? fakeMqtt();
   const cfg = {
-    ...readConfig({ SEERR_URL: apps.seerr.url, SEERR_API_KEY: 'seerr-key', MQTT_URL: 'mqtt://courierr:secret@127.0.0.1:1', CONFIG_DIR: dir, JELLYFIN_DELETE_SETTLE_SECONDS: '0', SEERR_PUBLIC_URL: 'https://seerr.example', JELLYFIN_PUBLIC_URL: 'https://watch.example', CLEANUP_ON_JELLYFIN_DELETE: 'true', ...env }),
+    ...readConfig({ SEERR_URL: apps.seerr.url, SEERR_API_KEY: 'seerr-key', MQTT_URL: 'mqtt://courierr:secret@127.0.0.1:1', SEERR_PUBLIC_URL: 'https://seerr.example', JELLYFIN_PUBLIC_URL: 'https://watch.example', CLEANUP_ON_JELLYFIN_DELETE: 'true', ...env }),
+    // The internal values a test sets: its own state directory, no settle time
+    dataDir: dir,
+    settleMs: 0,
+    ...override,
   };
   const app = courierr(cfg, { mqtt: client, log: (l) => logs.push(l), commandPollMs: 5, sensorsSoonMs: 3600000, socketBackoff: [0.05], stopDelayMs: 0, itemBatchMs: 0, ...(now ? { now } : {}) });
   if (start) await app.start();

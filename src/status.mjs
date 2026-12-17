@@ -1,4 +1,4 @@
-// What Courierr says about itself, in CONFIG_DIR/status.json (written every 30 s): the container's healthcheck
+// What Courierr says about itself, in /config/status.json (written every 30 s): the container's healthcheck
 // (health.mjs) reads it, so Courierr needs no port. Healthy: written in the last 2 minutes, and ok.
 //   ok   the last Seerr poll and library read succeeded within 5 minutes, and the broker is connected (or was, in the
 //        last 10 minutes: Home Assistant restarting takes a minute or two)

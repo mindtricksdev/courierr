@@ -4,7 +4,7 @@
 // in Sonarr, so it isn't downloaded again. Never a copy, and never a guess (README.md, "Never a copy, never a guess"):
 //
 //   - a copy in Janitorr's Leaving Soon libraries going away is never a deletion;
-//   - it must still be gone after JELLYFIN_DELETE_SETTLE_SECONDS, and Jellyfin must not have it again by then (an upgrade replaces the
+//   - it must still be gone after its settle time (30 s, config.mjs), and Jellyfin must not have it again by then (an upgrade replaces the
 //     file: Jellyfin drops the old item and adds a new one);
 //   - Radarr/Sonarr rescan that one movie or show (RescanMovie / RescanSeries, waited for) and are asked again: still
 //     has a file → nothing removed (only a copy went); can't tell (no answer, the rescan failed or timed out, its root
