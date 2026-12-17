@@ -1,5 +1,5 @@
 // The "arr" device in Home Assistant: a few numbers about the media apps and the last thing that happened, as MQTT
-// sensors (discovery: <prefix>/sensor/arr/<name>/config, prefix homeassistant unless MQTT_DISCOVERY says otherwise;
+// sensors (discovery: <prefix>/sensor/arr/<name>/config, prefix homeassistant unless HOME_ASSISTANT_DISCOVERY_PREFIX says otherwise;
 // values: arr/state/<name>; all retained, so Home Assistant has them after its restarts). Read every 5 minutes, and
 // soon after an event that changes them.
 //   shows, movies          what Sonarr and Radarr have

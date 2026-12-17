@@ -183,8 +183,8 @@ test('CLEANUP_ON_JELLYFIN_DELETE off (the default) → nothing asked, nothing re
   }
 });
 
-test('DRY_RUN: the whole check, nothing removed, the message says what would be', async () => {
-  const t = await withRage(['m-rage'], { env: { DRY_RUN: 'true' } });
+test('CLEANUP_DRY_RUN: the whole check, nothing removed, the message says what would be', async () => {
+  const t = await withRage(['m-rage'], { env: { CLEANUP_DRY_RUN: 'true' } });
   try {
     assert.deepEqual(t.radarr.changes(), []);
     assert.deepEqual(t.seerr.changes(), []);
