@@ -3,13 +3,17 @@
 // signal reads the new entries over REST; so does a reconnect, and every library read while the socket is down.
 // Nothing is missed, nothing told twice: the last entry handled is kept in DATA_DIR/activity.json (the very first
 // start only notes where the log is). Entries are handled one at a time, in order:
-//   VideoPlayback, VideoPlaybackStopped   playback started / resumed / stopped / finished (playback.mjs)
+//   VideoPlayback, VideoPlaybackStopped   playback started / resumed / stopped / finished (playback.mjs); one read more
+//                                         than 10 minutes late is followed, not told
 //   AuthenticationFailed                  a failed login: a message
 //   SubtitleDownloadFailure               a message
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { playbackTracker, playbackEvent, playbackNote } from './playback.mjs';
 import { record } from './library.mjs';
 import { itemTitle, watching, eventItem, pad } from './text.mjs';
+
+// A play read this late (Courierr was stopped, the socket down) is followed but not told: old news on the phones
+const STALE = 10 * 60000;
 
 /**
  * { jellyfin (api), library (library.mjs), notify, event, log, file, publicUrl() (Jellyfin's public address, for
@@ -129,7 +133,7 @@ export function activityLog({ jellyfin, library, notify, event, log, file = null
     const key = `${e.UserId}|${e.ItemId}`;
     const r = plays.start(key, { device: play.device, client: play.client, playCount: data?.PlayCount ?? null });
     if (!r) return log(`jellyfin: ${user} started ${watching(item)} again: the same start`);
-    return tell(play, r.kind);
+    return tell(play, r.kind, e);
   }
 
   async function stopped(e) {
@@ -143,10 +147,12 @@ export function activityLog({ jellyfin, library, notify, event, log, file = null
     // Played to the end: its play count went up since the start; without a start seen, played with no resume point
     const finished = start?.playCount != null && data?.PlayCount != null ? data.PlayCount > start.playCount : !!data?.Played && position === 0;
     const play = { user, item, device: start?.device || deviceIn(e.Name), client: start?.client ?? '', positionTicks: finished ? 0 : position };
-    return tell(play, plays.stop(key, finished).kind);
+    return tell(play, plays.stop(key, finished).kind, e);
   }
 
-  async function tell(play, kind) {
+  async function tell(play, kind, e) {
+    const late = now() - Date.parse(e.Date);
+    if (late > STALE) return log(`jellyfin: ${play.user} ${kind} ${watching(play.item)} ${Math.round(late / 60000)} min ago: too late to tell`);
     const body = playbackEvent(play, kind, publicUrl());
     log(`jellyfin: ${body.text}`);
     event('jellyfin', `playback_${kind}`, body);

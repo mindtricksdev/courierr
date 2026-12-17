@@ -88,6 +88,19 @@ test('the socket drops: what the log got meanwhile is read over REST after it re
   }
 });
 
+test('a play read more than 10 minutes late (Courierr stopped meanwhile) is followed, not told', async () => {
+  const t = await setup({ jellyfin: { items: ITEMS } });
+  try {
+    await until(() => t.jellyfin.connectedSockets() === 1);
+    t.jellyfin.log([{ ...playing, Date: new Date(Date.now() - 3600000).toISOString() }]);
+    await until(() => t.logs.some((l) => /60 min ago: too late to tell/.test(l)));
+    assert.deepEqual(playback(t), []);
+    assert.deepEqual(t.notes(), []);
+  } finally {
+    await t.stop();
+  }
+});
+
 test('the first start tells nothing from the activity log before it', async () => {
   const t = await setup({ jellyfin: { items: ITEMS }, start: false });
   try {
