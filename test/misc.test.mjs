@@ -17,10 +17,26 @@ test('settings: the three needed, the rest defaulted; URLs with logins parsed (e
   const c = readConfig({ SEERR_URL: 'http://seerr:5055/', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://courierr:p%40ss@192.168.4.103' });
   assert.deepEqual([c.seerr.url, c.cleanup, c.notify, c.discoveryPrefix, c.dataDir, c.seerrPollMs, c.seerrWebhookPort], ['http://seerr:5055', false, true, 'homeassistant', '/config', 60000, null]);
   assert.deepEqual(c.mqtt, { host: '192.168.4.103', port: 1883, username: 'courierr', password: 'p@ss' });
-  assert.equal(readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://h', MQTT_DISCOVERY: 'false' }).discoveryPrefix, null);
+  assert.equal(readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://h', CREATE_HOME_ASSISTANT_SENSORS: 'false' }).discoveryPrefix, null);
   assert.throws(() => parseMqttUrl('mqtts://h'), ConfigError);
   assert.throws(() => readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://h', CLEANUP_ON_JELLYFIN_DELETE: 'maybe' }), ConfigError);
-  assert.equal(readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://h', NOTIFY: 'off' }).notify, false);
+  assert.equal(readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://h', SEND_NOTIFICATIONS: 'off' }).notify, false);
+  assert.equal(readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://h', HOME_ASSISTANT_DISCOVERY_PREFIX: 'ha' }).discoveryPrefix, 'ha');
+  assert.deepEqual(c.warnings, []);
+});
+
+test('settings renamed in 1.2: the old names still work, with one deprecation warning each; the new name wins', () => {
+  const base = { SEERR_URL: 'x', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://h' };
+  const c = readConfig({ ...base, NOTIFY: 'false', MQTT_DISCOVERY: 'false', DRY_RUN: 'true', SETTLE_SECONDS: '5', SENSORS_SECONDS: '60' });
+  assert.deepEqual([c.notify, c.discoveryPrefix, c.dryRun, c.settleMs, c.sensorsEveryMs], [false, null, true, 5000, 60000]);
+  assert.equal(c.warnings.length, 5);
+  assert.match(c.warnings[0], /^NOTIFY is deprecated: use SEND_NOTIFICATIONS/);
+  // MQTT_DISCOVERY=<prefix> was a prefix: sensors on, that prefix
+  assert.equal(readConfig({ ...base, MQTT_DISCOVERY: 'ha' }).discoveryPrefix, 'ha');
+  const both = readConfig({ ...base, NOTIFY: 'false', SEND_NOTIFICATIONS: 'true' });
+  assert.equal(both.notify, true);
+  assert.match(both.warnings[0], /NOTIFY is ignored/);
+  assert.throws(() => readConfig({ ...base, NOTIFY: 'maybe' }), /SEND_NOTIFICATIONS: "maybe"/);
 });
 
 test("Seerr's settings → where Radarr, Sonarr and Jellyfin are (the default non-4K server)", () => {

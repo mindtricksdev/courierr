@@ -282,7 +282,7 @@ export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, da
   const logs = [];
   const client = mqtt ?? fakeMqtt();
   const cfg = {
-    ...readConfig({ SEERR_URL: apps.seerr.url, SEERR_API_KEY: 'seerr-key', MQTT_URL: 'mqtt://courierr:secret@127.0.0.1:1', CONFIG_DIR: dir, SETTLE_SECONDS: '0', SEERR_PUBLIC_URL: 'https://seerr.example', JELLYFIN_PUBLIC_URL: 'https://watch.example', CLEANUP_ON_JELLYFIN_DELETE: 'true', ...env }),
+    ...readConfig({ SEERR_URL: apps.seerr.url, SEERR_API_KEY: 'seerr-key', MQTT_URL: 'mqtt://courierr:secret@127.0.0.1:1', CONFIG_DIR: dir, JELLYFIN_DELETE_SETTLE_SECONDS: '0', SEERR_PUBLIC_URL: 'https://seerr.example', JELLYFIN_PUBLIC_URL: 'https://watch.example', CLEANUP_ON_JELLYFIN_DELETE: 'true', ...env }),
   };
   const app = courierr(cfg, { mqtt: client, log: (l) => logs.push(l), commandPollMs: 5, sensorsSoonMs: 3600000, socketBackoff: [0.05], stopDelayMs: 0, itemBatchMs: 0, ...(now ? { now } : {}) });
   if (start) await app.start();
