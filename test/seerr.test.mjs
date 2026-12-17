@@ -61,12 +61,18 @@ test('the poller: the first poll tells nothing from before; then each event once
     await t.app.poller.poll();
     await t.app.idle();
     assert.deepEqual(seerrEvents(t), ['requested Dune (2021)']);
+    // An admin asking for Ana: auto-approved too (modifiedBy is the admin, but at creation)
+    s.requests.push({ id: 4, status: 2, type: 'movie', createdAt: ago(0), updatedAt: ago(0), media: { mediaType: 'movie', tmdbId: 11, status: 3 }, requestedBy: ANA, modifiedBy: ADMIN });
+    await t.app.poller.poll();
+    await t.app.idle();
+    assert.deepEqual(seerrEvents(t), ['requested Dune (2021)', 'requested Old (1999)']);
+    s.requests.pop();
     // Radarr got it, Seerr noticed: the request's media is available (the request itself not touched)
     s.requests[1].media.status = 5;
     await t.app.poller.poll();
     await t.app.poller.poll();
     await t.app.idle();
-    assert.deepEqual(seerrEvents(t), ['requested Dune (2021)', 'available Dune (2021)']);
+    assert.deepEqual(seerrEvents(t), ['requested Dune (2021)', 'requested Old (1999)', 'available Dune (2021)']);
     const available = t.notes().find((n) => n.title === '✅ Dune (2021) is Now Available');
     assert.equal(available.whatsapp_to, 'ana@example.com');
     assert.deepEqual(available.actions, [{ action: 'URI', title: 'View', uri: 'https://seerr.example/movie/438631' }]);
@@ -78,7 +84,7 @@ test('the poller: the first poll tells nothing from before; then each event once
     await t.app.poller.poll();
     await t.app.poller.poll();
     await t.app.idle();
-    assert.deepEqual(seerrEvents(t), ['requested Dune (2021)', 'available Dune (2021)', 'requested Honey (2026)', 'failed Honey (2026)', 'issue Dune (2021)']);
+    assert.deepEqual(seerrEvents(t), ['requested Dune (2021)', 'requested Old (1999)', 'available Dune (2021)', 'requested Honey (2026)', 'failed Honey (2026)', 'issue Dune (2021)']);
     assert.equal(t.notes().at(-1).message, '🎬 Dune (2021)\n📱 Movie\n🔧 Issue reported by user\nNo sound in the last scene');
   } finally {
     await t.stop();

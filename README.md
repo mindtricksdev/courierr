@@ -112,7 +112,8 @@ polling is then off.
   (Janitorr's, e.g. "Movies (Leaving Soon)"). What appears there is "leaving soon", not "available"; what leaves it is
   never a deletion.
 - **Playback**: started / resumed / stopped / finished per user and item. Finished: Jellyfin's play count for that user
-  went up (or, without the start seen, it's played with no resume point); stopped: with the user's resume position.
+  went up (or, without the start seen, it's played with no resume point); stopped: with the user's resume position. A
+  play read more than 10 minutes late (Courierr was stopped) is followed but not told.
 
 **Radarr, Sonarr and Jellyfin's addresses and keys** come from Seerr (`/api/v1/settings/radarr`, `/sonarr`,
 `/jellyfin`; the default non-4K Radarr and Sonarr): read at start, every 10 minutes, and again when one of them refuses

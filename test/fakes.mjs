@@ -136,7 +136,7 @@ export async function fakeJellyfin({ key = 'jellyfin-key', items = [], folders =
     url: `http://127.0.0.1:${port}`,
     /** Adds entries to the log; sent on the socket unless `quiet` (as if the socket missed them). */
     log(entries, { quiet = false } = {}) {
-      const list = entries.map((e) => ({ Id: ++nextId, Date: new Date().toISOString(), Severity: 'Information', ...e }));
+      const list = entries.map((e) => ({ Id: ++nextId, Date: new Date(j.now ? j.now() : Date.now()).toISOString(), Severity: 'Information', ...e }));
       j.activity.push(...list);
       // As Jellyfin does: one signal per entry, without the entry (it's read over REST)
       if (!quiet) for (const s of j.sockets) if (s.subscribed) for (const _ of list) s.socket.write(frame(JSON.stringify({ MessageType: 'ActivityLogEntry', Data: [] })));
@@ -264,6 +264,8 @@ export const command = (method, path, body, { status = 'completed' } = {}) => {
 export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, dataDir, mqtt, start = true, now } = {}) {
   const apps = { radarr: await fakeApp(radarr), sonarr: await fakeApp(sonarr) };
   const jelly = await fakeJellyfin(jellyfin);
+  // Its log's dates on the test's clock
+  if (now) jelly.now = now;
   const host = (a) => ({ hostname: '127.0.0.1', port: a.port, useSsl: false });
   const settings = {
     '/api/v1/settings/radarr': [{ name: 'Radarr', ...host(apps.radarr), apiKey: 'radarr-key', isDefault: true, is4k: false, id: 0 }],
