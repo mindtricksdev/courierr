@@ -4,6 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setup, jf, until } from './fakes.mjs';
+import { webhookPayload, guid, plainId } from '../src/library.mjs';
+import { fromPayload } from '../src/items.mjs';
 
 const TICKS = 1e7;
 const lost = jf.series('s-lost', 'Lost', 2004, { tvdb: 73739 });
@@ -162,7 +164,7 @@ test('a new show is told once (not each season and episode); a new episode alone
     await t.rescan();
     t.jellyfin.items.push(jf.episode('e3', honey, 1, 3, 'Three'));
     await t.rescan();
-    const ls = jf.series('ls-lost', 'Lost', 2004, { path: '/data/leaving_soon/tv/media/Lost (2004)' });
+    const ls = jf.series('ls-lost', 'Lost', 2004, { tvdb: 73739, path: '/data/leaving_soon/tv/media/Lost (2004)' });
     t.jellyfin.items.push(ls, jf.season('ls-lost-1', ls, 1), jf.season('ls-lost-2', ls, 2), jf.episode('ls-e1', ls, 1, 1, 'Pilot', { path: '/data/leaving_soon/tv/media/Lost (2004)/Season 01/x.mkv' }));
     await t.rescan();
     assert.deepEqual(t.notes().map((n) => n.title), ['Honey is now available on Jellyfin', 'Honey is now available on Jellyfin', 'Lost season 1 is leaving soon', 'Lost season 2 is leaving soon']);
@@ -190,6 +192,62 @@ test('what was added while Courierr was stopped is told when it starts (the inde
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the library's changes are the Webhook plugin's payloads: its field names, an episode's show and numbers, Guid ids", () => {
+  const id = '0123456789abcdef0123456789abcdef';
+  const show = { id: 'fedcba9876543210fedcba9876543210', type: 'Series', name: 'Harbor Lights', year: 2019, tvdb: '1234' };
+  const ep = { id, type: 'Episode', name: 'The Tide', year: 2021, seriesId: show.id, series: 'Harbor Lights', season: 2, episode: 3, runtimeTicks: 45 * 60 * TICKS };
+  const p = webhookPayload('ItemAdded', ep, { item: { Overview: 'Boats.', Genres: ['Drama', 'Mystery'], SeasonId: 'aaaaaaaabbbbccccddddeeeeeeeeeeee', ProviderIds: { Tvdb: '99', Imdb: 'tt0000001' } }, show, server: { Id: 'srv', ServerName: 'home', Version: '10.11.0' }, serverUrl: 'https://watch.example', now: Date.parse('2026-12-17T10:00:00Z') });
+  assert.equal(p.NotificationType, 'ItemAdded');
+  assert.equal(p.ItemId, '01234567-89ab-cdef-0123-456789abcdef');
+  assert.deepEqual([p.ItemType, p.Name, p.Year, p.SeriesName, p.SeriesId, p.SeasonId], ['Episode', 'The Tide', 2019, 'Harbor Lights', 'fedcba98-7654-3210-fedc-ba9876543210', 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee']);
+  assert.deepEqual([p.SeasonNumber, p.SeasonNumber00, p.SeasonNumber000, p.EpisodeNumber, p.EpisodeNumber00], [2, '02', '002', 3, '03']);
+  assert.deepEqual([p.RunTimeTicks, p.RunTime, p.Overview, p.Genres, p.Provider_tvdb, p.Provider_imdb], [45 * 60 * TICKS, '00:45:00', 'Boats.', 'Drama, Mystery', '99', 'tt0000001']);
+  assert.deepEqual([p.ServerId, p.ServerName, p.ServerVersion, p.ServerUrl, p.UtcTimestamp], ['srv', 'home', '10.11.0', 'https://watch.example', '2026-12-17T10:00:00.000Z']);
+  assert.match(p.Timestamp, /^2026-12-17T\d\d:00:00\.000[+-]\d\d:\d\d$/);
+  assert.equal(plainId(guid(id)), id);
+  // A payload alone (an item the index never had) still describes it
+  assert.deepEqual(fromPayload(p), { id, type: 'Episode', name: 'The Tide', year: 2019, tmdb: undefined, imdb: 'tt0000001', tvdb: '99', seriesId: show.id, series: 'Harbor Lights', season: 2, episode: 3, runtimeTicks: 45 * 60 * TICKS, leaving: false });
+});
+
+test('a new movie without provider ids waits for its metadata (as the plugin does), then is told; after 10 reads it is told as it is', async () => {
+  const t = await setup({ jellyfin: { items: [lost] } });
+  try {
+    const bare = { ...jf.movie('m-quiet', 'Quiet Valley', 2025, 1), ProviderIds: {} };
+    t.jellyfin.items.push(bare);
+    await t.rescan();
+    assert.deepEqual(t.notes(), []);
+    assert.deepEqual(t.app.library.waiting(), ['m-quiet']);
+    bare.ProviderIds = { Tmdb: '555' };
+    await t.rescan();
+    assert.deepEqual(t.notes().map((n) => n.title), ['Quiet Valley is now available on Jellyfin']);
+    assert.equal(t.events()[0].payload.item.tmdb, '555');
+    // Never any ids: told after 10 reads
+    t.jellyfin.items.push({ ...jf.movie('m-none', 'Nameless', 2025, 1), ProviderIds: {} });
+    for (let i = 0; i < 9; i++) await t.rescan();
+    assert.equal(t.notes().length, 1);
+    await t.rescan();
+    assert.deepEqual(t.notes().map((n) => n.title), ['Quiet Valley is now available on Jellyfin', 'Nameless is now available on Jellyfin']);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a push source: the plugin's own payloads (Guid ids, one per item) go through the same handler, a show told once", async () => {
+  const t = await setup({ jellyfin: { items: [lost] } });
+  try {
+    const show = jf.series('0000000000000000000000000000000a', 'Paper Moon Bay', 2026, { tvdb: 4242 });
+    const season = jf.season('0000000000000000000000000000000b', show, 1);
+    t.jellyfin.items.push(show, season);
+    const payload = (it) => ({ NotificationType: 'ItemAdded', ItemId: guid(it.Id), ItemType: it.Type, Name: it.Name, Year: 2026, Overview: 'Tides.', ...(it.SeriesId ? { SeriesName: it.SeriesName, SeriesId: guid(it.SeriesId), SeasonNumber: 1 } : { Provider_tvdb: '4242' }) });
+    await Promise.all([t.app.items.handle(payload(show)), t.app.items.handle(payload(season)), t.app.items.handle({ NotificationType: 'PlaybackStart' })]);
+    await t.app.idle();
+    assert.deepEqual(t.notes().map((n) => [n.title, n.message]), [['Paper Moon Bay is now available on Jellyfin', 'Series Paper Moon Bay (2026)\nTides.']]);
+    assert.ok(t.logs.some((l) => /PlaybackStart: nothing to tell/.test(l)));
+  } finally {
+    await t.stop();
   }
 });
 

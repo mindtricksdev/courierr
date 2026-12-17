@@ -2,8 +2,15 @@
 // ids, path, library, show and season numbers), so an item that's gone can still be described and looked up in Radarr
 // or Sonarr. Jellyfin's socket doesn't tell an API key about library changes (it sends LibraryChanged only to users'
 // sessions), so the index is read again every LIBRARY_POLL_SECONDS (one Items call, about 50 ms for 600 items) and
-// compared: what's new was added, what's missing was removed. It's kept in DATA_DIR/library.json, so what changed while
-// Courierr was stopped is told when it starts again; the very first read tells nothing.
+// compared. It's kept in CONFIG_DIR/library.json, so what changed while Courierr was stopped is told when it starts
+// again; the very first read (or a start without the file) tells nothing.
+//
+// What changed becomes exactly what Jellyfin's Webhook plugin would have sent (its data object, as "Send All
+// Properties" posts it: NotificationType ItemAdded / ItemDeleted, ItemId, ItemType, Name, Year, SeriesName,
+// SeasonNumber, Provider_tmdb, ...; webhookPayload() below), one payload per item, handed to the same handler a webhook
+// would feed (items.mjs). Like the plugin, an added movie or show is held until Jellyfin has its provider ids (its
+// metadata is fetched after the item appears), at most 10 reads (5 minutes), then sent as it is; its seasons and
+// episodes wait with it, so a new show still arrives as one batch.
 //
 // Janitorr's Leaving Soon libraries (a Jellyfin library whose name says "leaving soon", or whose folder is
 // leaving_soon / leaving-soon) hold copies (symlinks) of what's about to be deleted: their items are marked `leaving`.
@@ -15,6 +22,66 @@ const TYPES = 'Movie,Series,Season,Episode';
 // More than this many items appearing or vanishing at once isn't the library changing but Jellyfin (or its disk) having
 // trouble, or a library added: taken in silently, nothing told, nothing removed
 const MASS = { count: 50, share: 0.3 };
+// The Webhook plugin's patience for an added item without provider ids (it retries every 30 s, 10 times)
+const WAIT_READS = 10;
+const DETAILS = 'Overview,ProviderIds,Genres,Taglines,PremiereDate';
+
+const hasIds = (r) => !!(r && (r.tmdb || r.tvdb || r.imdb));
+const pad2 = (n, w) => String(n).padStart(w, '0');
+
+/** Jellyfin's id as a .NET Guid prints it (the plugin's ItemId): 8-4-4-4-12. Other ids as they are. */
+export const guid = (id) => (typeof id === 'string' && /^[0-9a-f]{32}$/i.test(id) ? `${id.slice(0, 8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.slice(20)}`.toLowerCase() : id);
+/** Back to the API's form (32 hex digits, no dashes). */
+export const plainId = (id) => (typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id.replaceAll('-', '').toLowerCase() : id);
+
+/** A date as .NET's DateTime.Now serializes it: local time with its offset. */
+function localStamp(t) {
+  const d = new Date(t);
+  const off = -d.getTimezoneOffset();
+  const local = new Date(t + off * 60000).toISOString().slice(0, -1);
+  return `${local}${off >= 0 ? '+' : '-'}${pad2(Math.floor(Math.abs(off) / 60), 2)}:${pad2(Math.abs(off) % 60, 2)}`;
+}
+
+/**
+ * What Jellyfin's Webhook plugin sends for an item (DataObjectHelpers.GetBaseDataObject + AddBaseItemData, field for
+ * field, without the media streams): `rec` an index record, `item` Jellyfin's own item when read (overview, genres,
+ * tagline, premiere date), `show` the show's record (a season's or episode's Year is its show's), `server` /System/Info.
+ */
+export function webhookPayload(type, rec, { item = {}, show = null, server = {}, serverUrl = '', now = Date.now() } = {}) {
+  const ticks = rec.runtimeTicks ?? item.RunTimeTicks ?? 0;
+  const secs = Math.floor(ticks / 1e7);
+  const p = {
+    ServerId: server.Id,
+    ServerName: server.ServerName,
+    ServerVersion: server.Version,
+    ServerUrl: serverUrl || undefined,
+    NotificationType: type,
+    Timestamp: localStamp(now),
+    UtcTimestamp: new Date(now).toISOString(),
+    Name: rec.name,
+    Overview: item.Overview ?? '',
+    Tagline: item.Taglines?.[0] ?? '',
+    ItemId: guid(rec.id),
+    ItemType: rec.type,
+    RunTimeTicks: ticks,
+    RunTime: `${pad2(Math.floor(secs / 3600), 2)}:${pad2(Math.floor((secs % 3600) / 60), 2)}:${pad2(secs % 60, 2)}`,
+  };
+  if (rec.year != null) p.Year = rec.year;
+  if (item.PremiereDate) p.PremiereDate = String(item.PremiereDate).slice(0, 10);
+  if (item.Genres?.length) p.Genres = item.Genres.join(', ');
+  if (rec.type === 'Season' || rec.type === 'Episode') {
+    if (rec.series) p.SeriesName = rec.series;
+    if (show?.year != null) p.Year = show.year;
+    if (rec.seriesId) p.SeriesId = guid(rec.seriesId);
+    if (rec.type === 'Episode' && item.SeasonId) p.SeasonId = guid(item.SeasonId);
+    if (rec.season != null) Object.assign(p, { SeasonNumber: rec.season, SeasonNumber00: pad2(rec.season, 2), SeasonNumber000: pad2(rec.season, 3) });
+    if (rec.type === 'Episode' && rec.episode != null) Object.assign(p, { EpisodeNumber: rec.episode, EpisodeNumber00: pad2(rec.episode, 2), EpisodeNumber000: pad2(rec.episode, 3) });
+  }
+  const ids = item.ProviderIds ?? { Tmdb: rec.tmdb, Imdb: rec.imdb, Tvdb: rec.tvdb };
+  for (const [k, v] of Object.entries(ids)) if (v) p[`Provider_${k.toLowerCase()}`] = String(v);
+  for (const k of Object.keys(p)) if (p[k] === undefined) delete p[k];
+  return p;
+}
 
 export const isLeavingSoon = (folder) => /leaving[\s_-]*soon/i.test(folder.Name ?? '') || (folder.Locations ?? []).some((l) => /leaving[\s_-]*soon/i.test(l));
 
@@ -44,19 +111,26 @@ export function record(item, folders, series = null) {
 }
 
 /**
- * { jellyfin (api.mjs), file (library.json, or null), log, onChange({ added, removed }) }.
- * Returns { refresh(), get(id), all(), folders(), loaded(), details(ids), lastOk() }.
+ * { jellyfin (api.mjs), file (library.json, or null), log, onItem(payload) (each change, as the Webhook plugin's
+ *   payload: items.mjs handles it), serverUrl() (the plugin's ServerUrl: Jellyfin's public address) }.
+ * Returns { refresh(), get(id), gone(id), all(), folders(), loaded(), details(ids), lastOk(), waiting() }.
  */
-export function libraryIndex({ jellyfin, file = null, log, onChange = async () => {}, now = () => Date.now() }) {
+export function libraryIndex({ jellyfin, file = null, log, onItem = () => {}, serverUrl = () => '', now = () => Date.now() }) {
   let items = new Map();
   let folders = [];
   let known = false;
   let lastOk = 0;
   let running = null;
+  // Added, not told yet: id → reads waited for its (or its show's) provider ids
+  let waiting = new Map();
+  // Removed lately: id → its record (a deletion is described from it; kept a day)
+  const removedLately = new Map();
+  let server = null;
   try {
     if (file) {
       const saved = JSON.parse(readFileSync(file, 'utf8'));
       items = new Map(saved.items.map((r) => [r.id, r]));
+      waiting = new Map(saved.waiting ?? []);
       known = true;
     }
   } catch {
@@ -67,7 +141,7 @@ export function libraryIndex({ jellyfin, file = null, log, onChange = async () =
     if (!file) return;
     try {
       const tmp = `${file}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ savedAt: new Date(now()).toISOString(), items: [...items.values()] }));
+      writeFileSync(tmp, JSON.stringify({ savedAt: new Date(now()).toISOString(), items: [...items.values()], waiting: [...waiting] }));
       renameSync(tmp, file);
     } catch (error) {
       log(`library: couldn't keep the index (${error.message})`);
@@ -87,6 +161,47 @@ export function libraryIndex({ jellyfin, file = null, log, onChange = async () =
     return next;
   }
 
+  /** Jellyfin's name, id and version (the plugin's ServerId, ServerName, ServerVersion): read once. */
+  async function serverInfo() {
+    if (!server) server = await jellyfin.get('/System/Info').catch(() => null);
+    return server ?? {};
+  }
+
+  /** The changes as the Webhook plugin's payloads, handed on one by one (added: with Jellyfin's overview and genres). */
+  async function emit(added, removed) {
+    let details = new Map();
+    try {
+      details = await libraryApi.details(added.map((r) => r.id));
+    } catch (error) {
+      log(`library: couldn't read the new items' overviews (${error.message})`);
+    }
+    const info = await serverInfo();
+    const base = { server: info, serverUrl: serverUrl(), now: now() };
+    const showOf = (r, from) => (r.seriesId ? from.get(r.seriesId) : null);
+    for (const r of removed) onItem(webhookPayload('ItemDeleted', r, { ...base, show: showOf(r, removedLately) ?? showOf(r, items) }));
+    for (const r of added) onItem(webhookPayload('ItemAdded', r, { ...base, item: details.get(r.id), show: showOf(r, items) }));
+  }
+
+  /** The waiting items whose movie or show has its provider ids now (or that waited long enough): told. */
+  function ready() {
+    const out = [];
+    for (const [id, reads] of waiting) {
+      const r = items.get(id);
+      if (!r) {
+        // Gone before it was told
+        waiting.delete(id);
+        continue;
+      }
+      const head = r.type === 'Movie' || r.type === 'Series' ? r : (items.get(r.seriesId) ?? r);
+      if (hasIds(head) || reads + 1 >= WAIT_READS) {
+        if (!hasIds(head)) log(`library: ${r.type} "${r.name}" still has no provider ids after ${WAIT_READS} reads: told as it is`);
+        out.push(r);
+        waiting.delete(id);
+      } else waiting.set(id, reads + 1);
+    }
+    return out;
+  }
+
   /** Reads it again and tells what changed. Resolves to { added, removed } (empty the first time). */
   function refresh() {
     if (running) return running;
@@ -100,28 +215,38 @@ export function libraryIndex({ jellyfin, file = null, log, onChange = async () =
         log(`library: ${items.size} items indexed (${folders.map((f) => `${f.name}${f.leaving ? ' [leaving soon]' : ''}`).join(', ')})`);
         return { added: [], removed: [] };
       }
-      const added = [...next.values()].filter((r) => !items.has(r.id));
+      const fresh = [...next.values()].filter((r) => !items.has(r.id));
       const removed = [...items.values()].filter((r) => !next.has(r.id));
       const before = items;
+      const waited = waiting.size;
       items = next;
-      if (!added.length && !removed.length) return { added, removed };
-      save();
+      for (const [id, r] of removedLately) if (now() - r.at > 86400000) removedLately.delete(id);
+      for (const r of removed) removedLately.set(r.id, { ...r, at: now() });
       const mass = (n) => n > MASS.count && n > before.size * MASS.share;
-      if (mass(added.length) || mass(removed.length)) {
-        log(`library: ${added.length} items appeared and ${removed.length} vanished at once: taken as they are, nothing told or removed (Jellyfin rescanning a library, or its disk?)`);
+      if (mass(fresh.length) || mass(removed.length)) {
+        save();
+        log(`library: ${fresh.length} items appeared and ${removed.length} vanished at once: taken as they are, nothing told or removed (Jellyfin rescanning a library, or its disk?)`);
         return { added: [], removed: [] };
       }
-      const change = { added, removed };
-      // Not waited for: a deletion waits out its settle time and reads the index again meanwhile
-      onChange(change);
-      return change;
+      for (const r of fresh) waiting.set(r.id, 0);
+      const added = ready();
+      const held = fresh.filter((r) => waiting.has(r.id));
+      if (held.length) log(`library: ${held.length} new item${held.length > 1 ? 's' : ''} waiting for ${held.length > 1 ? 'their' : 'its'} metadata (provider ids) before being told`);
+      if (fresh.length || removed.length || waited) save();
+      if (!added.length && !removed.length) return { added, removed };
+      // Handed on, not handled here: a deletion waits out its settle time and reads the index again meanwhile
+      await emit(added, removed).catch((error) => log(`library: ${error.message}`));
+      return { added, removed };
     })().finally(() => (running = null));
     return running;
   }
 
-  return {
+  const libraryApi = {
     refresh,
     get: (id) => items.get(id),
+    /** An item removed in the last day, as the index had it. */
+    gone: (id) => removedLately.get(id),
+    waiting: () => [...waiting.keys()],
     all: () => [...items.values()],
     folders: () => folders,
     loaded: () => known,
@@ -129,8 +254,9 @@ export function libraryIndex({ jellyfin, file = null, log, onChange = async () =
     /** Overviews and runtimes (not kept in the index): id → Jellyfin's item. */
     async details(ids) {
       if (!ids.length) return new Map();
-      const list = (await jellyfin.get(`/Items?Ids=${ids.join(',')}&Fields=Overview,ProviderIds&EnableImages=false&EnableUserData=false`))?.Items ?? [];
+      const list = (await jellyfin.get(`/Items?Ids=${ids.join(',')}&Fields=${DETAILS}&EnableImages=false&EnableUserData=false`))?.Items ?? [];
       return new Map(list.map((i) => [i.Id, i]));
     },
   };
+  return libraryApi;
 }

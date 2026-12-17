@@ -47,7 +47,7 @@ if (command === 'status') {
   const poller = seerrPoller({ seerr: svc.seerr, log, handle: (p) => (payload = p) });
   payload = await poller.payloadFor(args[1] ?? 'MEDIA_AVAILABLE', request);
   console.log(JSON.stringify(payload, undefined, 1));
-  const s = seerrEvents({ seerr: svc.seerr, radarr: svc.radarr, sonarr: svc.sonarr, notify, event, log, publicUrl: () => cfg.seerrPublicUrl || svc.current().main?.applicationUrl || '', availableShort: cfg.availableShort });
+  const s = seerrEvents({ seerr: svc.seerr, radarr: svc.radarr, sonarr: svc.sonarr, notify, event, log, publicUrl: () => cfg.seerrPublicUrl || svc.current().main?.applicationUrl || '' });
   await s.handle(payload, { test: true });
 } else {
   console.log('node src/check.mjs services | deletion <jellyfin item id> | seerr <request id> [type] | status');

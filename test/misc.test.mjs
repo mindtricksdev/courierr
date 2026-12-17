@@ -1,28 +1,26 @@
 // The settings, the arr sensors (discovery and values, through a real MQTT client and broker: the last will, the
-// device), Transmission's RPC handshake, the status file and the container's healthcheck.
+// device; a retired sensor cleared), the status file and the container's healthcheck.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readConfig, parseMqttUrl, parseTransmissionUrl, ConfigError } from '../src/config.mjs';
+import { readConfig, parseMqttUrl, ConfigError } from '../src/config.mjs';
 import { mqttClient } from '../src/mqtt.mjs';
 import { AVAILABILITY, discovery } from '../src/sensors.mjs';
-import { transmission } from '../src/transmission.mjs';
 import { fromSettings } from '../src/services.mjs';
 import { setup, fakeBroker, until } from './fakes.mjs';
 
 test('settings: the three needed, the rest defaulted; URLs with logins parsed (encoded passwords too)', () => {
   assert.throws(() => readConfig({ SEERR_URL: 'http://seerr:5055', MQTT_URL: 'mqtt://a:b@h' }), /SEERR_API_KEY isn't set/);
   const c = readConfig({ SEERR_URL: 'http://seerr:5055/', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://courierr:p%40ss@192.168.4.103' });
-  assert.deepEqual([c.seerr.url, c.cleanup, c.notify, c.discoveryPrefix, c.transmission, c.dataDir, c.seerrPollMs, c.seerrWebhookPort], ['http://seerr:5055', false, true, 'homeassistant', null, '/data', 60000, null]);
+  assert.deepEqual([c.seerr.url, c.cleanup, c.notify, c.discoveryPrefix, c.dataDir, c.seerrPollMs, c.seerrWebhookPort], ['http://seerr:5055', false, true, 'homeassistant', '/config', 60000, null]);
   assert.deepEqual(c.mqtt, { host: '192.168.4.103', port: 1883, username: 'courierr', password: 'p@ss' });
   assert.equal(readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://h', MQTT_DISCOVERY: 'false' }).discoveryPrefix, null);
   assert.throws(() => parseMqttUrl('mqtts://h'), ConfigError);
   assert.throws(() => readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://h', CLEANUP_ON_JELLYFIN_DELETE: 'maybe' }), ConfigError);
-  assert.deepEqual(parseTransmissionUrl('http://pi:se%2Fcret@transmission:9091'), { url: 'http://transmission:9091/transmission/rpc', user: 'pi', pass: 'se/cret' });
+  assert.equal(readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://h', NOTIFY: 'off' }).notify, false);
 });
 
 test("Seerr's settings → where Radarr, Sonarr and Jellyfin are (the default non-4K server)", () => {
@@ -54,34 +52,14 @@ test('the arr sensors over a real MQTT connection: the device, retained values, 
     assert.deepEqual([config.device.identifiers, config.device.name, config.device.manufacturer, config.state_topic, config.availability_topic], [['arr'], 'arr', 'Courierr', 'arr/state/shows', 'arr/status']);
     assert.equal(discovery('status').unit_of_measurement, undefined, 'the status is text');
     assert.deepEqual(broker.logins[0].will, { topic: 'arr/status', payload: 'offline' });
+    // The torrents sensor of 1.0 (Transmission's count): its config and value cleared, so Home Assistant drops it
+    const cleared = broker.published.filter((m) => /\/torrents(\/config)?$/.test(m.topic)).map((m) => [m.topic, m.payload, m.retain]);
+    assert.deepEqual(cleared.slice(0, 2), [['homeassistant/sensor/arr/torrents/config', '', true], ['arr/state/torrents', '', true]]);
+    assert.ok(!broker.retained.get('homeassistant/sensor/arr/torrents/config'), 'nothing retained there');
   } finally {
     await t.stop();
     await client.close();
     await broker.close();
-  }
-});
-
-test("Transmission's RPC: its session id asked for with a 409, then the count; a wrong password says so", async () => {
-  const seen = [];
-  const server = createServer((req, res) => {
-    req.resume();
-    req.on('end', () => {
-      seen.push(req.headers['x-transmission-session-id']);
-      if (req.headers.authorization !== `Basic ${Buffer.from('pi:pass').toString('base64')}`) return res.writeHead(401).end();
-      if (req.headers['x-transmission-session-id'] !== 'sid') return res.writeHead(409, { 'X-Transmission-Session-Id': 'sid' }).end();
-      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ result: 'success', arguments: { torrents: [{ id: 1 }, { id: 2 }] } }));
-    });
-  });
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  try {
-    const tr = transmission(parseTransmissionUrl(`http://pi:pass@127.0.0.1:${server.address().port}`));
-    assert.equal(await tr.count(), 2);
-    assert.equal(await tr.count(), 2);
-    assert.deepEqual(seen, ['', 'sid', 'sid']);
-    await assert.rejects(transmission(parseTransmissionUrl(`http://pi:nope@127.0.0.1:${server.address().port}`)).count(), /refused the login/);
-  } finally {
-    server.closeAllConnections();
-    await new Promise((done) => server.close(done));
   }
 });
 
@@ -90,7 +68,7 @@ test('the healthcheck: healthy on a fresh ok status file; unhealthy when stale, 
   const dir = mkdtempSync(join(tmpdir(), 'courierr-health-'));
   const health = (d) => {
     try {
-      return { code: 0, out: execFileSync(process.execPath, [new URL('../src/health.mjs', import.meta.url).pathname], { env: { DATA_DIR: d }, encoding: 'utf8' }).trim() };
+      return { code: 0, out: execFileSync(process.execPath, [new URL('../src/health.mjs', import.meta.url).pathname], { env: { CONFIG_DIR: d }, encoding: 'utf8' }).trim() };
     } catch (error) {
       return { code: error.status, out: error.stdout.trim() };
     }

@@ -3,12 +3,12 @@ FROM node:24-alpine
 WORKDIR /app
 COPY package.json LICENSE README.md ./
 COPY src ./src
-ENV NODE_ENV=production DATA_DIR=/data
-# What it remembers (the library index, where the activity log and Seerr were, the status sensor): a volume, owned by
-# the image's non-root user (uid 1000)
-RUN mkdir -p /data && chown node:node /data
+ENV NODE_ENV=production CONFIG_DIR=/config
+# What it remembers (the Seerr and activity cursors, the library index, the status sensor, the status file): /config,
+# owned by the image's non-root user (uid 1000). Mount a volume there to keep it across recreates; without one it lives
+# in the container (README.md, "State"). No VOLUME line on purpose: an anonymous volume would outlive a recreate unseen.
+RUN mkdir -p /config && chown node:node /config
 USER node
-VOLUME /data
 # No port: the healthcheck reads the status file Courierr writes every 30 s
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 CMD ["node", "/app/src/health.mjs"]
 CMD ["node", "src/main.mjs"]

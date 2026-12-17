@@ -3,14 +3,16 @@
 // values: arr/state/<name>; all retained, so Home Assistant has them after its restarts). Read every 5 minutes, and
 // soon after an event that changes them.
 //   shows, movies          what Sonarr and Radarr have
-//   sonarr_queue, radarr_queue   what they're downloading (or waiting to import)
+//   sonarr_queue, radarr_queue   what they're downloading (or waiting to import), whatever the download client
 //   requests, requests_processing   Seerr's requests: all, and approved but not available yet
-//   torrents               what Transmission has
 //   status                 the last thing that happened with a request (Seerr's events): "Dune (2021) Requested"
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { VERSION } from './config.mjs';
 
 export const AVAILABILITY = 'arr/status';
+// Sensors of earlier versions: their retained config and value are cleared, so Home Assistant drops the entity
+// (torrents: Transmission's count until 1.1; the queues tell what's downloading, whatever the client)
+export const RETIRED = ['torrents'];
 
 // name → its sensor (HA's name is "arr <name>": the entity is sensor.arr_<name>)
 export const SENSORS = {
@@ -20,7 +22,6 @@ export const SENSORS = {
   radarr_queue: { name: 'Radarr queue', icon: 'mdi:download', unit: 'movies' },
   requests: { name: 'Requests', icon: 'mdi:movie-search', unit: 'requests' },
   requests_processing: { name: 'Requests processing', icon: 'mdi:calendar-clock', unit: 'requests' },
-  torrents: { name: 'Torrents', icon: 'mdi:magnet', unit: 'torrents' },
   status: { name: 'Status', icon: 'mdi:movie-open' },
 };
 
@@ -41,11 +42,11 @@ export function discovery(key) {
 }
 
 /**
- * { radarr, sonarr, seerr (api.mjs), transmission (transmission.mjs, or null), publish, log, everyMs, stateFile,
+ * { radarr, sonarr, seerr (api.mjs), publish, log, everyMs, stateFile,
  *   discoveryPrefix (null: no discovery configs) }
  * Returns { start(), stop(), refresh(), soon(), setStatus(text), announce(), values }.
  */
-export function arrSensors({ radarr, sonarr, seerr, transmission = null, publish, log, everyMs = 300000, soonMs = 15000, stateFile = null, discoveryPrefix = 'homeassistant' }) {
+export function arrSensors({ radarr, sonarr, seerr, publish, log, everyMs = 300000, soonMs = 15000, stateFile = null, discoveryPrefix = 'homeassistant' }) {
   const values = {};
   let saved = {};
   try {
@@ -66,6 +67,11 @@ export function arrSensors({ radarr, sonarr, seerr, transmission = null, publish
   /** What a fresh broker (or Home Assistant) needs: every sensor's config, and every value known. */
   function announce() {
     if (discoveryPrefix) for (const key of Object.keys(SENSORS)) publish(`${discoveryPrefix}/sensor/arr/${key}/config`, discovery(key), { qos: 1, retain: true });
+    for (const key of RETIRED) {
+      // An empty retained message clears the topic (and an empty config removes the entity)
+      if (discoveryPrefix) publish(`${discoveryPrefix}/sensor/arr/${key}/config`, '', { qos: 1, retain: true });
+      publish(`arr/state/${key}`, '', { qos: 1, retain: true });
+    }
     publish(AVAILABILITY, 'online', { qos: 1, retain: true });
     for (const [key, value] of Object.entries(values)) publish(`arr/state/${key}`, String(value), { qos: 1, retain: true });
   }
@@ -83,20 +89,18 @@ export function arrSensors({ radarr, sonarr, seerr, transmission = null, publish
           return undefined;
         }
       };
-      const [series, movies, sq, rq, counts, torrents] = await Promise.all([
+      const [series, movies, sq, rq, counts] = await Promise.all([
         ask('Sonarr', () => sonarr.get('/api/v3/series')),
         ask('Radarr', () => radarr.get('/api/v3/movie')),
         ask('Sonarr queue', () => sonarr.get('/api/v3/queue?pageSize=1')),
         ask('Radarr queue', () => radarr.get('/api/v3/queue?pageSize=1')),
         ask('Seerr', () => seerr.get('/api/v1/request/count')),
-        transmission ? ask('Transmission', () => transmission.count()) : undefined,
       ]);
       if (Array.isArray(series)) put('shows', series.length);
       if (Array.isArray(movies)) put('movies', movies.length);
       if (sq) put('sonarr_queue', sq.totalRecords ?? 0);
       if (rq) put('radarr_queue', rq.totalRecords ?? 0);
       if (counts) put('requests', counts.total ?? 0), put('requests_processing', counts.processing ?? 0);
-      if (torrents !== undefined) put('torrents', torrents);
       if (failed.length) log(`sensors: couldn't read ${failed.join(', ')}`);
     })().finally(() => (running = null));
     return running;
