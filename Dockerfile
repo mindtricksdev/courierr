@@ -1,5 +1,8 @@
-# Courierr: plain Node, no packages, no build step.
+# Courierr: plain Node, no npm packages, no build step.
 FROM node:24-alpine
+# ffmpeg and ffprobe for trimming tracks (TRIM_TRACKS: a lossless remux, -c copy): Alpine's own package, built for
+# amd64 and arm64 and updated with the base image
+RUN apk add --no-cache ffmpeg
 WORKDIR /app
 COPY package.json LICENSE README.md ./
 COPY src ./src

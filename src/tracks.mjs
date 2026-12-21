@@ -1,0 +1,419 @@
+// Tracks follow Bazarr's languages (TRIM_TRACKS=true). Bazarr's language profile assigned to a movie or show says
+// which languages its viewers read; each video file (mkv, mp4) keeps:
+//   subtitles  the profile's languages (forced and SDH ones too); untagged ones only when the file has none in a
+//              profile language; nothing else
+//   audio      the original language (Radarr's movie / Sonarr's show), the profile's languages, and untagged audio;
+//              other dubs go. Never a file without audio: if nothing would be left, all of it stays. Original language
+//              unknown: all of it stays
+//   the rest   video, cover art, fonts (attachments), chapters, metadata: all of it
+// A file with something to drop is remuxed losslessly (ffmpeg, -c copy) next to itself under a name Radarr, Sonarr and
+// Jellyfin ignore (.<name>.courierr.partial~), checked (ffprobe: the same duration within 1 s, exactly the streams
+// kept, the video untouched), and swapped in atomically with the original's owner, group and mode. Then Radarr/Sonarr
+// rescan that movie or show and Jellyfin refreshes the item.
+//
+// A file still hardlinked elsewhere (a torrent being seeded: Transmission still has it) is left for later: replacing
+// it would only double the space. One file at a time, ffmpeg at the lowest CPU and disk priority, a pause after each.
+// Every file looked at is remembered in /config/tracks.json by its path, size and mtime, so nothing is probed twice.
+// New imports (Jellyfin's library diff) go first; a pass over the whole library runs at start and every 6 hours.
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync, renameSync, statSync, lstatSync, statfsSync, unlinkSync, chmodSync, chownSync } from 'node:fs';
+import { basename, dirname, extname, join } from 'node:path';
+import { languages } from './languages.mjs';
+import { arrFiles, arrFilesOf } from './media.mjs';
+import { size as sayBytes } from './format.mjs';
+
+const PASS_EVERY = 6 * 3600000;
+const RETRY_FAILED_PASS = 10 * 60000;
+const EXTENSIONS = { '.mkv': 'matroska', '.mp4': 'mp4', '.m4v': 'mp4' };
+// The video stream's properties a remux must not change
+const VIDEO_SAME = ['codec_name', 'profile', 'width', 'height', 'pix_fmt', 'level', 'field_order', 'color_range', 'color_space', 'color_transfer', 'color_primaries', 'avg_frame_rate'];
+
+const lang = (s) => s.tags?.language ?? s.tags?.LANGUAGE ?? '';
+const describe = (s, code) => code(lang(s)) || 'untagged';
+
+/**
+ * Which streams a file keeps. `probe`: ffprobe's JSON (-show_streams -show_format); `wanted`: the profile's languages
+ * (639-2/T); `original`: the original language (639-2/T) or null (unknown: all audio stays); `code`: languages().code.
+ * Returns { keep: [stream index], drop: [{ index, type, language }] }.
+ */
+export function chooseStreams(probe, { wanted, original, code }) {
+  const streams = probe.streams ?? [];
+  const want = new Set(wanted);
+  // An unknown code (not a language) counts as untagged: kept like one
+  const of = (s) => code(lang(s)) ?? '';
+  const subs = streams.filter((s) => s.codec_type === 'subtitle');
+  const hasWantedSub = subs.some((s) => want.has(of(s)));
+  const keepSub = (s) => want.has(of(s)) || (of(s) === '' && !hasWantedSub);
+  const audio = streams.filter((s) => s.codec_type === 'audio');
+  const keepAudio = (s) => !original || of(s) === '' || of(s) === original || want.has(of(s));
+  const allAudio = want.size === 0 || !audio.some(keepAudio);
+  const keep = [];
+  const drop = [];
+  for (const s of streams) {
+    const kept = s.codec_type === 'subtitle' ? want.size === 0 || keepSub(s) : s.codec_type === 'audio' ? allAudio || keepAudio(s) : true;
+    if (kept) keep.push(s.index);
+    else drop.push({ index: s.index, type: s.codec_type, language: of(s) || 'untagged' });
+  }
+  return { keep, drop };
+}
+
+/**
+ * Whether a remux kept what it should: `before` and `after` ffprobe's JSON, `keep` the indexes kept. Returns null when
+ * it's right, else what's wrong.
+ */
+export function verifyRemux(before, after, keep, { code = (x) => x } = {}) {
+  const d0 = Number(before.format?.duration);
+  const d1 = Number(after.format?.duration);
+  if (!(Math.abs(d0 - d1) <= 1)) return `its duration changed (${d0} s → ${d1} s)`;
+  const out = after.streams ?? [];
+  if (out.length !== keep.length) return `${out.length} streams instead of ${keep.length}`;
+  for (let i = 0; i < keep.length; i++) {
+    const a = before.streams.find((s) => s.index === keep[i]);
+    const b = out[i];
+    if (!a || a.codec_type !== b.codec_type || (a.codec_name ?? '') !== (b.codec_name ?? '')) return `stream ${i} is ${b.codec_type} ${b.codec_name}, not ${a?.codec_type} ${a?.codec_name}`;
+    if (a.codec_type === 'audio' && a.channels !== b.channels) return `audio stream ${i} has ${b.channels} channels, not ${a.channels}`;
+    if ((a.codec_type === 'audio' || a.codec_type === 'subtitle') && (code(lang(a)) ?? '') !== (code(lang(b)) ?? '')) return `stream ${i} is in ${lang(b) || 'no language'}, not ${lang(a)}`;
+    if (a.codec_type === 'video' && !a.disposition?.attached_pic) {
+      for (const k of VIDEO_SAME) if ((a[k] ?? null) !== (b[k] ?? null)) return `the video's ${k} changed (${a[k]} → ${b[k]})`;
+      const side = (s) => (s.side_data_list ?? []).map((x) => x.side_data_type).sort().join(',');
+      if (side(a) !== side(b)) return `the video's side data changed (${side(a) || 'none'} → ${side(b) || 'none'})`;
+    }
+  }
+  return null;
+}
+
+/** What was dropped, for the log: "2 audio (rus, ukr), 30 subtitles (ara, …)". */
+export function dropped(drop) {
+  const part = (type, word) => {
+    const list = drop.filter((d) => d.type === type).map((d) => d.language);
+    if (!list.length) return null;
+    const uniq = [...new Set(list)];
+    return `${list.length} ${word}${list.length > 1 && word === 'subtitle' ? 's' : ''} (${uniq.slice(0, 8).join(', ')}${uniq.length > 8 ? ', …' : ''})`;
+  };
+  return [part('audio', 'audio'), part('subtitle', 'subtitle')].filter(Boolean).join(', ');
+}
+
+/** Runs a command: resolves { status, stdout, stderr } (stdout whole, stderr's tail). */
+export function exec(cmd, args, { signal } = {}) {
+  return new Promise((done) => {
+    const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], signal });
+    const out = [];
+    let err = '';
+    p.stdout.on('data', (c) => out.push(c));
+    p.stderr.on('data', (c) => (err = (err + c).slice(-4000)));
+    p.on('error', (error) => done({ status: -1, stdout: '', stderr: error.message }));
+    p.on('close', (status) => done({ status, stdout: Buffer.concat(out).toString(), stderr: err }));
+  });
+}
+
+// The lowest CPU and disk priority, when the tools are there (busybox has both)
+const LOW = existsSync('/bin/ionice') || existsSync('/usr/bin/ionice') ? ['nice', '-n', '19', 'ionice', '-c', '3'] : existsSync('/bin/nice') || existsSync('/usr/bin/nice') ? ['nice', '-n', '19'] : [];
+const low = (cmd, args) => (LOW.length ? [LOW[0], [...LOW.slice(1), cmd, ...args]] : [cmd, args]);
+
+const statKey = (st) => `${st.size}:${Math.round(st.mtimeMs)}`;
+const inode = (st) => `${st.dev}:${st.ino}`;
+
+/**
+ * { radarr, sonarr, jellyfin, bazarr (bazarr.mjs), transmission (or null), library (library.mjs: all()), notify, log,
+ *   file (tracks.json, or null), now, sleep, run (exec, for the tests) }.
+ * Returns { start(), stop(), nudge(payload), handle(file) (one file, for the tests), status(), pass() }.
+ */
+export function trimmer({ radarr, sonarr, jellyfin, bazarr, transmission = null, library = null, notify, log, file = null, now = () => Date.now(), sleep = (ms) => new Promise((d) => setTimeout(d, ms)), run = exec, pauseMs = 5000, uid = process.getuid?.() ?? 0 }) {
+  let state = { done: {}, failed: {}, firstPass: null, trimmed: 0, freed: 0, passes: 0 };
+  try {
+    if (file) state = { ...state, ...JSON.parse(readFileSync(file, 'utf8')) };
+  } catch {
+    // None yet
+  }
+  // A remux a stop cut short: its partial file goes
+  if (state.current) {
+    try {
+      unlinkSync(state.current);
+    } catch {
+      // Already gone
+    }
+    state.current = null;
+  }
+  const save = () => {
+    if (!file) return;
+    try {
+      writeFileSync(`${file}.tmp`, JSON.stringify(state));
+      renameSync(`${file}.tmp`, file);
+    } catch (error) {
+      log(`tracks: couldn't keep ${file} (${error.message})`);
+    }
+  };
+
+  let stopped = false;
+  // A stop ends a running ffmpeg (its partial file goes now, or at the next start)
+  const abort = new AbortController();
+  let wake = null;
+  const urgent = [];
+  let progress = { at: 0, of: 0, started: 0, waiting: 0 };
+  let lastError = null;
+  let lastOk = 0;
+  let intent = null;
+  let seeding = new Set();
+
+  /** Bazarr's profiles, languages and assignments; Transmission's files (their inodes). */
+  async function refresh() {
+    const [profiles, list, assigned] = await Promise.all([bazarr.profiles(), bazarr.languages(), bazarr.assigned()]);
+    intent = { profiles: new Map(profiles.map((p) => [p.profileId, p])), lang: languages(list), assigned };
+    seeding = new Set();
+    if (transmission) {
+      for (const t of await transmission.torrents()) {
+        for (const f of t.files ?? []) {
+          try {
+            seeding.add(inode(statSync(join(t.downloadDir, f.name))));
+          } catch {
+            // Not on disk (or not mounted here): nothing to compare
+          }
+        }
+      }
+    }
+  }
+
+  /** What one file keeps, and the remux when something goes. Resolves to what happened: a word, for the counts. */
+  async function handle(f) {
+    const kind = EXTENSIONS[extname(f.path).toLowerCase()];
+    if (!kind) return 'other';
+    let st;
+    try {
+      if (lstatSync(f.path).isSymbolicLink()) return 'other';
+      st = statSync(f.path);
+    } catch {
+      return 'missing';
+    }
+    const key = statKey(st);
+    if (state.done[f.path] === key) return 'done';
+    if (state.failed[f.path]?.key === key) return 'failed';
+    const pid = f.kind === 'movie' ? intent.assigned.movies.get(f.id) : intent.assigned.series.get(f.id);
+    const profile = pid != null ? intent.profiles.get(pid) : null;
+    // No profile (or Bazarr doesn't know it yet): no intent, nothing done; asked again next pass
+    if (!profile) return 'no profile';
+    const { code, byName } = intent.lang;
+    const wanted = [...new Set((profile.items ?? []).map((i) => code(i.language)).filter(Boolean))];
+    if (!wanted.length) return 'no profile';
+    if (st.nlink > 1 || seeding.has(inode(st))) return 'seeding';
+
+    const probe = await ffprobe(f.path);
+    const { keep, drop } = chooseStreams(probe, { wanted, original: byName(f.original), code });
+    if (!drop.length) {
+      state.done[f.path] = key;
+      save();
+      return 'kept';
+    }
+    const fail = (why) => {
+      state.failed[f.path] = { key, why };
+      save();
+      log(`tracks: "${basename(f.path)}" left as it is: ${why}`);
+      return 'failed';
+    };
+    try {
+      const fs = statfsSync(dirname(f.path));
+      if (fs.bavail * fs.bsize < st.size + 2 ** 30) {
+        log(`tracks: "${basename(f.path)}" waits: not enough free space for its copy`);
+        return 'no space';
+      }
+    } catch {
+      // Can't tell: ffmpeg says so if it runs out
+    }
+    const tmp = join(dirname(f.path), `.${basename(f.path)}.courierr.partial~`);
+    state.current = tmp;
+    save();
+    const cleanup = () => {
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // Not there
+      }
+      state.current = null;
+    };
+    const [cmd, args] = low('ffmpeg', ['-nostdin', '-hide_banner', '-v', 'error', '-y', '-i', f.path, ...keep.flatMap((i) => ['-map', `0:${i}`]), '-map_metadata', '0', '-map_chapters', '0', '-c', 'copy', '-max_muxing_queue_size', '9999', '-f', kind, tmp]);
+    const r = await run(cmd, args, { signal: abort.signal });
+    if (stopped) return cleanup(), 'stopped';
+    if (r.status !== 0) return cleanup(), fail(`ffmpeg failed (${r.stderr.trim().split('\n').pop()})`);
+    let after;
+    try {
+      after = await ffprobe(tmp);
+    } catch (error) {
+      return cleanup(), fail(`its copy can't be read (${error.message})`);
+    }
+    const wrong = verifyRemux(probe, after, keep, { code });
+    if (wrong) return cleanup(), fail(`the copy didn't check out: ${wrong}`);
+    // Changed meanwhile (an upgrade, a rename): the copy is of an old file
+    let now_;
+    try {
+      now_ = statSync(f.path);
+    } catch {
+      return cleanup(), 'missing';
+    }
+    if (statKey(now_) !== key || now_.ino !== st.ino) return cleanup(), 'changed';
+    try {
+      chmodSync(tmp, st.mode & 0o7777);
+      if (st.uid !== uid || st.gid !== statSync(tmp).gid) chownSync(tmp, st.uid, st.gid);
+      renameSync(tmp, f.path);
+    } catch (error) {
+      return cleanup(), fail(`it couldn't be replaced (${error.code ?? error.message})`);
+    }
+    state.current = null;
+    const fresh = statSync(f.path);
+    const freed = Math.max(0, st.size - fresh.size);
+    state.done[f.path] = statKey(fresh);
+    delete state.failed[f.path];
+    state.trimmed++;
+    state.freed += freed;
+    if (state.firstPass && !state.firstPass.done) (state.firstPass.trimmed++, (state.firstPass.freed += freed));
+    save();
+    log(`tracks: "${basename(f.path)}": dropped ${dropped(drop)}; ${sayBytes(freed)} freed`);
+    await afterwards(f).catch((error) => log(`tracks: "${basename(f.path)}" trimmed, but ${error.message}`));
+    return 'trimmed';
+  }
+
+  async function ffprobe(path) {
+    const [cmd, args] = low('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', path]);
+    const r = await run(cmd, args, { signal: abort.signal });
+    if (r.status !== 0) throw new Error(`ffprobe: ${r.stderr.trim().split('\n').pop() || r.status}`);
+    return JSON.parse(r.stdout);
+  }
+
+  /** Radarr/Sonarr rescan it, Jellyfin re-reads the item (its streams). */
+  async function afterwards(f) {
+    if (f.kind === 'movie') await radarr.post('/api/v3/command', { name: 'RescanMovie', movieIds: [f.id] });
+    else await sonarr.post('/api/v3/command', { name: 'RescanSeries', seriesId: f.id });
+    const item = jellyfinItem(f.path);
+    if (item) await jellyfin.post(`/Items/${item.id}/Refresh?MetadataRefreshMode=Default&ImageRefreshMode=None&ReplaceAllMetadata=false&ReplaceAllImages=false`);
+    else log(`tracks: "${basename(f.path)}" isn't in Jellyfin's library index: not refreshed there`);
+  }
+
+  /** Jellyfin's item for a file: its folders are mounted elsewhere (/media/movies vs /data/movies), so by the folder and name. */
+  function jellyfinItem(path) {
+    const tail = `/${basename(dirname(path))}/${basename(path)}`;
+    const found = (library?.all() ?? []).filter((r) => r.path && !r.leaving && r.path.endsWith(tail));
+    return found.length === 1 ? found[0] : null;
+  }
+
+  async function each(files, counts) {
+    for (const f of files) {
+      if (stopped) return;
+      while (urgent.length && !stopped) await nudged();
+      let what;
+      try {
+        what = await handle(f);
+      } catch (error) {
+        what = 'error';
+        log(`tracks: "${basename(f.path)}": ${error.message}`);
+      }
+      counts[what] = (counts[what] ?? 0) + 1;
+      progress.at++;
+      if (what === 'trimmed') await sleep(pauseMs);
+    }
+  }
+
+  async function nudged() {
+    const ids = urgent.shift();
+    try {
+      await refresh();
+      for (const f of await arrFilesOf({ radarr, sonarr }, ids)) {
+        if (stopped) return;
+        await handle(f).catch((error) => log(`tracks: "${basename(f.path)}": ${error.message}`));
+      }
+    } catch (error) {
+      log(`tracks: a new import couldn't be looked at (${error.message}); the next pass will`);
+    }
+  }
+
+  /** The whole library, once. */
+  async function pass() {
+    await refresh();
+    const files = await arrFiles({ radarr, sonarr });
+    if (!state.firstPass) state.firstPass = { started: now(), done: false, trimmed: 0, freed: 0, files: files.length };
+    progress = { at: 0, of: files.length, started: now() };
+    log(`tracks: looking at ${files.length} files${state.passes ? '' : ' (the first pass: each one is probed once, then remembered)'}`);
+    const counts = {};
+    await each(files, counts);
+    if (stopped) return;
+    // Forget what isn't in the library any more
+    const paths = new Set(files.map((f) => f.path));
+    for (const p of Object.keys(state.done)) if (!paths.has(p)) delete state.done[p];
+    for (const p of Object.keys(state.failed)) if (!paths.has(p)) delete state.failed[p];
+    state.passes++;
+    progress.waiting = counts.seeding ?? 0;
+    const said = Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ');
+    log(`tracks: pass done (${said || 'nothing'})`);
+    if (!state.firstPass.done) {
+      state.firstPass = { ...state.firstPass, done: true, finished: now(), waiting: counts.seeding ?? 0, failed: counts.failed ?? 0 };
+      const fp = state.firstPass;
+      await notify({
+        title: fp.trimmed ? `Trimmed ${fp.trimmed} file${fp.trimmed > 1 ? 's' : ''}, ${sayBytes(fp.freed)} freed` : 'No tracks to trim',
+        message: `Courierr looked at all ${fp.files} files in the library. ${fp.trimmed ? `${fp.trimmed} had audio or subtitles in languages nobody uses (not the original, not in Bazarr's profile): those tracks are gone, ${sayBytes(fp.freed)} freed.` : 'Every file already has only the languages Bazarr asks for.'}${fp.waiting ? ` ${fp.waiting} still seeding wait until their torrent is gone.` : ''}${fp.failed ? ` ${fp.failed} couldn't be trimmed (docker logs courierr).` : ''}`,
+        tag: 'library_tracks',
+        group: 'library_upkeep',
+        channel: 'Media library',
+        icon: 'mdi:content-cut',
+        color: '#4caf50',
+      }).catch((error) => log(`tracks: ${error.message}`));
+    }
+    save();
+  }
+
+  async function loop() {
+    let next = 0;
+    while (!stopped) {
+      if (urgent.length) await nudged();
+      else if (now() >= next) {
+        try {
+          await pass();
+          lastError = null;
+          lastOk = now();
+          next = now() + PASS_EVERY;
+        } catch (error) {
+          if (lastError !== error.message) log(`tracks: ${error.message}; trying again in 10 minutes`);
+          lastError = error.message;
+          next = now() + RETRY_FAILED_PASS;
+        }
+      } else {
+        await new Promise((done) => {
+          const t = setTimeout(done, Math.min(next - now(), 60000));
+          t.unref?.();
+          wake = () => (clearTimeout(t), done());
+        });
+        wake = null;
+      }
+    }
+  }
+
+  return {
+    handle,
+    pass,
+    refresh,
+    start() {
+      loop().catch((error) => log(`tracks: stopped (${error.stack ?? error.message})`));
+    },
+    stop() {
+      stopped = true;
+      abort.abort();
+      wake?.();
+    },
+    /** A new import (Jellyfin's ItemAdded payload): its movie's or show's files go first. */
+    nudge(p) {
+      if (p.ItemType === 'Movie' && p.Provider_tmdb) urgent.push({ tmdb: p.Provider_tmdb });
+      else if (p.ItemType === 'Episode' || p.ItemType === 'Series') {
+        const show = p.ItemType === 'Series' ? p : library?.get(String(p.SeriesId ?? '').replaceAll('-', '').toLowerCase());
+        const tvdb = show?.Provider_tvdb ?? show?.tvdb;
+        if (tvdb && !urgent.some((u) => u.tvdb === tvdb)) urgent.push({ tvdb });
+      } else return;
+      wake?.();
+    },
+    status: () => ({
+      trimmed: state.trimmed,
+      freed: state.freed,
+      failed: Object.keys(state.failed).length,
+      pass: progress.of ? { at: progress.at, of: progress.of, since: new Date(progress.started).toISOString() } : null,
+      firstPassDone: !!state.firstPass?.done,
+      waiting: progress.waiting ?? 0,
+      lastOk,
+      problem: lastError ? `tracks: ${lastError}` : null,
+    }),
+  };
+}

@@ -1,0 +1,172 @@
+// Downloads don't pile up (CLEANUP_DOWNLOADS=true). Radarr and Sonarr remove a torrent only once Transmission calls it
+// finished by its seeding rules, so a torrent stopped by hand, or never seeded, stays forever with its data. Every
+// 10 minutes Courierr looks at Transmission's torrents:
+//   removed, with its data   stopped or finished, complete, in Radarr's or Sonarr's download folder (their category's
+//                            folder in Transmission), and every real video in it (over 300 MB) is hardlinked into the
+//                            library: imported. The library keeps its own link, so nothing it plays goes
+//   told, once               complete for 2 days and its videos never imported (not all of them, or files missing):
+//                            one message for all of them. Never removed. A torrent outside the arrs' folders (added by
+//                            hand) is only ever told about
+// Anything else (downloading, seeding with nothing wrong, no video at all) is left alone.
+import { statSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { join, extname } from 'node:path';
+import { arrFiles } from './media.mjs';
+import { size as sayBytes, duration } from './format.mjs';
+
+const EVERY = 10 * 60000;
+const VIDEO = new Set(['.mkv', '.mp4', '.m4v', '.avi', '.ts', '.m2ts', '.mov', '.wmv', '.webm']);
+export const BIG = 300 * 1024 * 1024;
+export const NOT_IMPORTED_AFTER = 2 * 86400000;
+
+const inode = (st) => `${st.dev}:${st.ino}`;
+const under = (dir, folder) => dir === folder || dir.startsWith(`${folder}/`);
+const trim = (p) => String(p ?? '').replace(/\/+$/, '');
+
+/**
+ * What to do with each torrent. `torrents`: Transmission's; `folders`: the arrs' download folders; `stat(path)` →
+ * fs.Stats or null; `library`: the library files' inodes (Set of "dev:ino"); `now` in ms.
+ * Returns [{ torrent, action: 'remove' | 'report' | 'keep', why, outside, missing }].
+ */
+export function decide(torrents, { folders, stat, library, now }) {
+  return torrents.map((t) => {
+    const dir = trim(t.downloadDir);
+    const outside = !folders.some((f) => under(dir, f));
+    const videos = (t.files ?? []).filter((f) => VIDEO.has(extname(f.name).toLowerCase()) && f.length > BIG).map((f) => ({ path: join(dir, f.name), st: stat(join(dir, f.name)) }));
+    const missing = videos.filter((v) => !v.st).length;
+    const imported = videos.filter((v) => v.st && v.st.nlink > 1 && library.has(inode(v.st))).length;
+    const complete = t.percentDone === 1;
+    const done = (t.doneDate || t.addedDate || 0) * 1000;
+    const base = { torrent: t, outside, missing, videos: videos.length };
+    if (!complete || !videos.length) return { ...base, action: 'keep', why: complete ? 'no video' : 'not complete' };
+    if (imported === videos.length) {
+      if (outside) return { ...base, action: 'keep', why: "imported, but not in Radarr's or Sonarr's folder" };
+      return t.status === 0 ? { ...base, action: 'remove', why: 'imported' } : { ...base, action: 'keep', why: 'imported, still seeding' };
+    }
+    if (now - done < NOT_IMPORTED_AFTER) return { ...base, action: 'keep', why: 'not imported yet' };
+    return { ...base, action: 'report', why: missing ? 'files missing' : imported ? 'partly imported' : 'never imported' };
+  });
+}
+
+/** One message for the torrents never imported. */
+export function reportNote(reports, now) {
+  const line = (d) => {
+    const t = d.torrent;
+    const facts = [sayBytes(t.sizeWhenDone), `finished ${duration((now - (t.doneDate || t.addedDate) * 1000) / 1000)} ago`];
+    if (d.missing) facts.push('its files are missing');
+    else if (d.why === 'partly imported') facts.push('only partly imported');
+    if (d.outside) facts.push('added by hand');
+    return `${t.name} (${facts.join(', ')})`;
+  };
+  const one = reports.length === 1;
+  return {
+    title: one ? `A download was never imported` : `${reports.length} downloads were never imported`,
+    message: `${one ? line(reports[0]) : reports.map((d) => `• ${line(d)}`).join('\n')}\n${one ? 'It is' : 'They are'} still in Transmission: import ${one ? 'it' : 'them'} in Radarr or Sonarr (Wanted → Manual Import), or remove ${one ? 'it' : 'them'} in Transmission.`,
+    icon: 'mdi:download-off',
+    color: '#ff9800',
+    tag: 'downloads_not_imported',
+    group: 'library_upkeep',
+    channel: 'Media library',
+  };
+}
+
+/** { transmission, radarr, sonarr, notify, log, file (downloads.json or null), now }. Returns { run(), start(), stop(), status() }. */
+export function downloadCleanup({ transmission, radarr, sonarr, notify, log, file = null, now = () => Date.now(), stat = (p) => { try { return statSync(p); } catch { return null; } } }) {
+  let state = { reported: [], removed: 0 };
+  try {
+    if (file) state = { ...state, ...JSON.parse(readFileSync(file, 'utf8')) };
+  } catch {
+    // None yet
+  }
+  const save = () => {
+    if (!file) return;
+    try {
+      writeFileSync(`${file}.tmp`, JSON.stringify(state));
+      renameSync(`${file}.tmp`, file);
+    } catch (error) {
+      log(`downloads: couldn't keep ${file} (${error.message})`);
+    }
+  };
+  let timer = null;
+  let first = null;
+  let lastOk = 0;
+  let lastError = null;
+  let last = { torrents: 0, notImported: 0 };
+  let saidFolders = '';
+
+  /** Radarr's and Sonarr's download folders in Transmission: their directory, else Transmission's folder + their category. */
+  async function folders() {
+    const base = trim(await transmission.downloadDir());
+    if (!stat(base)) throw new Error(`Transmission's download folder ${base} isn't mounted in Courierr at that path`);
+    const out = [];
+    for (const [app, field] of [[radarr, 'movie'], [sonarr, 'tv']]) {
+      for (const c of (await app.get('/api/v3/downloadclient')) ?? []) {
+        if (c.implementation !== 'Transmission' || !c.enable) continue;
+        const v = (n) => c.fields?.find((x) => x.name === n)?.value;
+        const dir = trim(v(`${field}Directory`)) || (v(`${field}Category`) ? `${base}/${v(`${field}Category`)}` : '');
+        if (dir) out.push(dir);
+      }
+    }
+    const said = out.join(', ');
+    if (said !== saidFolders) log(`downloads: Radarr's and Sonarr's torrents are in ${said || "no folder of their own (no category set in their Transmission client): nothing is removed"}`);
+    saidFolders = said;
+    return out;
+  }
+
+  async function run() {
+    const [torrents, where, files] = await Promise.all([transmission.torrents(), folders(), arrFiles({ radarr, sonarr })]);
+    const library = new Set();
+    for (const f of files) {
+      const st = stat(f.path);
+      if (st) library.add(inode(st));
+    }
+    const decisions = decide(torrents, { folders: where, stat, library, now: now() });
+    for (const d of decisions.filter((x) => x.action === 'remove')) {
+      try {
+        await transmission.remove(d.torrent.hashString);
+        state.removed++;
+        log(`downloads: removed "${d.torrent.name}" and its data (${sayBytes(d.torrent.sizeWhenDone)}; imported, the library keeps its copy)`);
+      } catch (error) {
+        log(`downloads: couldn't remove "${d.torrent.name}" (${error.message})`);
+      }
+    }
+    const reports = decisions.filter((x) => x.action === 'report');
+    const fresh = reports.filter((d) => !state.reported.includes(d.torrent.hashString));
+    if (fresh.length) {
+      for (const d of fresh) log(`downloads: "${d.torrent.name}" ${d.why}${d.outside ? ' (added by hand: never removed)' : ''}: told`);
+      await notify(reportNote(fresh, now()));
+    }
+    // Remembered while Transmission has them
+    const have = new Set(torrents.map((t) => t.hashString));
+    state.reported = [...new Set([...state.reported, ...fresh.map((d) => d.torrent.hashString)])].filter((h) => have.has(h));
+    save();
+    last = { torrents: torrents.length, notImported: reports.length };
+    return decisions;
+  }
+
+  async function tick() {
+    try {
+      await run();
+      lastOk = now();
+      if (lastError) log('downloads: works again');
+      lastError = null;
+    } catch (error) {
+      if (lastError !== error.message) log(`downloads: ${error.message}`);
+      lastError = error.message;
+    }
+  }
+
+  return {
+    run,
+    start() {
+      first = setTimeout(tick, 60000);
+      first.unref?.();
+      timer = setInterval(tick, EVERY);
+      timer.unref?.();
+    },
+    stop() {
+      clearTimeout(first);
+      clearInterval(timer);
+    },
+    status: () => ({ removed: state.removed, torrents: last.torrents, notImported: last.notImported, lastOk, problem: lastError ? `downloads: ${lastError}` : null }),
+  };
+}
