@@ -317,7 +317,9 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
       }
       counts[what] = (counts[what] ?? 0) + 1;
       progress.at++;
-      progress.bytesDone += f.size ?? 0;
+      // Files already done (remembered) take no time: left out of the time left, which is reckoned on bytes
+      if (what === 'done') progress.bytes -= f.size ?? 0;
+      else progress.bytesDone += f.size ?? 0;
       if (what === 'seeding') progress.waiting++;
       if (what === 'trimmed') await sleep(pauseMs);
     }
