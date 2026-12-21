@@ -15,6 +15,11 @@ import { seerrPoller } from './seerr-poll.mjs';
 import { seerrWebhook } from './webhook.mjs';
 import { statusFile } from './status.mjs';
 import { VERSION } from './config.mjs';
+import { bazarrApi } from './bazarr.mjs';
+import { transmissionApi } from './transmission.mjs';
+import { trimmer } from './tracks.mjs';
+import { subtitlePreference } from './subtitles.mjs';
+import { downloadCleanup } from './downloads.mjs';
 
 /**
  * `cfg`: readConfig()'s settings; `mqtt`: an MQTT client ({ publish, downSince }); the rest for the tests (a clock,
@@ -42,7 +47,20 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
   // the Webhook plugin's payload (ItemAdded / ItemDeleted) to libraryItems.handle, the handler a webhook would feed
   let libraryItems = null;
   let removedItems = null;
-  const library = libraryIndex({ jellyfin: svc.jellyfin, file: file('library.json'), log, now, serverUrl: jellyfinPublic, onItem: (payload) => track(libraryItems.handle(payload)), onRemoved: (records) => removedItems.hold(records) });
+  let tracks = null;
+  const library = libraryIndex({
+    jellyfin: svc.jellyfin,
+    file: file('library.json'),
+    log,
+    now,
+    serverUrl: jellyfinPublic,
+    onItem: (payload) => {
+      // A new movie or episode: its tracks are looked at first
+      if (payload.NotificationType === 'ItemAdded') tracks?.nudge(payload);
+      return track(libraryItems.handle(payload));
+    },
+    onRemoved: (records) => removedItems.hold(records),
+  });
   const announce = announcer({ library, notify, event, log, publicUrl: jellyfinPublic, changed: () => sensors.soon() });
   removedItems = deletions({ radarr: svc.radarr, sonarr: svc.sonarr, seerr: svc.seerr, library, notify, event, log, cleanup: cfg.cleanup, dryRun: cfg.dryRun, settleMs: cfg.settleMs, changed: () => sensors.soon(), now, ...(sleep ? { sleep } : {}), ...(commandPollMs ? { commandPollMs } : {}), file: file('deletions.json') });
   libraryItems = libraryEvents({ library, announce, deletions: removedItems, log, now, ...(itemBatchMs !== undefined ? { batchMs: itemBatchMs } : {}) });
@@ -50,6 +68,12 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
   const seerr = seerrEvents({ seerr: svc.seerr, radarr: svc.radarr, sonarr: svc.sonarr, notify, event, setStatus: sensors.setStatus, changed: () => sensors.soon(), log, publicUrl: seerrPublic, now });
   const poller = cfg.seerrWebhookPort != null ? null : seerrPoller({ seerr: svc.seerr, handle: (p) => track(seerr.handle(p)), log, file: file('seerr.json'), now });
   const webhook = cfg.seerrWebhookPort != null ? seerrWebhook({ port: cfg.seerrWebhookPort, token: cfg.seerrWebhookToken, handle: (p) => track(seerr.handle(p)), log }) : null;
+  // The jobs that make the apps agree with each other's intent (each off unless its setting says so)
+  const bazarr = cfg.bazarr ? bazarrApi(cfg.bazarr) : null;
+  const transmission = cfg.transmissionUrl ? transmissionApi(cfg.transmissionUrl) : null;
+  tracks = cfg.trimTracks ? trimmer({ radarr: svc.radarr, sonarr: svc.sonarr, jellyfin: svc.jellyfin, bazarr, transmission, library, notify, log, file: file('tracks.json'), now }) : null;
+  const subtitles = cfg.setSubtitles ? subtitlePreference({ jellyfin: svc.jellyfin, bazarr, log, file: file('subtitles.json'), now }) : null;
+  const downloads = cfg.cleanupDownloads ? downloadCleanup({ transmission, radarr: svc.radarr, sonarr: svc.sonarr, notify, log, file: file('downloads.json'), now }) : null;
   const socket = jellyfinSocket({
     target: () => svc.current().jellyfin,
     log,
@@ -71,7 +95,7 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
         log,
         now,
         everyMs: statusEveryMs,
-        parts: () => ({ version: VERSION, mqttDownSince: mqtt.downSince?.() ?? null, jellyfinSocket: socket.status(), libraryOk: library.lastOk(), seerrPolling: !!poller, seerrOk: poller?.lastOk() ?? 0, cleanup: cfg.cleanup, dryRun: cfg.dryRun }),
+        parts: () => ({ version: VERSION, mqttDownSince: mqtt.downSince?.() ?? null, jellyfinSocket: socket.status(), libraryOk: library.lastOk(), seerrPolling: !!poller, seerrOk: poller?.lastOk() ?? 0, cleanup: cfg.cleanup, dryRun: cfg.dryRun, tracks: tracks?.status() ?? null, subtitles: subtitles?.status() ?? null, downloads: downloads?.status() ?? null }),
       })
     : null;
 
@@ -103,8 +127,11 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
     seerr,
     announce,
     deletions: removedItems,
+    tracks,
+    subtitles,
+    downloads,
     async start() {
-      log(`courierr ${VERSION}: starting${cfg.dryRun ? ' (dry run: nothing is removed)' : ''}; cleanup on Jellyfin deletes ${cfg.cleanup ? 'on' : 'off'}`);
+      log(`courierr ${VERSION}: starting${cfg.dryRun ? ' (dry run: nothing is removed)' : ''}; cleanup on Jellyfin deletes ${cfg.cleanup ? 'on' : 'off'}; tracks trimmed ${cfg.trimTracks ? 'on' : 'off'}; Jellyfin's subtitles set ${cfg.setSubtitles ? 'on' : 'off'}; downloads cleaned up ${cfg.cleanupDownloads ? 'on' : 'off'}`);
       await svc.refresh();
       svc.start();
       // Already connected (the client's onConnect came first): the configs and values now
@@ -130,6 +157,9 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
       if (poller) every(cfg.seerrPollMs, () => quietly('seerr', () => poller.poll()));
       status?.write();
       status?.start();
+      subtitles?.start();
+      downloads?.start();
+      tracks?.start();
     },
     /** Resolves once everything in hand has been handled. */
     async idle() {
@@ -138,6 +168,9 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
     async stop() {
       // A deletion being checked isn't waited for: it's kept in /config and resumed at the next start
       removedItems.stop();
+      tracks?.stop();
+      subtitles?.stop();
+      downloads?.stop();
       for (const t of timers) clearInterval(t);
       sensors.stop();
       svc.stop();

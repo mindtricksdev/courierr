@@ -1,0 +1,57 @@
+// Bazarr: its language profiles are the intent for which languages a file keeps (tracks.mjs) and which subtitle
+// language Jellyfin prefers (subtitles.mjs). Its address is BAZARR_URL; its API key is read from its own config.yaml
+// (mounted read-only at /bazarr, the folder that holds it, so a new key is followed) at every call, or BAZARR_API_KEY.
+import { readFileSync } from 'node:fs';
+import { api } from './api.mjs';
+
+/** Bazarr's own key from its config.yaml: the `apikey` of its `auth:` section. */
+export function keyFromConfig(text) {
+  let inAuth = false;
+  for (const line of String(text).split('\n')) {
+    if (/^\S/.test(line)) inAuth = /^auth:\s*$/.test(line);
+    else if (inAuth) {
+      const m = line.match(/^\s+apikey:\s*['"]?([^'"\s]*)['"]?\s*$/);
+      if (m) return m[1] || null;
+    }
+  }
+  return null;
+}
+
+/** { url, key (or null: read from `configFile`), configFile } → Bazarr's API, with its profiles and items. */
+export function bazarrApi({ url, key = null, configFile = '/bazarr/config.yaml', timeout = 30000 }) {
+  const target = () => {
+    let k = key;
+    if (!k) {
+      try {
+        k = keyFromConfig(readFileSync(configFile, 'utf8'));
+      } catch {
+        k = null;
+      }
+    }
+    if (!k) throw Object.assign(new Error(`Bazarr: no API key (BAZARR_API_KEY, or its config.yaml mounted at ${configFile})`), { status: 0 });
+    return { base: url, key: k };
+  };
+  const http = api('Bazarr', target, { timeout });
+  return {
+    get: http.get,
+    /** Its language profiles: [{ profileId, name, items: [{ language: 'ro', forced, hi }] }]. */
+    profiles: async () => (await http.get('/api/system/languages/profiles')) ?? [],
+    /** Every language it knows: [{ name, code2, code3 }]. */
+    languages: async () => (await http.get('/api/system/languages')) ?? [],
+    /** The profile each show and movie has: { series: Map(sonarrSeriesId → profileId), movies: Map(radarrId → profileId) }. */
+    async assigned() {
+      const [series, movies] = await Promise.all([http.get('/api/series?start=0&length=-1'), http.get('/api/movies?start=0&length=-1')]);
+      return {
+        series: new Map((series?.data ?? []).map((s) => [s.sonarrSeriesId, s.profileId ?? null])),
+        movies: new Map((movies?.data ?? []).map((m) => [m.radarrId, m.profileId ?? null])),
+      };
+    },
+    /** The profile new shows and movies get (its settings: general.serie_default_profile, movie_default_profile). */
+    async defaultProfile() {
+      const g = (await http.get('/api/system/settings'))?.general ?? {};
+      if (g.serie_default_enabled && g.serie_default_profile != null && g.serie_default_profile !== '') return Number(g.serie_default_profile);
+      if (g.movie_default_enabled && g.movie_default_profile != null && g.movie_default_profile !== '') return Number(g.movie_default_profile);
+      return null;
+    },
+  };
+}

@@ -5,7 +5,7 @@ successor of Jellyseerr / Overseerr), works out what actually happened, and publ
 events for your automations, and **Home Assistant sensors**. When you delete something in Jellyfin, it can also
 **clean up Radarr, Sonarr and Seerr**, carefully enough that a copy or an upgrade is never mistaken for a deletion.
 
-Three settings, no ports, no plugins, no dependencies.
+Three settings to start, no ports, no plugins, no npm dependencies.
 
 ## Why
 
@@ -29,6 +29,9 @@ If you run Jellyfin with Radarr, Sonarr and Seerr, you probably know these:
   became available or failed; an issue was reported; a login failed; subtitles failed to download.
 - **Home Assistant sensors with no YAML.** Shows, movies, both download queues, Seerr's requests and the latest
   status appear on their own through MQTT discovery, as one device called **arr**.
+- **The apps agree with each other's intent** (each one a switch, off by default; [below](#keeping-the-apps-in-step)):
+  files keep only the audio and subtitles in **Bazarr's languages** (and the original audio), Jellyfin's users
+  **prefer Bazarr's subtitle language**, and **finished downloads don't pile up** in Transmission.
 
 ## Install in a minute
 
@@ -57,6 +60,8 @@ To turn on the cleanup after deletions in Jellyfin, add `CLEANUP_ON_JELLYFIN_DEL
 happened; see [Try the cleanup first](#try-the-cleanup-first)). A deletion being checked when the container stops
 isn't lost: it's kept in `/config` and checked again when Courierr starts (see [State](#state)).
 
+To turn on the jobs that keep the apps in step, see [Keeping the apps in step](#keeping-the-apps-in-step).
+
 ## How it fits
 
 ```mermaid
@@ -80,8 +85,8 @@ flowchart LR
 ```
 
 Every arrow starts at Courierr: it only **connects out**. Nothing needs to reach it: no port, no webhook to set up, no
-Jellyfin plugin, no Jellyfin user, no media folder mounted. Plain Node 24, no packages, one small non-root image
-(amd64 and arm64).
+Jellyfin plugin, no Jellyfin user, and no media folder mounted unless you turn on trimming or the download cleanup.
+Plain Node 24 and ffmpeg, no npm packages, one non-root image (amd64 and arm64).
 
 **Downloads in progress** are the **Radarr queue** and **Sonarr queue** sensors. They work with any download client
 (qBittorrent, Transmission, Deluge, uTorrent, SABnzbd, NZBGet...), because Radarr and Sonarr already track it for you.
@@ -100,6 +105,12 @@ Jellyfin plugin, no Jellyfin user, no media folder mounted. Plain Node 24, no pa
 | `TZ` | `UTC` | Your time zone, for the times in messages and logs, e.g. `Europe/London`. |
 | `SEERR_PUBLIC_URL` | Seerr's Application URL | Where a message's "View" button points (`https://requests.example.com`), if Seerr's settings don't have it. None: no button. |
 | `JELLYFIN_PUBLIC_URL` | Jellyfin's external URL in Seerr | Where posters in messages load from (`https://jellyfin.example.com`), if Seerr's settings don't have it. None: no images. |
+| `TRIM_TRACKS` | `false` | `true`: each video file keeps only the audio and subtitles in Bazarr's languages (and its original audio) ([below](#tracks-follow-bazarrs-languages)). Needs `BAZARR_URL` and the media folder mounted. |
+| `SET_JELLYFIN_SUBTITLES` | `false` | `true`: every Jellyfin user's preferred subtitle language is the first one of Bazarr's default profile ([below](#jellyfins-subtitle-language-follows-bazarr)). Needs `BAZARR_URL`. |
+| `CLEANUP_DOWNLOADS` | `false` | `true`: stopped or finished torrents whose videos are in the library are removed with their data; ones never imported are told ([below](#downloads-dont-pile-up)). Needs `TRANSMISSION_URL` and the downloads mounted. |
+| `BAZARR_URL` | none | Bazarr's address, e.g. `http://bazarr:6767`. Its API key is read from its own `config.yaml`: mount the folder that holds it at `/bazarr`, read-only (a new key is followed). |
+| `BAZARR_API_KEY` | from `/bazarr/config.yaml` | Bazarr's API key, if you'd rather not mount its config. |
+| `TRANSMISSION_URL` | none | Transmission's RPC with its login: `http://user:password@transmission:9091`. With `TRIM_TRACKS`, a file Transmission still seeds is left for later. |
 
 Nothing else is a setting: the timings (Seerr read every minute, Jellyfin's library every 30 s, a deletion confirmed
 after 30 s gone, sensors refreshed every 5 minutes) and the state directory (`/config`) are fixed. Any other variable
@@ -119,12 +130,95 @@ deletions that way, then drop `CLEANUP_DRY_RUN` to let it act:
       - CLEANUP_DRY_RUN=true # decides and reports, removes nothing; remove this line once you trust it
 ```
 
+## Keeping the apps in step
+
+Radarr, Sonarr, Bazarr, Jellyfin and Transmission each do their part, but they don't always act on what the others
+want. These jobs make them agree. Each is off until its setting turns it on; each reports in the status file
+(`docker exec courierr node src/check.mjs status`: `tracks`, `subtitles`, `downloads`), and what stops one (Bazarr or
+Transmission not answering) is a problem there until it works again.
+
+```yaml
+    environment:
+      - TRIM_TRACKS=true
+      - SET_JELLYFIN_SUBTITLES=true
+      - CLEANUP_DOWNLOADS=true
+      - BAZARR_URL=http://bazarr:6767
+      - TRANSMISSION_URL=http://user:password@transmission:9091
+    volumes:
+      - ./courierr:/config
+      - /path/to/media:/data            # read-write, at the same path Radarr and Sonarr use (their files and downloads)
+      - ./bazarr/config:/bazarr:ro      # the folder with Bazarr's config.yaml (its API key)
+```
+
+### Tracks follow Bazarr's languages
+
+Bazarr's language profiles say which languages your viewers read. With `TRIM_TRACKS=true`, every movie and episode
+file (mkv, mp4) keeps, for the profile its movie or show has in Bazarr:
+
+- **subtitles** in the profile's languages, forced and SDH ones included; untagged subtitles only when the file has none
+  in a profile language; nothing else.
+- **audio** in the **original language** (Radarr's movie, Sonarr's show), in the profile's languages, and untagged
+  audio; other dubs go. A file is never left without audio: if the rule would drop every audio track, all of them stay
+  (also when the original language is unknown).
+- **everything else**: video, cover art, fonts, chapters, metadata.
+
+A file with something to drop is **remuxed losslessly** (`ffmpeg -c copy`, same container and name), written next to
+it under a name Radarr, Sonarr and Jellyfin ignore, **checked** (`ffprobe`: the same duration within a second, exactly
+the streams kept, the video untouched, Dolby Vision included), then **swapped in atomically** with the original's
+owner, group and mode. Radarr or Sonarr rescan that movie or show and Jellyfin refreshes the item. A copy that doesn't
+check out is deleted and the file is left as it was (the log says why).
+
+- **Seeding files wait.** A file still hardlinked to a download (or one Transmission still has) is left for later:
+  replacing it would only double the space.
+- **New imports first**, then a slow pass over the whole library: one file at a time, at the lowest CPU and disk
+  priority, at start and every 6 hours. Every file looked at is remembered by path, size and modification time in
+  `/config/tracks.json`, so nothing is probed twice; a changed file (an upgrade) is looked at again.
+- **No profile in Bazarr, nothing done.** A movie or show Bazarr doesn't know (yet) is looked at in a later pass.
+- When the **first pass** is over, one message says what it did: **"Trimmed 37 files, 48 GB freed"**.
+
+There's no dry run: `docker exec courierr node src/check.mjs tracks <file>` shows what a file would keep and drop
+(the path as Radarr or Sonarr has it), changing nothing.
+
+The media folder must be mounted **read-write at the same path Radarr and Sonarr use** (Jellyfin's paths may differ:
+its item is found by folder and file name). The image carries `ffmpeg` and `ffprobe`.
+
+### Jellyfin's subtitle language follows Bazarr
+
+With `SET_JELLYFIN_SUBTITLES=true`, every Jellyfin user's **preferred subtitle language** is the first language of
+Bazarr's default profile (the one new shows and movies get), in the code Jellyfin itself uses (`ron` for Romanian, as
+it tags the streams it reads). Their **subtitle mode** stays as they have it (an unset one becomes Smart). It's set
+when the profile's first language changes and for each new user; someone who picks another language afterwards is
+left alone. Checked every 10 minutes.
+
+### Downloads don't pile up
+
+Radarr and Sonarr remove a torrent only once Transmission calls it finished by its seeding rules; one stopped by hand,
+or never seeded, stays forever with its data. With `CLEANUP_DOWNLOADS=true`, every 10 minutes:
+
+- A torrent that is **stopped or finished**, complete, in **Radarr's or Sonarr's download folder** (their category's
+  folder in Transmission, from their download client settings), and whose every real video (over 300 MB) is
+  **hardlinked into the library** (imported) is **removed with its data**. The library keeps its own link.
+- A torrent complete for **2 days** whose videos were **never imported** (or only some, or its files are missing) is
+  told, once, in one message for all of them, and **never removed**. Neither is anything outside the arrs' folders
+  (a torrent added by hand): it's only ever told about.
+
+```
+2 downloads were never imported
+• Harbor.Lights.S01.1080p.WEB-DL (11 GB, finished 4 months ago)
+• The Glass Orchard 2160p (14 GB, finished 2 weeks ago, added by hand)
+They are still in Transmission: import them in Radarr or Sonarr (Wanted → Manual Import), or remove them in Transmission.
+```
+
+Transmission's download folder must be mounted at the same path as in Transmission (with Radarr's and Sonarr's media
+folder, usually one mount: `/data`).
+
 ## State
 
 Courierr keeps a few small files in `/config`: where it is in Seerr's requests and in Jellyfin's activity log, an index
 of Jellyfin's library (so a deleted item can still be described and looked up, with its size and whether it was in
 Leaving Soon), the deletions being checked, the last
-status text, and a status file for the health check.
+status text, the files whose tracks were looked at, the downloads already told about, and a status file for the
+health check.
 
 - **With a volume** on `/config` (as above), nothing is missed across restarts or recreates: whatever happened while
   Courierr was down is reported when it starts again. A deletion that was being checked when it stopped (its 30 s wait,
@@ -268,7 +362,9 @@ isn't a setting: polling is how it works.)
 ## Health and checks
 
 Courierr writes `/config/status.json` every 30 s, and the image's `HEALTHCHECK` reads it: healthy when Seerr was polled
-and Jellyfin's library read in the last 5 minutes and the broker is connected (or was, within 10 minutes).
+and Jellyfin's library read in the last 5 minutes, the broker is connected (or was, within 10 minutes), and no job is
+stuck (Bazarr or Transmission not answering). The jobs' results are there too: files trimmed and space freed, the
+pass's progress, the subtitle language set, torrents removed and never imported.
 `docker logs courierr` shows everything it does, one line each.
 
 Try it live, changing nothing and sending nothing:
@@ -278,6 +374,7 @@ docker exec courierr node src/check.mjs status                # its status file
 docker exec courierr node src/check.mjs services              # where Radarr, Sonarr, Jellyfin are; do they answer
 docker exec courierr node src/check.mjs deletion <jellyfin id> # what deleting that item would do (a rescan runs)
 docker exec courierr node src/check.mjs seerr <request id>     # the payload the poller makes, and the message
+docker exec courierr node src/check.mjs tracks <file>          # what trimming would keep and drop in that file
 ```
 
 ## FAQ
@@ -288,7 +385,12 @@ docker exec courierr node src/check.mjs seerr <request id>     # the payload the
 **Do I need the Jellyfin Webhook plugin, or a Seerr webhook?** No. Courierr reads both over their APIs. You can remove
 the plugin if Courierr was its only use.
 
-**Which download clients work?** All of them: the queue sensors come from Radarr and Sonarr.
+**Which download clients work?** All of them for the queue sensors, which come from Radarr and Sonarr. The download
+cleanup speaks Transmission only.
+
+**Will trimming hurt my files?** It copies only what stays, losslessly, checks the copy against the original before
+swapping it in, and never touches a file that's still seeding or one with no Bazarr profile. What it drops is gone,
+though: tracks in languages your Bazarr profile doesn't list (and that aren't the original audio).
 
 **Will it delete my files?** Only with `CLEANUP_ON_JELLYFIN_DELETE=true`, only for something you already deleted in
 Jellyfin, and only through Radarr/Sonarr after the [safety rules](#safety-rules). Start with `CLEANUP_DRY_RUN=true` if in

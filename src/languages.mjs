@@ -1,0 +1,59 @@
+// Language codes, made comparable. Files tag their tracks in ISO 639-2, often the bibliographic form (rum, fre, ger,
+// chi), sometimes 639-1 (ro) or an IETF tag (ro-RO); Bazarr's profiles say 639-1 (ro, en; pb for Brazilian
+// Portuguese); Radarr and Sonarr name a movie's or show's original language in English ("Romanian"); Jellyfin
+// speaks ISO 639-2/T (ron), as its /Localization/Cultures says. Everything here becomes 639-2/T: ron, fra, deu, zho.
+//
+// Bazarr's own language list (/api/system/languages: name, code2, code3) is the table from 639-1 and from names; what
+// it doesn't cover (the B forms, Norwegian's and Chinese's variants) is below.
+
+// ISO 639-2/B → /T: the 20 languages whose two forms differ
+const B_TO_T = { alb: 'sqi', arm: 'hye', baq: 'eus', bur: 'mya', chi: 'zho', cze: 'ces', dut: 'nld', fre: 'fra', geo: 'kat', ger: 'deu', gre: 'ell', ice: 'isl', mac: 'mkd', mao: 'mri', may: 'msa', per: 'fas', rum: 'ron', slo: 'slk', tib: 'bod', wel: 'cym' };
+// One language, several codes: counted as the one Radarr and Sonarr mean
+const SAME = { nob: 'nor', nno: 'nor', cmn: 'zho', yue: 'zho', pob: 'por', zht: 'zho', zhs: 'zho' };
+// Bazarr's own 639-1-like codes for variants
+const BAZARR_CODE2 = { pb: 'por', zt: 'zho', ze: 'zho' };
+// Untagged: no language at all, or a code that says so
+const NONE = new Set(['', 'und', 'unk', 'mis', 'mul', 'zxx', 'qaa', 'none', 'unknown']);
+
+/**
+ * `list`: Bazarr's languages ([{ name, code2, code3 }]). Returns { code(tag) → 639-2/T, '' (untagged) or null (not a
+ * language code), byName(name) → 639-2/T or null }.
+ */
+export function languages(list = []) {
+  const two = new Map(Object.entries(BAZARR_CODE2));
+  const names = new Map();
+  const english = new Intl.DisplayNames(['en'], { type: 'language' });
+  for (const l of list) {
+    const t = B_TO_T[l.code3] ?? SAME[l.code3] ?? l.code3;
+    if (!t) continue;
+    if (l.code2 && !two.has(l.code2)) two.set(l.code2.toLowerCase(), t);
+    if (l.name) names.set(l.name.toLowerCase(), t);
+    try {
+      const n = l.code2 && english.of(l.code2);
+      if (n && !names.has(n.toLowerCase())) names.set(n.toLowerCase(), t);
+    } catch {
+      // Not a code Intl knows
+    }
+  }
+
+  function code(tag) {
+    const t = String(tag ?? '').trim().toLowerCase().replace(/_/g, '-');
+    const head = t.split('-')[0];
+    if (NONE.has(head)) return '';
+    if (head.length === 2) return two.get(head) ?? null;
+    if (head.length === 3) return B_TO_T[head] ?? SAME[head] ?? head;
+    return null;
+  }
+
+  function byName(name) {
+    const n = String(name ?? '').trim().toLowerCase();
+    if (!n || /^(unknown|any|original)$/.test(n)) return null;
+    // "Portuguese (Brazil)", "Spanish (Latino)": the language itself
+    return names.get(n) ?? names.get(n.replace(/\s*\(.*\)$/, '')) ?? FALLBACK_NAMES[n.replace(/\s*\(.*\)$/, '')] ?? null;
+  }
+
+  return { code, byName };
+}
+
+// Radarr's and Sonarr's names that Bazarr spells differently
+const FALLBACK_NAMES = { greek: 'ell', norwegian: 'nor', persian: 'fas', chinese: 'zho', flemish: 'nld', 'portuguese brazil': 'por', 'spanish latino': 'spa', romansh: 'roh' };

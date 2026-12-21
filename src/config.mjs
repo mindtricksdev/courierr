@@ -47,6 +47,19 @@ export function readConfig(env = process.env) {
       throw new ConfigError(`${name}: ${error.message}`);
     }
   };
+  const trimTracks = truthyOf('TRIM_TRACKS', false);
+  const setSubtitles = truthyOf('SET_JELLYFIN_SUBTITLES', false);
+  const cleanupDownloads = truthyOf('CLEANUP_DOWNLOADS', false);
+  if ((trimTracks || setSubtitles) && !env.BAZARR_URL) throw new ConfigError(`${trimTracks ? 'TRIM_TRACKS' : 'SET_JELLYFIN_SUBTITLES'} needs BAZARR_URL (its language profiles are the intent)`);
+  if (cleanupDownloads && !env.TRANSMISSION_URL) throw new ConfigError('CLEANUP_DOWNLOADS needs TRANSMISSION_URL');
+  for (const name of ['BAZARR_URL', 'TRANSMISSION_URL']) {
+    if (!env[name]) continue;
+    try {
+      new URL(env[name]);
+    } catch {
+      throw new ConfigError(`${name} is not a URL`);
+    }
+  }
   return {
     seerr: { url: trim(need('SEERR_URL')), key: need('SEERR_API_KEY') },
     mqtt: parseMqttUrl(need('MQTT_URL')),
@@ -57,6 +70,14 @@ export function readConfig(env = process.env) {
     notify: truthyOf('MQTT_SEND_READABLE_NOTIFICATIONS', true),
     // Home Assistant's discovery prefix; null: no discovery configs (the values are still published on arr/state/...)
     discoveryPrefix: truthyOf('MQTT_SYNC_HA_SENSORS', true) ? 'homeassistant' : null,
+    // The jobs that make the apps agree (README.md, "Keeping the apps in step")
+    trimTracks,
+    setSubtitles,
+    cleanupDownloads,
+    // Bazarr: its address; its key from its config.yaml (mounted at /bazarr) unless given
+    bazarr: env.BAZARR_URL ? { url: trim(env.BAZARR_URL), key: env.BAZARR_API_KEY || null, configFile: '/bazarr/config.yaml' } : null,
+    // Transmission's RPC, with its login: http://user:password@transmission:9091
+    transmissionUrl: env.TRANSMISSION_URL || null,
     // Where the links in messages point (else what Seerr's settings say)
     seerrPublicUrl: trim(env.SEERR_PUBLIC_URL),
     jellyfinPublicUrl: trim(env.JELLYFIN_PUBLIC_URL),
