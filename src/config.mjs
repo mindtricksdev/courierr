@@ -1,72 +1,129 @@
-// Courierr's connections, from the environment (README.md, "Settings"). Two are needed: SEERR_URL and SEERR_API_KEY.
-// Radarr, Sonarr and Jellyfin (their addresses and API keys) are read from Seerr's own settings (services.mjs). What it
-// does (its features, its notification connections) is chosen on its page: settings.mjs.
+// Where things are: set on the page (Settings → Connections, kept in /config/settings.json by settings.mjs), or in the
+// environment as optional overrides, named like the *arr apps' (COURIERR__SECTION__KEY, README.md, "Settings"). A value
+// the environment sets wins, and the page shows it locked. Radarr, Sonarr and Jellyfin (their addresses and API keys)
+// are read from Seerr's own settings (services.mjs).
 import { readFileSync } from 'node:fs';
 import { fromUrl } from './downloadclient.mjs';
 import { trimSlash as trim } from './files.mjs';
 
 export const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
-/** Thrown for a setting that's missing or wrong: main.mjs says it and exits. */
+/** Thrown for a setting that's wrong: main.mjs says it and exits. */
 export class ConfigError extends Error {}
 
 /** Where Courierr keeps its state (fixed; mount a volume there to keep it across recreates). */
 export const DATA_DIR = '/config';
-
-/** mqtt://user:pass@host:port (mqtts isn't supported: the client speaks plain TCP). */
-export function parseMqttUrl(text) {
-  let u;
-  try {
-    u = new URL(text);
-  } catch {
-    throw new ConfigError('MQTT_URL is not a URL (mqtt://user:password@host:1883)');
-  }
-  if (u.protocol !== 'mqtt:') throw new ConfigError(`MQTT_URL: ${u.protocol} isn't supported, only mqtt://`);
-  return { host: u.hostname, port: Number(u.port || 1883), username: decodeURIComponent(u.username), password: decodeURIComponent(u.password) };
-}
-
+/** Where Bazarr's config.yaml is looked for (its folder mounted read-only), when no key is given. */
+export const BAZARR_CONFIG = '/bazarr/config.yaml';
 
 /**
- * Where things are, checked. Only connections are environment settings (addresses, logins, the time zone); what
- * Courierr does is chosen on its page and kept in /config/settings.json (settings.mjs). Any other variable (an old
- * feature switch included) is ignored.
+ * The environment's overrides: COURIERR__<SECTION>__<KEY> → [section, field, kind]. A section a single URL describes
+ * (its login included: the download client, MQTT) is set as a whole.
  */
-export function readConfig(env = process.env) {
-  const need = (name) => {
-    if (!env[name]) throw new ConfigError(`${name} isn't set`);
-    return env[name];
-  };
-  for (const name of ['BAZARR_URL', 'DOWNLOAD_CLIENT_URL']) {
-    if (!env[name]) continue;
-    try {
-      new URL(env[name]);
-    } catch {
-      throw new ConfigError(`${name} is not a URL`);
+export const ENV = {
+  COURIERR__SEERR__URL: ['seerr', 'url', 'http'],
+  COURIERR__SEERR__APIKEY: ['seerr', 'apiKey', 'secret'],
+  COURIERR__BAZARR__URL: ['bazarr', 'url', 'http'],
+  COURIERR__BAZARR__APIKEY: ['bazarr', 'apiKey', 'secret'],
+  COURIERR__DOWNLOADCLIENT__URL: ['downloadClient', null, 'downloadClient'],
+  COURIERR__MQTT__URL: ['mqtt', null, 'mqtt'],
+  COURIERR__GENERAL__SEERRPUBLICURL: ['general', 'seerrPublicUrl', 'http'],
+  COURIERR__GENERAL__JELLYFINPUBLICURL: ['general', 'jellyfinPublicUrl', 'http'],
+};
+
+/** Names read before 3.2.0, and what replaced them: not read any more, only pointed out in the log. */
+export const RETIRED = {
+  SEERR_URL: 'COURIERR__SEERR__URL',
+  SEERR_API_KEY: 'COURIERR__SEERR__APIKEY',
+  BAZARR_URL: 'COURIERR__BAZARR__URL',
+  BAZARR_API_KEY: 'COURIERR__BAZARR__APIKEY',
+  DOWNLOAD_CLIENT_URL: 'COURIERR__DOWNLOADCLIENT__URL',
+  MQTT_URL: 'COURIERR__MQTT__URL',
+  SEERR_PUBLIC_URL: 'COURIERR__GENERAL__SEERRPUBLICURL',
+  JELLYFIN_PUBLIC_URL: 'COURIERR__GENERAL__JELLYFINPUBLICURL',
+};
+
+/** An http(s) address without its trailing slash; throws `what: …` for anything else. */
+export function httpUrl(text, what) {
+  const v = trim(String(text ?? '').trim());
+  let u;
+  try {
+    u = new URL(v);
+  } catch {
+    throw new ConfigError(`${what} must be an http(s) address`);
+  }
+  if (!/^https?:$/.test(u.protocol)) throw new ConfigError(`${what} must be an http(s) address`);
+  return v;
+}
+
+/** mqtt://user:pass@host:port → { url: 'mqtt://host:port', username, password } (mqtts isn't supported: plain TCP). */
+export function parseMqttUrl(text, what = 'MQTT') {
+  let u;
+  try {
+    u = new URL(String(text ?? '').trim());
+  } catch {
+    throw new ConfigError(`${what} is not a URL (mqtt://user:password@host:1883)`);
+  }
+  if (u.protocol !== 'mqtt:') throw new ConfigError(`${what}: ${u.protocol} isn't supported, only mqtt://`);
+  if (!u.hostname) throw new ConfigError(`${what}: no host`);
+  return { url: `mqtt://${u.host}`, username: decodeURIComponent(u.username), password: decodeURIComponent(u.password) };
+}
+
+/** { url: 'mqtt://host:port', username, password } → what the MQTT client takes. */
+export const mqttTarget = (m) => {
+  const u = new URL(m.url);
+  return { host: u.hostname.replace(/^\[|\]$/g, ''), port: Number(u.port || 1883), username: m.username ?? '', password: m.password ?? '' };
+};
+
+/**
+ * The environment's overrides, checked: { seerr: { url?, apiKey? }, bazarr: {…}, downloadClient?, mqtt?, general: {…} },
+ * and `notes`: what the log should say (a retired or unknown name). Names are matched whatever their case, like the
+ * *arr apps'. Throws a ConfigError for a value that's wrong.
+ */
+export function readOverrides(env = process.env) {
+  const o = { seerr: {}, bazarr: {}, general: {} };
+  const notes = [];
+  for (const [rawName, raw] of Object.entries(env)) {
+    const name = rawName.toUpperCase();
+    if (RETIRED[rawName] && raw) notes.push(`${rawName} isn't read any more: set it on the page (Settings → Connections) or as ${RETIRED[rawName]}`);
+    if (!name.startsWith('COURIERR__')) continue;
+    const def = ENV[name];
+    if (!def) {
+      notes.push(`${rawName} isn't a Courierr setting: ignored (README.md, "Settings")`);
+      continue;
+    }
+    const value = String(raw ?? '').trim();
+    if (!value) continue;
+    const [section, field, kind] = def;
+    if (kind === 'http') o[section][field] = httpUrl(value, name);
+    else if (kind === 'secret') o[section][field] = value;
+    else if (kind === 'mqtt') o.mqtt = parseMqttUrl(value, name);
+    else if (kind === 'downloadClient') {
+      try {
+        o.downloadClient = fromUrl(value);
+      } catch (error) {
+        throw new ConfigError(`${name}: ${error.message}`);
+      }
     }
   }
-  let downloadClient = null;
-  try {
-    // DOWNLOAD_CLIENT_URL: transmission://user:password@host:9091 or qbittorrent://user:password@host:8080
-    downloadClient = fromUrl(env.DOWNLOAD_CLIENT_URL);
-  } catch (error) {
-    throw new ConfigError(`DOWNLOAD_CLIENT_URL: ${error.message}`);
-  }
+  return { overrides: o, notes };
+}
+
+/**
+ * The environment's overrides and Courierr's internal values. Everything else (where Seerr, Bazarr, the download client
+ * and the broker are; what Courierr does) is on the page.
+ */
+export function readConfig(env = process.env) {
+  const { overrides, notes } = readOverrides(env);
   return {
-    seerr: { url: trim(need('SEERR_URL')), key: need('SEERR_API_KEY') },
-    // Optional: without it, no MQTT (no sensors, no arr/notify): the page and the other connections still work
-    mqtt: env.MQTT_URL ? parseMqttUrl(env.MQTT_URL) : null,
-    // Bazarr: its address; its key from its config.yaml (mounted at /bazarr) unless given
-    bazarr: env.BAZARR_URL ? { url: trim(env.BAZARR_URL), key: env.BAZARR_API_KEY || null, configFile: '/bazarr/config.yaml' } : null,
-    // The download client from the environment (else Settings → Connections): { type, url, username, password }
-    downloadClient,
-    // Where the links in messages point (else what Seerr's settings say)
-    seerrPublicUrl: trim(env.SEERR_PUBLIC_URL),
-    jellyfinPublicUrl: trim(env.JELLYFIN_PUBLIC_URL),
+    overrides,
+    notes,
     // Internal, not settings:
     // its page and API (README.md, "The page")
     port: 8484,
     // its state (cursors, the library index, settings.json, the status file): /config, a volume or not
     dataDir: DATA_DIR,
+    bazarrConfig: BAZARR_CONFIG,
     discoveryPrefix: 'homeassistant',
     seerrPollMs: 60000,
     libraryPollMs: 30000,

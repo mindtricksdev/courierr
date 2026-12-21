@@ -30,7 +30,7 @@ test('the page: open files and /ping; the API needs a Jellyfin administrator; th
     assert.match(await (await call('/')).text(), /<title>Courierr<\/title>/);
     assert.match(await (await call('/settings/features')).text(), /<title>Courierr<\/title>/, 'a page route is the page');
     assert.equal((await call('/api/v1/status')).status, 401);
-    assert.deepEqual(await (await call('/api/v1/auth')).json(), { signedIn: false, user: null });
+    assert.deepEqual(await (await call('/api/v1/auth')).json(), { signedIn: false, user: null, setup: false });
     assert.equal((await signIn('admin', 'wrong')).r.status, 401);
     assert.equal((await signIn('kid', 'kidpw')).r.status, 403, 'not an administrator');
     const { r, cookie } = await signIn();
@@ -237,4 +237,141 @@ test('sign-in: attempts count before Jellyfin answers; too many at once wait', a
   assert.deepEqual((await Promise.all(tries)).sort(), [401, 401, 429]);
   for (let i = 0; i < 3; i++) await gate.signIn('admin', 'x', '10.0.0.9').catch(() => {});
   assert.equal(await gate.signIn('admin', 'x', '10.0.0.9').catch((e) => e.status), 429, 'five counted, the sixth waits');
+});
+
+test('settings: the environment wins and is locked; its secrets never land in settings.json; Seerr, Bazarr and MQTT secrets masked and kept only for the same address', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-'));
+  const file = join(dir, 'settings.json');
+  try {
+    const s = settingsStore({ file, overrides: { seerr: { url: 'http://seerr:5055', apiKey: 'env-key' }, bazarr: { url: 'http://bazarr:6767' }, mqtt: { url: 'mqtt://broker:1883', username: 'u', password: 'env-pw' }, general: { seerrPublicUrl: 'https://requests.example' } } });
+    assert.deepEqual(s.locked(), ['seerr.url', 'seerr.apiKey', 'bazarr.url', 'mqtt', 'general.seerrPublicUrl']);
+    const v = s.view();
+    assert.deepEqual([v.seerr, v.mqtt, v.general.seerrPublicUrl], [{ url: 'http://seerr:5055', apiKey: MASK }, { url: 'mqtt://broker:1883', username: 'u', password: MASK }, 'https://requests.example']);
+    assert.deepEqual(s.connections().seerr, { url: 'http://seerr:5055', key: 'env-key' });
+    assert.deepEqual(s.connections().mqtt, { host: 'broker', port: 1883, username: 'u', password: 'env-pw' });
+    // The page can't change what the environment sets; what it doesn't set is the page's
+    s.save({ seerr: { url: 'http://other:5055', apiKey: 'page-key' }, mqtt: { url: 'mqtt://elsewhere' }, bazarr: { url: 'http://nope:1', apiKey: 'bz' }, general: { seerrPublicUrl: 'https://x.example', jellyfinPublicUrl: 'https://watch.example' } });
+    assert.deepEqual(s.connections().seerr, { url: 'http://seerr:5055', key: 'env-key' });
+    assert.deepEqual(s.connections().bazarr, { url: 'http://bazarr:6767', key: 'bz' }, "Bazarr's key from the page, its URL from the environment");
+    assert.equal(s.connections().mqtt.host, 'broker');
+    assert.deepEqual([s.connections().seerrPublicUrl, s.connections().jellyfinPublicUrl], ['https://requests.example', 'https://watch.example']);
+    const kept = readFileSync(file, 'utf8');
+    for (const secret of ['env-key', 'env-pw']) assert.equal(kept.includes(secret), false, `${secret} isn't written`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const s = settingsStore({});
+  s.save({ seerr: { url: 'http://seerr:5055', apiKey: 'k1' }, bazarr: { url: 'http://bazarr:6767', apiKey: 'b1' }, mqtt: { url: 'mqtt://user:p%40ss@broker:1884' } });
+  assert.deepEqual(s.get().mqtt, { url: 'mqtt://broker:1884', username: 'user', password: 'p@ss' }, 'a login in the URL is taken out');
+  assert.deepEqual([s.view().seerr.apiKey, s.view().bazarr.apiKey, s.view().mqtt.password], [MASK, MASK, MASK]);
+  assert.equal(JSON.stringify(s.view()).includes('k1'), false);
+  s.save({ seerr: s.view().seerr, bazarr: s.view().bazarr, mqtt: s.view().mqtt });
+  assert.deepEqual([s.get().seerr.apiKey, s.get().bazarr.apiKey, s.get().mqtt.password], ['k1', 'b1', 'p@ss'], 'sent back masked: kept');
+  assert.throws(() => s.save({ seerr: { ...s.view().seerr, url: 'http://evil:5055' } }), /API key is needed \(the saved one is only sent to the address it was saved for\)/);
+  s.save({ bazarr: { ...s.view().bazarr, url: 'http://evil:6767' }, mqtt: { ...s.view().mqtt, url: 'mqtt://evil' } });
+  assert.deepEqual([s.get().bazarr.apiKey, s.get().mqtt.password], ['', ''], 'new address: dropped');
+  assert.throws(() => s.save({ seerr: null }), /Seerr: its URL and API key are needed/);
+  assert.throws(() => s.save({ general: { jellyfinPublicUrl: 'watch.example' } }), /Jellyfin's public URL must be an http\(s\) address/);
+
+  // An environment URL for Seerr with the page's key: the key only if it was saved for that very address
+  const e = settingsStore({ initial: { seerr: { url: 'http://old:5055', apiKey: 'old-key' } }, overrides: { seerr: { url: 'http://new:5055' } } });
+  assert.equal(e.connections().seerr, null, "the old address's key isn't sent to the new one");
+});
+
+test('the first start: without Seerr nobody can sign in, so a setup opens with the token from the log, saves the connections once Seerr answers with a Jellyfin server, then closes', async () => {
+  const { t, call, signIn, base } = await withPage({ settings: { seerr: null } });
+  const post = (path, body, headers = {}) => call(path, { method: 'POST', body, headers: { Origin: base, ...headers } });
+  try {
+    assert.deepEqual(await (await call('/api/v1/auth')).json(), { signedIn: false, user: null, setup: true });
+    assert.equal((await signIn()).r.status, 503, "Jellyfin isn't known yet");
+    const token = t.app.page.setupToken();
+    assert.match(token, /^[0-9a-f]{32}$/);
+    assert.ok(t.logs.some((l) => l.includes(`setup token: ${token}`)), 'in the log');
+    assert.equal((await post('/api/v1/setup/check', { token: 'nope' })).status, 401);
+    const view = await (await post('/api/v1/setup/check', { token })).json();
+    assert.equal(view.seerr, null);
+    assert.ok(view.clientTypes.qbittorrent);
+    assert.equal((await post('/api/v1/setup/check', { token }, { Origin: 'http://evil.example' })).status, 403, 'only from the page itself');
+    // A wrong key: refused, nothing saved
+    let r = await post('/api/v1/setup/test', { token, kind: 'seerr', value: { url: t.seerr.url, apiKey: 'wrong' } });
+    assert.deepEqual([r.status, (await r.json()).error], [400, 'Seerr refused the API key']);
+    r = await post('/api/v1/setup/test', { token, kind: 'seerr', value: { url: t.seerr.url, apiKey: 'seerr-key' } });
+    assert.match((await r.json()).message, /Jellyfin is at 127\.0\.0\.1:\d+/);
+    assert.equal((await post('/api/v1/setup', { token, seerr: { url: t.seerr.url, apiKey: 'wrong' } })).status, 400);
+    assert.equal(t.store.connections().seerr, null);
+    r = await post('/api/v1/setup', { token, seerr: { url: t.seerr.url, apiKey: 'seerr-key' }, bazarr: { url: 'http://bazarr:6767' }, general: { jellyfinPublicUrl: 'https://watch.example' } });
+    assert.equal(r.status, 200);
+    assert.deepEqual(t.store.connections().seerr, { url: t.seerr.url, key: 'seerr-key' });
+    assert.equal(t.store.connections().bazarr.url, 'http://bazarr:6767');
+    // Closed for good: the old token does nothing, and a Jellyfin administrator signs in
+    assert.equal((await post('/api/v1/setup', { token, seerr: { url: 'http://evil:1', apiKey: 'x' } })).status, 409);
+    assert.equal((await (await call('/api/v1/auth')).json()).setup, false);
+    assert.equal((await signIn()).r.status, 200);
+  } finally {
+    await t.app.page.close();
+    await t.stop();
+  }
+});
+
+test('the setup token: five wrong ones and that address waits; Seerr set by the environment means no setup at all', async () => {
+  const { t, call, base } = await withPage({ settings: { seerr: null } });
+  try {
+    for (let i = 0; i < 5; i++) assert.equal((await call('/api/v1/setup/check', { method: 'POST', body: { token: `x${i}` }, headers: { Origin: base } })).status, 401);
+    assert.equal((await call('/api/v1/setup/check', { method: 'POST', body: { token: t.app.page.setupToken() }, headers: { Origin: base } })).status, 429);
+  } finally {
+    await t.app.page.close();
+    await t.stop();
+  }
+  const e = await withPage({ settings: { seerr: null }, env: { COURIERR__SEERR__URL: 'http://127.0.0.1:1', COURIERR__SEERR__APIKEY: 'k' } });
+  try {
+    assert.equal((await (await e.call('/api/v1/auth')).json()).setup, false);
+    assert.equal(e.t.app.page.setupToken(), null);
+  } finally {
+    await e.t.app.page.close();
+    await e.t.stop();
+  }
+});
+
+test('Settings → Connections: a new Seerr must answer before it is saved; locked fields shown; the broker followed live', async () => {
+  const { t, call, signIn, base } = await withPage({ env: { COURIERR__DOWNLOADCLIENT__URL: 'transmission://pi:pw@transmission:9091' } });
+  try {
+    const { cookie } = await signIn();
+    const put = (body) => call('/api/v1/settings', { method: 'PUT', cookie, body, headers: { Origin: base } });
+    const s = await (await call('/api/v1/settings', { cookie })).json();
+    assert.deepEqual(s.locked, ['downloadClient']);
+    assert.deepEqual(s.downloadClient, { type: 'transmission', url: 'http://transmission:9091', username: 'pi', password: MASK });
+    let r = await put({ seerr: { url: t.seerr.url, apiKey: 'wrong' } });
+    assert.deepEqual([r.status, (await r.json()).error], [400, 'Seerr refused the API key']);
+    assert.equal(t.store.get().seerr.apiKey, 'seerr-key', 'unchanged');
+    r = await put({ seerr: { url: 'http://127.0.0.1:1', apiKey: MASK } });
+    assert.equal(r.status, 400, "a new address doesn't get the saved key");
+    r = await call('/api/v1/connections/test', { method: 'POST', cookie, body: { kind: 'downloadClient', value: null }, headers: { Origin: base } });
+    assert.equal(r.status, 400, 'the environment’s client is tested as it is (here: nobody answers)');
+  } finally {
+    await t.app.page.close();
+    await t.stop();
+  }
+
+  // The broker: a client made for it, made again when it changes (the old one told offline and closed), none when cleared
+  const { mqttLink } = await import('../src/mqtt.mjs');
+  const made = [];
+  const link = mqttLink({
+    make: (c) => {
+      const m = { c, said: [], closed: false };
+      made.push(m);
+      return { publish: (topic) => m.said.push(topic), close: async () => (m.closed = true), connected: () => true, downSince: () => null };
+    },
+    farewell: (old) => old.publish('arr/status/availability', 'offline'),
+  });
+  assert.equal(link.configured(), false);
+  link.publish('x', 'nowhere');
+  assert.equal(link.set({ host: 'a', port: 1883 }), true);
+  assert.equal(link.set({ host: 'a', port: 1883 }), false, 'the same broker: the same client');
+  link.set({ host: 'b', port: 1883 });
+  await new Promise((d) => setImmediate(d));
+  assert.deepEqual([made.length, made[0].closed, made[0].said, made[1].closed], [2, true, ['arr/status/availability'], false]);
+  link.set(null);
+  await new Promise((d) => setImmediate(d));
+  assert.deepEqual([link.configured(), made[1].closed, link.downSince()], [false, true, null]);
 });

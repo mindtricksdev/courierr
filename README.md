@@ -52,8 +52,6 @@ services:
     image: ghcr.io/mindtricksdev/courierr:latest
     container_name: courierr
     environment:
-      - SEERR_URL=http://seerr:5055
-      - SEERR_API_KEY=your-seerr-api-key   # Seerr → Settings → General → API Key
       - TZ=Europe/Madrid
     ports:
       - 8484:8484
@@ -65,27 +63,25 @@ services:
 Then:
 
 1. Run `docker compose up -d courierr`.
-2. Open **http://your-server:8484**.
-3. Sign in with your **Jellyfin administrator** account. There's no new password to remember.
-4. Go to **Settings → Features** and tick what you want.
+2. Open **http://your-server:8484**. It asks for a **setup token**: run `docker logs courierr` and copy it from there.
+3. Enter **Seerr**'s address and API key (Seerr → Settings → General → API Key), and press **Next**. Then, if you use
+   them: Bazarr, your download client, and your MQTT broker. Each has a **Test** button.
+4. Sign in with your **Jellyfin administrator** account. There's no new password to remember.
+5. Go to **Settings → Features** and tick what you want.
 
-That's it. Courierr finds Radarr, Sonarr and Jellyfin (and their API keys) in Seerr's own settings.
+That's it. Courierr finds Radarr, Sonarr and Jellyfin (and their API keys) in Seerr's own settings. Everything you
+entered can be changed later in **Settings → Connections**.
 
 ### Turning on more
 
-Some jobs need a little more. Add only what you use:
+Some jobs need your files. Mount only what you use:
 
 ```yaml
-    environment:
-      - MQTT_URL=mqtt://user:password@192.168.1.10:1883   # Home Assistant
-      - BAZARR_URL=http://bazarr:6767                     # tracks and subtitles follow Bazarr
     volumes:
       - ./courierr:/config
       - /path/to/media:/data          # your library and downloads, at the same path Radarr and Sonarr use
       - ./bazarr/config:/bazarr:ro    # the folder with Bazarr's config.yaml, so Courierr can read its API key
 ```
-
-Your download client goes in **Settings → Connections** on the page.
 
 ## How it fits
 
@@ -130,20 +126,33 @@ packages and no frontend framework, in one small image for amd64 and arm64.
 | Jellyfin subtitles follow Bazarr | off | Sets everyone's subtitle language in Jellyfin, in Smart mode (needs Bazarr). |
 | Clean up finished downloads | off | Removes imported torrents from your download client (needs the client and your downloads). |
 
-**Where things are** goes in the environment:
+**Where things are** is set on the page too, in **Settings → Connections** (Seerr, Bazarr, your download client,
+MQTT) and **Settings → General** (the links in messages). Changes apply right away.
 
-| Variable | Needed? | What it is |
-|---|---|---|
-| `SEERR_URL` | yes | Seerr's address, like `http://seerr:5055`. |
-| `SEERR_API_KEY` | yes | Seerr → Settings → General → API Key. |
-| `TZ` | no | Your time zone, like `Europe/Madrid`. Times in messages and logs use it. |
-| `PUID`, `PGID` | no | The user and group Courierr runs as (default 1000). A file it rewrites keeps its owner and group; that only works for files this user owns, so others are left alone ([see below](#file-owners)). |
-| `MQTT_URL` | no | `mqtt://user:password@host:1883`, for Home Assistant. Write `@` in a password as `%40`. |
-| `BAZARR_URL` | no | Bazarr's address. Courierr reads Bazarr's API key from its `config.yaml`: mount the folder at `/bazarr`, read-only. |
-| `BAZARR_API_KEY` | no | Bazarr's API key, if you'd rather not mount its config. |
-| `DOWNLOAD_CLIENT_URL` | no | Your download client, if you'd rather keep its password with your other secrets than on the page: `transmission://user:password@transmission:9091` or `qbittorrent://user:password@qbittorrent:8080`. |
-| `SEERR_PUBLIC_URL` | no | Where a message's "View" button points, if Seerr doesn't know its own public address. |
-| `JELLYFIN_PUBLIC_URL` | no | Where posters in messages come from, if Seerr doesn't know Jellyfin's public address. |
+**The environment** can set any of them instead, the way the \*arr apps take `SONARR__AUTH__APIKEY`. That's handy for
+automation, or to keep a password with your other secrets. A value set there wins, and the page shows it locked.
+Names are `COURIERR__SECTION__KEY`:
+
+| Variable | What it is |
+|---|---|
+| `COURIERR__SEERR__URL` | Seerr's address, like `http://seerr:5055`. |
+| `COURIERR__SEERR__APIKEY` | Seerr → Settings → General → API Key. |
+| `COURIERR__BAZARR__URL` | Bazarr's address, like `http://bazarr:6767`. |
+| `COURIERR__BAZARR__APIKEY` | Bazarr's API key. Not needed if Bazarr's config folder is mounted at `/bazarr`: the key is read from its `config.yaml`. |
+| `COURIERR__DOWNLOADCLIENT__URL` | Your download client: `transmission://user:password@transmission:9091` or `qbittorrent://user:password@qbittorrent:8080`. |
+| `COURIERR__MQTT__URL` | Your broker, for Home Assistant: `mqtt://user:password@192.168.1.10:1883`. |
+| `COURIERR__GENERAL__SEERRPUBLICURL` | Where a message's "View" button points, if Seerr doesn't know its own public address. |
+| `COURIERR__GENERAL__JELLYFINPUBLICURL` | Where posters in messages come from, if Seerr doesn't know Jellyfin's public address. |
+
+Write `@` in a password as `%40`. And for the container itself:
+
+| Variable | What it is |
+|---|---|
+| `TZ` | Your time zone, like `Europe/Madrid`. Times in messages and logs use it. |
+| `PUID`, `PGID` | The user and group Courierr runs as (default 1000). A file it rewrites keeps its owner and group; that only works for files this user owns, so others are left alone ([see below](#file-owners)). |
+| `UMASK` | The permissions of the files Courierr makes (default `022`), like the linuxserver.io images. |
+
+A saved key or password only goes to the address it was saved for. Change the address, and type it again.
 
 **Download clients.** Transmission and qBittorrent work today. Deluge, SABnzbd and NZBGet don't yet. (Courierr can't
 borrow the client from Radarr's or Sonarr's settings: their API hides the password.)
@@ -165,6 +174,11 @@ digits, and no other \*arr app uses it. It looks and works like the \*arr apps: 
 
 **Signing in.** Only a Jellyfin administrator can sign in. Jellyfin checks the password, so Courierr keeps no accounts
 of its own. Five wrong passwords make that address wait 15 minutes.
+
+**The first start.** Courierr finds Jellyfin through Seerr, so nobody can sign in before Seerr is set up. Until then,
+the page offers a setup instead, and it asks for a one-time token that only `docker logs courierr` shows. So only
+someone who runs the container can set it up, wherever they open the page from. The setup closes for good once Seerr
+answers with a Jellyfin server.
 
 Like the \*arr apps, Settings → General → **Authentication Required** can be set to **Disabled for Local Addresses**.
 Be careful with it:
@@ -188,7 +202,8 @@ curl -H "X-Api-Key: $COURIERR_API_KEY" -X POST -H 'Content-Type: application/jso
   http://your-server:8484/api/v1/tasks/library-pass
 ```
 
-There's also `GET /api/v1/library`, `/downloads`, `/settings`, `/logs`, `/tasks`, `PUT /api/v1/settings`, and
+There's also `GET /api/v1/library`, `/downloads`, `/settings`, `/logs`, `/tasks`, `PUT /api/v1/settings`,
+`POST /api/v1/connections/test`, and
 `GET /ping` (no sign-in needed, for health checks).
 
 ## Where messages go
@@ -203,7 +218,7 @@ Add as many as you like in **Settings → Notifications**:
 | **Gotify** | the server and an app token |
 | **Apprise** | an [Apprise API](https://github.com/caronc/apprise-api) URL. Through it: email, Slack, Pushover, Matrix and many more |
 | **Webhook** | any URL. It gets the message as JSON |
-| **MQTT and Home Assistant** | `MQTT_URL` ([details below](#home-assistant-and-mqtt)) |
+| **MQTT and Home Assistant** | Settings → Connections → MQTT ([details below](#home-assistant-and-mqtt)) |
 
 Everything also shows on the page, so you see it even with no notifications at all.
 
@@ -316,7 +331,7 @@ messages say what would have happened ("Radarr would remove it (dry run)"). Unti
 
 ## Home Assistant and MQTT
 
-With `MQTT_URL` set, every message also goes to `arr/notify`, ready to send to your phone as it is:
+With a broker set up, every message also goes to `arr/notify`, ready to send to your phone as it is:
 
 ```yaml
 automation:
@@ -448,7 +463,8 @@ Apprise or a webhook instead.
 **Is the page safe?** Only a Jellyfin administrator can sign in. Wrong passwords are slowed down. A change has to
 come from the page itself. Keys and passwords are never shown, except the API key on Settings → General. It's plain
 HTTP, so keep it on your home network, or put it behind your reverse proxy with HTTPS. The Test buttons and the
-download client connect to the addresses you type, so only a signed-in administrator can use them.
+download client connect to the addresses you type, so only a signed-in administrator can use them (or, at the first
+start, whoever has the setup token from the log).
 
 **Why not a Jellyfin plugin or webhooks?** Courierr reads each app through its normal API. There are no webhook
 addresses to keep in sync, and no plugin to update with every Jellyfin release.

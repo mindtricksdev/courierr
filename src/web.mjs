@@ -1,6 +1,7 @@
 // Courierr's page and its JSON API (/api/v1/...), on port 8484. The page (src/ui: plain HTML, CSS and JavaScript)
 // uses only the API, so a script can do whatever the page does.
-//   Open:        GET /ping ("OK", for health checks), GET /api/v1/auth, POST /api/v1/login, the page's files
+//   Open:        GET /ping ("OK", for health checks), GET /api/v1/auth, POST /api/v1/login, the page's files, and
+//                the first start's setup (page.mjs: only while Seerr isn't set up, and only with the token from the log)
 //   Signed in:   everything else (auth.mjs: a Jellyfin administrator, or a Jellyfin API key in X-Api-Key)
 // A request that changes something must be JSON (a form on another site can't send that) and, when the browser says
 // where it comes from (Origin), come from this very page; the session cookie is SameSite=Strict besides.
@@ -14,10 +15,11 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 const MAX_BODY = 256 * 1024;
 
 /**
- * { port, gate (auth.mjs), api: { [`${method} ${path}`]: (req, body, query) → json } (the routes behind sign-in), log }.
+ * { port, gate (auth.mjs), api: { [`${method} ${path}`]: ({ user, body, query, … }) → json } (the routes behind sign-in),
+ * open: the same for routes without sign-in (they check for themselves), authInfo() (more for GET /api/v1/auth), log }.
  * Returns { listen() → port, close() }.
  */
-export function webServer({ port, gate, api, frameFrom = () => [], log = () => {} }) {
+export function webServer({ port, gate, api, open = {}, authInfo = () => ({}), frameFrom = () => [], log = () => {} }) {
   // Never inside another site's frame (clickjacking), unless Settings → General names it (a dashboard like Organizr)
   const security = () => {
     const from = frameFrom();
@@ -90,8 +92,10 @@ export function webServer({ port, gate, api, frameFrom = () => [], log = () => {
       const { token, user } = await gate.signIn(b.username, b.password, ip);
       return send(res, 200, { user }, { 'Set-Cookie': gate.cookie(token) });
     }
+    const free = open[`${method} ${path}`];
+    if (free) return send(res, 200, (await free({ body: method === 'GET' ? {} : await body(req), ip, query: url.searchParams, req })) ?? { ok: true });
     const user = await gate.who(req);
-    if (path === '/api/v1/auth' && method === 'GET') return send(res, 200, { signedIn: !!user, user });
+    if (path === '/api/v1/auth' && method === 'GET') return send(res, 200, { signedIn: !!user, user, ...authInfo() });
     if (path === '/api/v1/logout' && method === 'POST') {
       gate.signOut(req);
       return send(res, 200, { signedIn: false }, { 'Set-Cookie': gate.clearCookie() });

@@ -1,13 +1,22 @@
 // What the page shows and does, as Courierr's JSON API (/api/v1/...): the same data as its status file, the recent
 // activity, what each job did, the settings, the logs, and the tasks. Served by web.mjs behind auth.mjs.
+//
+// The first start: Seerr isn't set up, so nobody can sign in yet (Jellyfin, which checks the password, is found through
+// Seerr). Until it is, the page offers a setup that asks for a one-time setup token, printed in Courierr's log (`docker
+// logs courierr`): only someone who runs the container can read it, whatever address they come from. The setup can
+// only save connections, and closes for good once Seerr answers with a Jellyfin server; from then on, sign in.
 import { readFileSync } from 'node:fs';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
 import { authGate, AuthError, LOCAL } from './auth.mjs';
 import { webServer } from './web.mjs';
-import { FEATURES, cleanConnection, cleanClient } from './settings.mjs';
+import { FEATURES, cleanConnection } from './settings.mjs';
 import { CLIENTS, downloadClient } from './downloadclient.mjs';
 import { NOTIFIERS, sendTo } from './notifiers.mjs';
 import { VERSION } from './config.mjs';
+import { api as appApi } from './api.mjs';
+import { bazarrApi } from './bazarr.mjs';
+import { mqttProbe, REFUSED } from './mqtt.mjs';
 import { CAP } from './deletion.mjs';
 
 const CHECK_MS = 30000;
@@ -22,7 +31,7 @@ export const newer = (a, b) => {
   return false;
 };
 
-export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, deletions = null, jobs, journal, box, status, library, port, log, now = () => Date.now(), fetchImpl = fetch }) {
+export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!bazarr, client = () => null, deletions = null, jobs, journal, box, status, library, port, log, now = () => Date.now(), fetchImpl = fetch }) {
   const gate = authGate({ jellyfin: () => svc.current().jellyfin, apiKey: () => store.apiKey(), localOk: () => store.get().general.authRequired === 'disabledForLocalAddresses', log, now, fetchImpl });
 
   // ---- the apps' health, asked at most every 30 s
@@ -41,16 +50,17 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, de
       }
     };
     const cur = svc.current();
+    const c = store.connections();
     checking = Promise.all([
-      ask('Seerr', true, async () => (await svc.seerr.get('/api/v1/status'))?.version, cfg.seerr.url),
+      ask('Seerr', !!c.seerr, async () => (await svc.seerr.get('/api/v1/status'))?.version, c.seerr?.url),
       ask('Jellyfin', !!cur.jellyfin, async () => (await svc.jellyfin.get('/System/Info'))?.Version, cur.jellyfin?.base),
       ask('Sonarr', !!cur.sonarr, async () => (await svc.sonarr.get('/api/v3/system/status'))?.version, cur.sonarr?.base),
       ask('Radarr', !!cur.radarr, async () => (await svc.radarr.get('/api/v3/system/status'))?.version, cur.radarr?.base),
-      ask('Bazarr', !!bazarr, async () => (await bazarr.get('/api/system/status'))?.data?.bazarr_version, cfg.bazarr?.url),
-      ask(client()?.name ?? 'Download client', !!client(), async () => String(await client().test()), (cfg.downloadClient ?? store.get().downloadClient) ? new URL((cfg.downloadClient ?? store.get().downloadClient).url).host : undefined),
-      ask('MQTT', !!mqtt, async () => {
-        if (!mqtt.connected?.()) throw new Error('not connected to the broker');
-      }, cfg.mqtt ? `${cfg.mqtt.host}:${cfg.mqtt.port}` : undefined),
+      ask('Bazarr', hasBazarr(), async () => (await bazarr.get('/api/system/status'))?.data?.bazarr_version, c.bazarr?.url),
+      ask(client()?.name ?? 'Download client', !!client(), async () => String(await client().test()), c.downloadClient ? new URL(c.downloadClient.url).host : undefined),
+      ask('MQTT', mqtt.configured(), async () => {
+        if (!mqtt.connected()) throw new Error('not connected to the broker');
+      }, c.mqtt ? `${c.mqtt.host}:${c.mqtt.port}` : undefined),
     ]).then((list) => ((checked = { at: now(), list }), list)).finally(() => (checking = null));
     return checking;
   }
@@ -93,15 +103,16 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, de
     }
     const f = store.get().features;
     for (const [k, def] of Object.entries(FEATURES)) {
-      if (f[k] && def.needs === 'bazarr' && !bazarr) out.push({ level: 'warning', source: 'Settings', message: `${def.label} is on, but Bazarr isn't set up (BAZARR_URL)` });
+      if (f[k] && def.needs === 'bazarr' && !hasBazarr()) out.push({ level: 'warning', source: 'Settings', message: `${def.label} is on, but Bazarr isn't set up (Settings → Connections)` });
       if (f[k] && def.needs === 'downloadClient' && !client()) out.push({ level: 'warning', source: 'Settings', message: `${def.label} is on, but no download client is set up (Settings → Connections)` });
     }
-    if ((f.notifications || f.haSensors) && !mqtt && !store.get().notifications.some((c) => c.enabled)) out.push({ level: 'warning', source: 'Notifications', message: 'Notifications are on, but there is nowhere to send them: add a connection (Settings → Notifications) or MQTT_URL' });
+    if ((f.notifications || f.haSensors) && !mqtt.configured() && !store.get().notifications.some((c) => c.enabled)) out.push({ level: 'warning', source: 'Notifications', message: 'Notifications are on, but there is nowhere to send them: add a connection (Settings → Notifications) or an MQTT broker (Settings → Connections)' });
     const failed = (jobs.tracks?.files() ?? { failed: Object.entries(saved('tracks.json')?.failed ?? {}) }).failed.length;
     if (failed) out.push({ level: 'warning', source: 'Tracks', message: `${failed} file${failed > 1 ? 's' : ''} couldn't be trimmed (Library)` });
     const never = (jobs.downloads?.decisions().torrents ?? []).filter((d) => d.action === 'report');
     if (never.length) out.push({ level: 'warning', source: 'Downloads', message: `${never.length} download${never.length > 1 ? 's were' : ' was'} never imported (Downloads)` });
     const held = deletions?.heldList() ?? [];
+    if (!store.connections().seerr) out.unshift({ level: 'error', source: 'Settings', message: "Seerr isn't set up (Settings → Connections)" });
     if (held.length) out.push({ level: 'error', source: 'Deletions', message: `${held.length} deletion${held.length > 1 ? 's' : ''} held: more than ${CAP} at once (Activity → Needs a look)` });
     const l = await latest();
     if (l && newer(l, VERSION)) out.push({ level: 'notice', source: 'Update', message: `Courierr ${l} is available (this is ${VERSION})` });
@@ -129,12 +140,96 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, de
   // The API key is shown to a signed-in administrator only: never to a visitor let in for being local
   const settingsView = (user = null) => ({
     ...store.view(),
-    featureInfo: Object.fromEntries(Object.entries(FEATURES).map(([k, f]) => [k, { label: f.label, help: f.help, destructive: !!f.destructive, available: f.needs === 'bazarr' ? !!bazarr : f.needs === 'downloadClient' ? !!client() : true, needs: f.needs ?? null }])),
+    featureInfo: Object.fromEntries(Object.entries(FEATURES).map(([k, f]) => [k, { label: f.label, help: f.help, destructive: !!f.destructive, available: f.needs === 'bazarr' ? hasBazarr() : f.needs === 'downloadClient' ? !!client() : true, needs: f.needs ?? null }])),
     clientTypes: CLIENTS,
-    downloadClientFromEnv: cfg.downloadClient ? { type: cfg.downloadClient.type, url: cfg.downloadClient.url, username: cfg.downloadClient.username } : null,
     notifierTypes: Object.fromEntries(Object.entries(NOTIFIERS).map(([k, n]) => [k, { label: n.label, fields: n.fields.map(({ name, label, secret, required, placeholder }) => ({ name, label, secret: !!secret, required: !!required, placeholder })) }])),
-    general: { ...store.view().general, apiKey: user && user !== LOCAL ? store.apiKey() : null, logs: cfg.dataDir ? join(cfg.dataDir, 'logs') : null, port, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, seerrPublicUrl: cfg.seerrPublicUrl || svc.current().main?.applicationUrl || '', jellyfinPublicUrl: cfg.jellyfinPublicUrl || svc.current().jellyfin?.externalHostname || '', dataDir: cfg.dataDir, mqtt: cfg.mqtt ? `${cfg.mqtt.host}:${cfg.mqtt.port} (as ${cfg.mqtt.username || 'anonymous'})` : null },
+    general: { ...store.view().general, apiKey: user && user !== LOCAL ? store.apiKey() : null, logs: cfg.dataDir ? join(cfg.dataDir, 'logs') : null, port, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, seerrFoundUrl: svc.current().main?.applicationUrl || '', jellyfinFoundUrl: svc.current().jellyfin?.externalHostname || '', dataDir: cfg.dataDir, mqtt: mqtt.configured() },
   });
+
+  // ---- Test buttons: does this connection work, as it would be saved (a masked secret: the saved one, same address only)
+  async function testSeerr(c) {
+    if (!c) throw new Error('Seerr: its URL and API key are needed');
+    const seerr = appApi('Seerr', { base: c.url, key: c.key }, { timeout: 15000 });
+    const status = await seerr.get('/api/v1/status').catch(() => null);
+    let jellyfin;
+    try {
+      jellyfin = await seerr.get('/api/v1/settings/jellyfin');
+    } catch (error) {
+      throw new Error(error.status === 401 || error.status === 403 ? 'Seerr refused the API key' : error.message);
+    }
+    if (!jellyfin?.ip) throw new Error("Seerr answers, but has no Jellyfin server set up: Courierr finds Jellyfin through it (and you sign in with Jellyfin)");
+    return `Seerr ${status?.version ?? ''} answers; Jellyfin is at ${jellyfin.ip}${jellyfin.port ? `:${jellyfin.port}` : ''}`.replace('  ', ' ');
+  }
+  const TESTS = {
+    seerr: testSeerr,
+    bazarr: async (c) => {
+      if (!c) throw new Error('Bazarr: its URL is needed');
+      const v = (await bazarrApi({ url: c.url, key: c.key, configFile: cfg.bazarrConfig, timeout: 15000 }).get('/api/system/status'))?.data?.bazarr_version;
+      return `Bazarr ${v ?? ''} answers`.replace('  ', ' ');
+    },
+    mqtt: async (c) => {
+      if (!c) throw new Error('MQTT: the URL is needed');
+      const code = await mqttProbe({ ...c, clientId: `courierr-test-${randomBytes(3).toString('hex')}` });
+      if (code) throw new Error(`the broker said: ${REFUSED[code] ?? `refused (${code})`}`);
+      return `Logged in to ${c.host}:${c.port}${c.username ? ` as ${c.username}` : ''}`;
+    },
+    downloadClient: async (c) => {
+      if (!c) throw new Error('pick a download client');
+      return `${CLIENTS[c.type]} answers (${await downloadClient(c).test()})`;
+    },
+  };
+  async function testConnection(kind, value) {
+    if (!TESTS[kind]) throw new AuthError(400, `nothing to test called "${kind}"`);
+    try {
+      return { ok: true, message: await TESTS[kind](store.candidate(kind, value)) };
+    } catch (error) {
+      throw new AuthError(400, error.message);
+    }
+  }
+
+  // ---- the first start: open while Seerr isn't set up, with the token from the log
+  let setupToken = null;
+  const setupOpen = () => !store.connections().seerr;
+  function setupNotice() {
+    if (!setupOpen()) return (setupToken = null);
+    setupToken ??= randomBytes(16).toString('hex');
+    log(`setup: Seerr isn't set up yet. Open Courierr's page and enter this setup token: ${setupToken}`);
+  }
+  const tokenOk = (given) => {
+    const a = Buffer.from(String(given ?? '').trim());
+    const b = Buffer.from(setupToken ?? '');
+    return b.length > 0 && a.length === b.length && timingSafeEqual(a, b);
+  };
+  function setupGate(body, ip) {
+    if (!setupOpen()) throw new AuthError(409, 'Courierr is already set up: sign in');
+    gate.guard(ip);
+    if (!tokenOk(body?.token)) {
+      gate.failed(ip);
+      throw new AuthError(401, 'Wrong setup token (docker logs courierr shows it)');
+    }
+  }
+  const setupApi = {
+    // The token is right: what can be set (the environment's values locked)
+    'POST /api/v1/setup/check': ({ body, ip }) => (setupGate(body, ip), { ...store.view(), clientTypes: CLIENTS }),
+    'POST /api/v1/setup/test': ({ body, ip }) => (setupGate(body, ip), testConnection(body.kind, body.value)),
+    // Saves what was given (Seerr first: it must answer with a Jellyfin server), and the setup closes
+    'POST /api/v1/setup': async ({ body, ip }) => {
+      setupGate(body, ip);
+      const next = {};
+      for (const k of ['seerr', 'bazarr', 'mqtt', 'downloadClient']) if (body[k] !== undefined) next[k] = body[k];
+      if (body.general) next.general = { seerrPublicUrl: body.general.seerrPublicUrl, jellyfinPublicUrl: body.general.jellyfinPublicUrl };
+      try {
+        await testSeerr(store.candidate('seerr', next.seerr ?? store.view().seerr));
+        store.save(next);
+      } catch (error) {
+        throw new AuthError(400, error.message);
+      }
+      setupToken = null;
+      log(`setup: done from ${ip || 'somewhere'}: sign in with a Jellyfin administrator`);
+      await svc.refresh();
+      return { ok: true };
+    },
+  };
 
   const api = {
     'GET /api/v1/status': async () => ({ version: VERSION, latest: await latest(), updateAvailable: !!(update.latest && newer(update.latest, VERSION)), time: new Date(now()).toISOString(), connections: await connections(), health: await health(), status: status(), features: store.get().features, jobs: { tracks: jobs.tracks?.status() ?? null, subtitles: jobs.subtitles?.status() ?? null, downloads: jobs.downloads?.status() ?? null } }),
@@ -142,8 +237,13 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, de
     'GET /api/v1/library': () => libraryView(),
     'GET /api/v1/downloads': () => ({ on: !!jobs.downloads, ...(jobs.downloads?.decisions() ?? { at: null, torrents: [] }), status: jobs.downloads?.status() ?? null, history: journal.list(500).filter((e) => e.kind === 'downloads').slice(0, 50) }),
     'GET /api/v1/settings': ({ user }) => settingsView(user),
-    'PUT /api/v1/settings': ({ body, user }) => {
+    'PUT /api/v1/settings': async ({ body, user }) => {
       try {
+        // A new Seerr must answer first: everything (signing in included) is found through it
+        if (body && 'seerr' in body) {
+          const next = store.candidate('seerr', body.seerr);
+          if (JSON.stringify(next) !== JSON.stringify(store.connections().seerr)) await testSeerr(next);
+        }
         store.save(body);
         checked = { at: 0, list: [] };
       } catch (error) {
@@ -159,18 +259,10 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, de
       log(`page: ${user} made a new API key`);
       return settingsView(user);
     },
-    'POST /api/v1/downloadclient/test': async ({ body, user }) => {
+    'POST /api/v1/connections/test': async ({ body, user }) => {
       // It connects where it's told: a signed-in administrator only
       if (user === LOCAL) throw new AuthError(403, 'Sign in to test a connection');
-      let c;
-      try {
-        c = cleanClient(body.downloadClient, store.get().downloadClient);
-        if (!c) throw new Error('pick a download client');
-        const version = await downloadClient(c).test();
-        return { ok: true, message: `${CLIENTS[c.type]} answers (${version})` };
-      } catch (error) {
-        throw new AuthError(400, error.message);
-      }
+      return testConnection(body.kind, body.value);
     },
     'POST /api/v1/notifications/test': async ({ body, user }) => {
       if (user === LOCAL) throw new AuthError(403, 'Sign in to test a connection');
@@ -220,7 +312,7 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, de
     },
   };
 
-  const server = port != null ? webServer({ port, gate, api, log, frameFrom: () => store.get().general.frameFrom }) : null;
+  const server = port != null ? webServer({ port, gate, api, open: setupApi, authInfo: () => ({ setup: setupOpen() }), log, frameFrom: () => store.get().general.frameFrom }) : null;
   let bound = null;
-  return { api, gate, listen: async () => (bound = (await server?.listen()) ?? null), port: () => bound, close: () => server?.close() ?? Promise.resolve() };
+  return { api, setupApi, setupOpen, setupToken: () => setupToken, setupNotice, gate, listen: async () => (bound = (await server?.listen()) ?? null), port: () => bound, close: () => server?.close() ?? Promise.resolve() };
 }

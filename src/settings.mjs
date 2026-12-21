@@ -1,6 +1,7 @@
-// What Courierr does is chosen on its page (Settings → Features, Settings → Notifications) and kept in
-// /config/settings.json; the environment only says where things are (config.mjs). A change applies at once, no
-// restart: every part reads the feature it depends on when it acts.
+// What Courierr does and where things are, chosen on its page (Settings → General, Connections, Features,
+// Notifications) and kept in /config/settings.json. The environment can set a connection instead (COURIERR__…,
+// config.mjs): that value wins and is locked on the page, and a secret from it is never written here. A change applies
+// at once, no restart: every part reads what it depends on when it acts.
 //
 // New installs: readable notifications and the Home Assistant sensors on; everything that deletes or rewrites files
 // off until someone ticks it.
@@ -9,6 +10,7 @@ import { saveJson } from './files.mjs';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { NOTIFIERS } from './notifiers.mjs';
 import { CLIENTS } from './downloadclient.mjs';
+import { httpUrl, parseMqttUrl, mqttTarget } from './config.mjs';
 
 /** Each feature: its default and the one sentence the page shows under its checkbox. */
 export const FEATURES = {
@@ -44,7 +46,35 @@ export function cleanOrigins(list) {
   return [...new Set(out)];
 }
 
-const defaults = () => ({ general: { authRequired: 'enabled', apiKey: newApiKey(), checkUpdates: true, frameFrom: [] }, features: Object.fromEntries(Object.entries(FEATURES).map(([k, f]) => [k, f.default])), notifications: [], downloadClient: null });
+const defaults = () => ({ general: { authRequired: 'enabled', apiKey: newApiKey(), checkUpdates: true, frameFrom: [], seerrPublicUrl: '', jellyfinPublicUrl: '' }, features: Object.fromEntries(Object.entries(FEATURES).map(([k, f]) => [k, f.default])), notifications: [], downloadClient: null, seerr: null, bazarr: null, mqtt: null });
+
+/** A masked secret keeps the saved one only for the same address: never sent somewhere new. */
+const keep = (given, old, field, same) => (given === MASK ? (same ? (old?.[field] ?? '') : '') : String(given ?? '').trim());
+
+/** Seerr: { url, apiKey }, both needed (everything else is found through it). */
+export function cleanSeerr(c, old = null) {
+  if (!c || (!c.url && !c.apiKey)) throw new Error('Seerr: its URL and API key are needed');
+  const url = httpUrl(c.url, 'Seerr: the URL');
+  const apiKey = keep(c.apiKey, old, 'apiKey', old?.url === url);
+  if (!apiKey) throw new Error(`Seerr: its API key is needed${c.apiKey === MASK ? ' (the saved one is only sent to the address it was saved for)' : ''}`);
+  return { url, apiKey };
+}
+
+/** Bazarr: { url, apiKey } (an empty key: read from its config.yaml); null: none. */
+export function cleanBazarr(c, old = null) {
+  if (!c || !String(c.url ?? '').trim()) return null;
+  const url = httpUrl(c.url, 'Bazarr: the URL');
+  return { url, apiKey: keep(c.apiKey, old, 'apiKey', old?.url === url) };
+}
+
+/** The MQTT broker: { url: 'mqtt://host:port', username, password } (a login in the URL is taken out); null: none. */
+export function cleanMqtt(c, old = null) {
+  if (!c || !String(c.url ?? '').trim()) return null;
+  const p = parseMqttUrl(c.url, 'MQTT: the URL');
+  const username = p.username || String(c.username ?? '').trim();
+  const password = p.password || keep(c.password, old, 'password', old?.url === p.url);
+  return { url: p.url, username, password };
+}
 
 /** Checks a download client connection ({ type, url, username, password }; null: none); a masked password keeps `old`'s. */
 export function cleanClient(c, old = null) {
@@ -57,8 +87,7 @@ export function cleanClient(c, old = null) {
     throw new Error(`${CLIENTS[c.type]}: the URL must be an http(s) address`);
   }
   // The saved password only for the same client at the same address
-  const same = old && old.type === c.type && old.url === url;
-  const password = c.password === MASK ? (same ? (old.password ?? '') : '') : String(c.password ?? '');
+  const password = c.password === MASK ? (old && old.type === c.type && old.url === url ? (old.password ?? '') : '') : String(c.password ?? '');
   return { type: c.type, url, username: String(c.username ?? '').trim(), password };
 }
 
@@ -90,8 +119,23 @@ export function cleanConnection(c, old = null) {
 /** A connection as the page sees it: secrets masked. */
 export const masked = (c) => ({ ...c, fields: Object.fromEntries(Object.entries(c.fields).map(([k, v]) => [k, v && NOTIFIERS[c.type]?.fields.find((f) => f.name === k)?.secret ? MASK : v])) });
 
-/** { file (settings.json or null), log }. Returns { get(), feature(name), save(next) → saved, view(), onChange(fn) }. */
-export function settingsStore({ file = null, log = () => {}, initial = null }) {
+/** Where a connection is set: the page's own value for each section and field, unless the environment sets it. */
+const SECTIONS = { seerr: ['url', 'apiKey'], bazarr: ['url', 'apiKey'], mqtt: null, downloadClient: null };
+const SECRET = new Set(['apiKey', 'password']);
+const PUBLIC = ['seerrPublicUrl', 'jellyfinPublicUrl'];
+
+/**
+ * { file (settings.json or null), log, overrides (config.mjs's readOverrides), readOnly (never writes: for check.mjs) }.
+ * Returns { get(), connections(), locked(), feature(name), save(next) → saved, view(), onChange(fn) }.
+ */
+export function settingsStore({ file = null, log = () => {}, initial = null, overrides = {}, readOnly = false }) {
+  const env = { seerr: overrides.seerr ?? {}, bazarr: overrides.bazarr ?? {}, general: overrides.general ?? {}, mqtt: overrides.mqtt ?? null, downloadClient: overrides.downloadClient ?? null };
+  /** What the environment sets: 'seerr.url', 'mqtt' (a whole section), 'general.seerrPublicUrl', … */
+  const locked = [
+    ...['seerr', 'bazarr'].flatMap((s) => SECTIONS[s].filter((f) => env[s][f]).map((f) => `${s}.${f}`)),
+    ...['mqtt', 'downloadClient'].filter((s) => env[s]),
+    ...PUBLIC.filter((f) => env.general[f]).map((f) => `general.${f}`),
+  ];
   let current = defaults();
   try {
     if (initial) current = merge(initial);
@@ -122,13 +166,82 @@ export function settingsStore({ file = null, log = () => {}, initial = null }) {
     } catch (error) {
       log(`settings: the frame origins were left out (${error.message})`);
     }
-    let downloadClient = null;
-    try {
-      downloadClient = cleanClient(saved?.downloadClient, saved?.downloadClient);
-    } catch (error) {
-      log(`settings: the download client was left out (${error.message})`);
+    for (const f of PUBLIC) {
+      try {
+        general[f] = saved?.general?.[f] ? httpUrl(saved.general[f], f) : '';
+      } catch (error) {
+        log(`settings: ${error.message}: left out`);
+      }
     }
-    return { general, features, notifications, downloadClient };
+    const section = (name, clean) => {
+      try {
+        return saved?.[name] ? clean(saved[name], saved[name]) : null;
+      } catch (error) {
+        log(`settings: ${name} was left out (${error.message})`);
+        return null;
+      }
+    };
+    return { general, features, notifications, downloadClient: section('downloadClient', cleanClient), seerr: section('seerr', cleanSeerr), bazarr: section('bazarr', cleanBazarr), mqtt: section('mqtt', cleanMqtt) };
+  }
+
+  /** A section's fields as used: the environment's where it sets them, else the page's. */
+  function merged(name, state = current) {
+    const saved = state[name];
+    const e = env[name];
+    const out = { url: e.url || saved?.url || '' };
+    // A saved key belongs to the address it was saved with: never sent to another one the environment names
+    out.apiKey = e.apiKey || (saved?.url === out.url ? (saved?.apiKey ?? '') : '');
+    return out;
+  }
+
+  /**
+   * The connections as used: { seerr: { url, key } | null, bazarr: { url, key | null } | null, downloadClient, mqtt:
+   * { host, port, username, password } | null, seerrPublicUrl, jellyfinPublicUrl }.
+   */
+  function connections(state = current) {
+    const s = merged('seerr', state);
+    const b = merged('bazarr', state);
+    const m = env.mqtt ?? state.mqtt;
+    return {
+      seerr: s.url && s.apiKey ? { url: s.url, key: s.apiKey } : null,
+      bazarr: b.url ? { url: b.url, key: b.apiKey || null } : null,
+      downloadClient: env.downloadClient ?? state.downloadClient,
+      mqtt: m ? mqttTarget(m) : null,
+      seerrPublicUrl: env.general.seerrPublicUrl || state.general.seerrPublicUrl || '',
+      jellyfinPublicUrl: env.general.jellyfinPublicUrl || state.general.jellyfinPublicUrl || '',
+    };
+  }
+
+  /** The settings `next` would make (checked; throws on a bad one), without keeping them. */
+  function build(next) {
+    const features = { ...current.features };
+    for (const k of Object.keys(features)) if (typeof next?.features?.[k] === 'boolean') features[k] = next.features[k];
+    const notifications = next?.notifications ? next.notifications.map((c) => cleanConnection(c, current.notifications.find((o) => o.id === c.id))) : current.notifications;
+    const general = { ...current.general };
+    if (next?.general?.authRequired !== undefined) {
+      if (!AUTH_REQUIRED.includes(next.general.authRequired)) throw new Error('Authentication Required is "enabled" or "disabledForLocalAddresses"');
+      general.authRequired = next.general.authRequired;
+    }
+    if (typeof next?.general?.checkUpdates === 'boolean') general.checkUpdates = next.general.checkUpdates;
+    if (next?.general?.frameFrom !== undefined) general.frameFrom = cleanOrigins(next.general.frameFrom);
+    for (const f of PUBLIC) if (typeof next?.general?.[f] === 'string' && !env.general[f]) general[f] = next.general[f].trim() ? httpUrl(next.general[f], f === 'seerrPublicUrl' ? "Seerr's public URL" : "Jellyfin's public URL") : '';
+    // A whole section the environment sets can't be changed here
+    const whole = (name, clean) => (next && name in next && !env[name] ? clean(next[name], current[name]) : current[name]);
+    // Seerr and Bazarr: the environment's fields win; a secret from it isn't written to settings.json
+    const fields = (name, clean) => {
+      if (!next || !(name in next)) return current[name];
+      const e = env[name];
+      const given = next[name] ? { ...next[name], ...(e.url ? { url: e.url } : {}) } : null;
+      if (e.apiKey && given) given.apiKey = e.apiKey;
+      const c = clean(given, current[name]);
+      if (c && e.apiKey) c.apiKey = current[name]?.url === c.url ? (current[name]?.apiKey ?? '') : '';
+      return c;
+    };
+    const seerr = fields('seerr', (c, old) => (env.seerr.url && env.seerr.apiKey ? old : cleanSeerr(c, old)));
+    const bazarr = fields('bazarr', cleanBazarr);
+    const downloadClient = whole('downloadClient', cleanClient);
+    const mqtt = whole('mqtt', cleanMqtt);
+    return { general, features, notifications, downloadClient, seerr, bazarr, mqtt };
   }
 
   // A new install (or a settings file without a key): its API key is made and kept now
@@ -142,7 +255,7 @@ export function settingsStore({ file = null, log = () => {}, initial = null }) {
     }
   }
   function write() {
-    if (!file) return;
+    if (!file || readOnly) return;
     try {
       saveJson(file, current, { pretty: true, mode: 0o600 });
     } catch (error) {
@@ -155,7 +268,18 @@ export function settingsStore({ file = null, log = () => {}, initial = null }) {
     get: () => current,
     feature: (name) => !!current.features[name],
     /** The settings as the page may see them (secrets masked). */
-    view: () => ({ general: { authRequired: current.general.authRequired, checkUpdates: current.general.checkUpdates, frameFrom: current.general.frameFrom }, features: current.features, notifications: current.notifications.map(masked), downloadClient: current.downloadClient ? { ...current.downloadClient, password: current.downloadClient.password ? MASK : '' } : null }),
+    connections,
+    /** What the environment sets (locked on the page). */
+    locked: () => locked,
+    /** The settings as the page may see them: what's used (the environment's values where it sets them), secrets masked. */
+    view() {
+      const mask = (o) => (o ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, SECRET.has(k) && v ? MASK : v])) : null);
+      const s = merged('seerr');
+      const b = merged('bazarr');
+      const general = { authRequired: current.general.authRequired, checkUpdates: current.general.checkUpdates, frameFrom: current.general.frameFrom };
+      for (const f of PUBLIC) general[f] = env.general[f] || current.general[f] || '';
+      return { general, features: current.features, notifications: current.notifications.map(masked), downloadClient: mask(env.downloadClient ?? current.downloadClient), seerr: s.url || s.apiKey ? mask(s) : null, bazarr: b.url ? mask(b) : null, mqtt: mask(env.mqtt ?? current.mqtt), locked };
+    },
     apiKey: () => current.general.apiKey,
     /** A new API key (the old one stops working at once). */
     regenerateKey() {
@@ -164,25 +288,22 @@ export function settingsStore({ file = null, log = () => {}, initial = null }) {
       log('settings: a new API key was made');
       return current.general.apiKey;
     },
-    /** Saves { general?: { authRequired }, features?, notifications? } (a masked secret keeps its value); throws on a bad connection. */
+    /**
+     * Saves { general?, features?, notifications?, downloadClient?, seerr?, bazarr?, mqtt? } (a masked secret keeps its
+     * value for the same address); throws on a bad one. What the environment sets stays as it says.
+     */
+    /** A section as it would be used if `value` were saved (Settings' Test buttons): connections()'s shape. */
+    candidate: (name, value) => connections(build({ [name]: value }))[name],
     save(next) {
-      const features = { ...current.features };
-      for (const k of Object.keys(features)) if (typeof next?.features?.[k] === 'boolean') features[k] = next.features[k];
-      const notifications = next?.notifications ? next.notifications.map((c) => cleanConnection(c, current.notifications.find((o) => o.id === c.id))) : current.notifications;
-      const general = { ...current.general };
-      if (next?.general?.authRequired !== undefined) {
-        if (!AUTH_REQUIRED.includes(next.general.authRequired)) throw new Error('Authentication Required is "enabled" or "disabledForLocalAddresses"');
-        general.authRequired = next.general.authRequired;
-      }
-      if (typeof next?.general?.checkUpdates === 'boolean') general.checkUpdates = next.general.checkUpdates;
-      if (next?.general?.frameFrom !== undefined) general.frameFrom = cleanOrigins(next.general.frameFrom);
-      const downloadClient = next && 'downloadClient' in next ? cleanClient(next.downloadClient, current.downloadClient) : current.downloadClient;
       const before = current;
-      current = { general, features, notifications, downloadClient };
+      current = build(next);
       write();
+      const { general, features } = current;
       if (general.authRequired !== before.general.authRequired) log(`settings: authentication ${general.authRequired === 'enabled' ? 'required for everyone' : 'not required from local addresses'}`);
       const changed = Object.keys(features).filter((k) => features[k] !== before.features[k]);
       if (changed.length) log(`settings: ${changed.map((k) => `${FEATURES[k].label} ${features[k] ? 'on' : 'off'}`).join('; ')}`);
+      const moved = ['seerr', 'bazarr', 'downloadClient', 'mqtt'].filter((k) => JSON.stringify(current[k]) !== JSON.stringify(before[k]));
+      if (moved.length) log(`settings: connections changed: ${moved.join(', ')}`);
       for (const fn of listeners) fn(current, before);
       return current;
     },

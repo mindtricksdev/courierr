@@ -15,7 +15,7 @@ const serve = (handler) =>
     server.listen(0, '127.0.0.1', () => done({ url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() }));
   });
 
-test('DOWNLOAD_CLIENT_URL → the connection', () => {
+test('COURIERR__DOWNLOADCLIENT__URL → the connection', () => {
   assert.deepEqual(fromUrl('qbittorrent://admin:p%40ss@qbittorrent:8080'), { type: 'qbittorrent', url: 'http://qbittorrent:8080', username: 'admin', password: 'p@ss' });
   assert.deepEqual(fromUrl('transmission://pi:pw@transmission:9091'), { type: 'transmission', url: 'http://transmission:9091', username: 'pi', password: 'pw' });
   assert.throws(() => fromUrl('http://pi:pw@transmission:9091'), /unknown download client/);

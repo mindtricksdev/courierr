@@ -313,3 +313,42 @@ export function mqttProbe({ host, port = 1883, username, password, clientId = `p
     s.on('error', (error) => (clearTimeout(timer), fail(new Error(`can't reach ${host}:${port} (${error.code ?? error.message})`))));
   });
 }
+
+/**
+ * The broker as set on the page (or the environment), followed live: `set(conn)` with { host, port, username, password }
+ * (null: none) makes a new client with `make(conn)` when it changed, and lets the old one go (`farewell(old)` first, so
+ * the old broker doesn't keep saying Courierr is online). Returns { set, publish, connected, downSince, configured,
+ * close }: publish() while there's no broker goes nowhere.
+ */
+export function mqttLink({ make, farewell = () => {} }) {
+  let client = null;
+  let key = 'null';
+  return {
+    set(conn) {
+      const k = JSON.stringify(conn ?? null);
+      if (k === key) return false;
+      key = k;
+      const old = client;
+      client = conn ? make(conn) : null;
+      if (old) {
+        farewell(old);
+        old.close().catch(() => {});
+      }
+      return true;
+    },
+    publish: (topic, payload, opts) => client?.publish(topic, payload, opts),
+    connected: () => !!client?.connected?.(),
+    /** null while connected (or with no broker set up). */
+    downSince: () => (client ? (client.downSince?.() ?? null) : null),
+    configured: () => !!client,
+    async close() {
+      const c = client;
+      client = null;
+      key = 'null';
+      await c?.close();
+    },
+  };
+}
+
+/** A link to one client that never changes (the tests' fake broker). */
+export const fixedLink = (client) => ({ set: () => false, publish: (t, p, o) => client.publish(t, p, o), connected: () => !!client.connected?.(), downSince: () => client.downSince?.() ?? null, configured: () => true, close: async () => client.close?.() });

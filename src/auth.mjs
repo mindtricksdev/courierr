@@ -168,6 +168,12 @@ export function authGate({ jellyfin, apiKey = () => null, localOk = () => false,
   return {
     signIn,
     who,
+    /** For other secrets typed by hand (the setup token): throws while `ip` waits; `failed(ip)` counts a wrong one. */
+    guard(ip = '') {
+      prune();
+      if (limited(ip)) throw new AuthError(429, 'Too many failed attempts: try again in 15 minutes');
+    },
+    failed: (ip = '') => failures.get(ip)?.push(now()) ?? failures.set(ip, [now()]),
     signOut(req) {
       const m = (req.headers.cookie ?? '').match(new RegExp(`${COOKIE}=([^;]+)`));
       if (m) sessions.delete(m[1]);
