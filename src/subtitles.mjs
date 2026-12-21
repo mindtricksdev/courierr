@@ -1,9 +1,16 @@
-// Jellyfin's subtitle preference follows Bazarr (SET_JELLYFIN_SUBTITLES=true): every Jellyfin user's preferred
-// subtitle language is the first language of Bazarr's default profile (the one new shows and movies get), in the code
-// Jellyfin itself uses (its /Localization/Cultures: ron for Romanian, as it tags the streams it reads). Each user's
-// subtitle mode stays as they have it (only an unset one becomes Smart: subtitles when the audio isn't their
-// language). Set when the profile's language changes and for a user who's new; a user who picks another language
-// afterwards is left alone. Checked every 10 minutes; /config/subtitles.json remembers the language and the users done.
+// Jellyfin's subtitles follow Bazarr (the page's feature): every Jellyfin user's preferred subtitle language is the
+// first language of Bazarr's default profile (the one new shows and movies get), in the code Jellyfin itself uses (its
+// /Localization/Cultures: spa for Spanish, as it tags the streams it reads), and every user's subtitle mode is Smart.
+//
+// Smart, as Jellyfin's MediaStreamSelector does it: when the audio track it plays is NOT in the preferred subtitle
+// language, it turns on a subtitle in that language (an external one first, then one flagged default, then a full one
+// before a forced one); when the audio IS in that language, only a forced subtitle in it (or an untagged forced one).
+// The audio track is the file's default-flagged one (users' "Play default audio track" is on), else the one in the
+// user's preferred audio language: Courierr never sets an audio preference, so the original audio stays first.
+//
+// The language is set when the profile's first language changes and for each new user (a user who picks another one
+// afterwards is left alone); Smart is kept for everyone, checked every 10 minutes. /config/subtitles.json remembers
+// the language and the users done.
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 
 const EVERY = 10 * 60000;
@@ -14,15 +21,22 @@ export function jellyfinCode(cultures, code2) {
   return c?.ThreeLetterISOLanguageName ?? null;
 }
 
+export const MODE = 'Smart';
+
 /**
- * Which users to set: all when the language changed, else the new ones; each only if it differs.
- * `users`: Jellyfin's (with Configuration); `done`: { lang, users: [ids] }. Returns [{ id, name, config }].
+ * Which users to change: the language for all of them when it changed, else for the new ones; Smart for anyone not on
+ * it. `users`: Jellyfin's (with Configuration); `done`: { lang, users: [ids] }. Returns [{ id, name, config }].
  */
 export function preferenceChanges(users, code, done) {
-  const targets = done?.lang === code ? users.filter((u) => !(done.users ?? []).includes(u.Id)) : users;
-  return targets
-    .filter((u) => u.Configuration && (u.Configuration.SubtitleLanguagePreference !== code || !u.Configuration.SubtitleMode))
-    .map((u) => ({ id: u.Id, name: u.Name, config: { ...u.Configuration, SubtitleLanguagePreference: code, SubtitleMode: u.Configuration.SubtitleMode || 'Smart' } }));
+  const fresh = (u) => done?.lang !== code || !(done.users ?? []).includes(u.Id);
+  const out = [];
+  for (const u of users) {
+    if (!u.Configuration) continue;
+    const lang = fresh(u) ? code : u.Configuration.SubtitleLanguagePreference;
+    if (lang === u.Configuration.SubtitleLanguagePreference && u.Configuration.SubtitleMode === MODE) continue;
+    out.push({ id: u.Id, name: u.Name, config: { ...u.Configuration, SubtitleLanguagePreference: lang, SubtitleMode: MODE } });
+  }
+  return out;
 }
 
 /** { jellyfin, bazarr, log, file, now }. Returns { run(), start(), stop(), status() }. */
@@ -49,8 +63,8 @@ export function subtitlePreference({ jellyfin, bazarr, log, journal = null, file
     const changes = preferenceChanges(users, code, all ? null : done);
     for (const c of changes) {
       await jellyfin.post(`/Users/Configuration?userId=${c.id}`, c.config);
-      log(`subtitles: ${c.name} now prefers ${code} subtitles (Bazarr's profile ${profile.name}; mode ${c.config.SubtitleMode})`);
-      journal?.add({ kind: 'subtitles', subject: c.name, text: `${c.name} now prefers ${code} subtitles in Jellyfin (Bazarr's profile ${profile.name})` });
+      log(`subtitles: ${c.name}: ${c.config.SubtitleLanguagePreference || 'no'} subtitles, mode Smart (Bazarr's profile ${profile.name})`);
+      journal?.add({ kind: 'subtitles', subject: c.name, text: `${c.name} now gets ${c.config.SubtitleLanguagePreference || 'no'} subtitles in Jellyfin when the audio is in another language (Smart; Bazarr's profile ${profile.name})` });
     }
     done = { lang: code, profile: profile.name, users: users.map((u) => u.Id) };
     if (file) {

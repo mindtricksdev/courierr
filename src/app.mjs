@@ -33,7 +33,7 @@ import { pageApi } from './page.mjs';
 export function courierr(cfg, { mqtt = null, settings = null, log: print = (l) => console.log(l), now = () => Date.now(), sleep, WebSocketImpl, commandPollMs, sensorsSoonMs = 15000, socketBackoff, statusEveryMs = 30000, stopDelayMs, itemBatchMs, port = cfg.port, notifySend = null } = {}) {
   const file = (name) => (cfg.dataDir ? join(cfg.dataDir, name) : null);
   // Every log line is also kept for the page (System → Logs)
-  const journal = makeJournal({ file: file('journal.json'), now });
+  const journal = makeJournal({ file: file('journal.json'), logDir: file('logs'), now });
   const log = (line) => (journal.log(line), print(line));
   const store = settings ?? settingsStore({ file: file('settings.json'), log });
   const feature = (name) => store.feature(name);

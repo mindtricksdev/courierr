@@ -181,31 +181,34 @@ test('tracks: the first pass ends with one message: files trimmed and the space 
   rmSync(s.dir, { recursive: true, force: true });
 });
 
-test("subtitles: Bazarr's first language in Jellyfin's own code (ron, not rum); set for everyone once, then only for new users; the mode kept", async () => {
-  const cultures = [{ TwoLetterISOLanguageName: 'ro', ThreeLetterISOLanguageName: 'ron', ThreeLetterISOLanguageNames: ['ron', 'rum'] }, { TwoLetterISOLanguageName: 'en', ThreeLetterISOLanguageName: 'eng', ThreeLetterISOLanguageNames: ['eng'] }];
+test("subtitles: Bazarr's first language in Jellyfin's own code (spa, not the B form); set for everyone once, then only for new users; everyone kept on Smart", async () => {
+  const cultures = [{ TwoLetterISOLanguageName: 'es', ThreeLetterISOLanguageName: 'spa', ThreeLetterISOLanguageNames: ['spa'] }, { TwoLetterISOLanguageName: 'ro', ThreeLetterISOLanguageName: 'ron', ThreeLetterISOLanguageNames: ['ron', 'rum'] }];
+  assert.equal(jellyfinCode(cultures, 'es'), 'spa');
   assert.equal(jellyfinCode(cultures, 'ro'), 'ron');
   assert.equal(jellyfinCode(cultures, 'xx'), null);
   const users = [
-    { Id: 'a', Name: 'ana', Configuration: { SubtitleLanguagePreference: 'rum', SubtitleMode: 'Always', AudioLanguagePreference: 'eng' } },
+    { Id: 'a', Name: 'ana', Configuration: { SubtitleLanguagePreference: 'eng', SubtitleMode: 'Always', AudioLanguagePreference: 'eng' } },
     { Id: 'b', Name: 'sam', Configuration: { SubtitleLanguagePreference: '', SubtitleMode: 'Default' } },
-    { Id: 'c', Name: 'kid', Configuration: { SubtitleLanguagePreference: 'ron', SubtitleMode: 'Smart' } },
+    { Id: 'c', Name: 'kid', Configuration: { SubtitleLanguagePreference: 'spa', SubtitleMode: 'Smart' } },
   ];
-  const first = preferenceChanges(users, 'ron', null);
-  assert.deepEqual(first.map((c) => [c.id, c.config.SubtitleLanguagePreference, c.config.SubtitleMode, c.config.AudioLanguagePreference]), [['a', 'ron', 'Always', 'eng'], ['b', 'ron', 'Default', undefined]]);
-  const done = { lang: 'ron', users: ['a', 'b', 'c'] };
-  // ana picked English herself afterwards: left alone; a new user with no mode: Smart
-  const later = [{ ...users[0], Configuration: { ...users[0].Configuration, SubtitleLanguagePreference: 'eng' } }, users[1], users[2], { Id: 'd', Name: 'new', Configuration: { SubtitleLanguagePreference: '', SubtitleMode: '' } }];
-  assert.deepEqual(preferenceChanges(later, 'ron', done).map((c) => [c.id, c.config.SubtitleMode]), [['d', 'Smart']]);
+  const first = preferenceChanges(users, 'spa', null);
+  assert.deepEqual(first.map((c) => [c.id, c.config.SubtitleLanguagePreference, c.config.SubtitleMode, c.config.AudioLanguagePreference]), [['a', 'spa', 'Smart', 'eng'], ['b', 'spa', 'Smart', undefined]]);
+  const done = { lang: 'spa', users: ['a', 'b', 'c'] };
+  // ana picked English herself afterwards: her language stays; someone set Default again: Smart; a new user: both
+  const later = [{ Id: 'a', Name: 'ana', Configuration: { SubtitleLanguagePreference: 'eng', SubtitleMode: 'Smart' } }, { Id: 'b', Name: 'sam', Configuration: { SubtitleLanguagePreference: 'spa', SubtitleMode: 'Default' } }, users[2], { Id: 'd', Name: 'new', Configuration: { SubtitleLanguagePreference: '', SubtitleMode: '' } }];
+  assert.deepEqual(preferenceChanges(later, 'spa', done).map((c) => [c.id, c.config.SubtitleLanguagePreference, c.config.SubtitleMode]), [['b', 'spa', 'Smart'], ['d', 'spa', 'Smart']]);
   // The profile's language changed: everyone again
   assert.deepEqual(preferenceChanges(later, 'eng', done).map((c) => c.id), ['b', 'c', 'd']);
 
   const posts = [];
-  const jellyfin = { get: async (p) => (p === '/Users' ? users : cultures), post: async (p, body) => posts.push([p, body.SubtitleLanguagePreference]) };
-  const bazarr = { defaultProfile: async () => 1, profiles: async () => [{ profileId: 1, name: 'Default RO EN', items: [{ language: 'ro' }, { language: 'en' }] }] };
+  const jellyfin = { get: async (p) => (p === '/Users' ? users : cultures), post: async (p, body) => posts.push([p, body.SubtitleLanguagePreference, body.SubtitleMode]) };
+  const bazarr = { defaultProfile: async () => 1, profiles: async () => [{ profileId: 1, name: 'Default ES EN', items: [{ language: 'es' }, { language: 'en' }] }] };
   const dir = mkdtempSync(join(tmpdir(), 'courierr-subs-'));
   const job = subtitlePreference({ jellyfin, bazarr, log: () => {}, file: join(dir, 'subtitles.json') });
   await job.run();
-  assert.deepEqual(posts, [['/Users/Configuration?userId=a', 'ron'], ['/Users/Configuration?userId=b', 'ron']]);
+  assert.deepEqual(posts, [['/Users/Configuration?userId=a', 'spa', 'Smart'], ['/Users/Configuration?userId=b', 'spa', 'Smart']]);
+  users[0].Configuration = { ...users[0].Configuration, SubtitleLanguagePreference: 'spa', SubtitleMode: 'Smart' };
+  users[1].Configuration = { ...users[1].Configuration, SubtitleLanguagePreference: 'spa', SubtitleMode: 'Smart' };
   await subtitlePreference({ jellyfin, bazarr, log: () => {}, file: join(dir, 'subtitles.json') }).run();
   assert.equal(posts.length, 2, 'remembered across restarts');
   rmSync(dir, { recursive: true, force: true });

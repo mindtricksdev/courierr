@@ -1,4 +1,4 @@
-// Courierr's page and its JSON API (/api/v1/...), on port 8099. The page (src/ui: plain HTML, CSS and JavaScript)
+// Courierr's page and its JSON API (/api/v1/...), on port 8484. The page (src/ui: plain HTML, CSS and JavaScript)
 // uses only the API, so a script can do whatever the page does.
 //   Open:        GET /ping ("OK", for health checks), GET /api/v1/auth, POST /api/v1/login, the page's files
 //   Signed in:   everything else (auth.mjs: a Jellyfin administrator, or a Jellyfin API key in X-Api-Key)

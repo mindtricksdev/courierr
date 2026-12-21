@@ -146,3 +146,40 @@ test('the activity list keeps the last 500 (newest first), the log the last 1000
   assert.equal(newer('2.10.0', '2.9.3'), true);
   assert.equal(newer('2.4.0', '2.4.0'), false);
 });
+
+test("the page: Courierr's own API key (X-Api-Key), regenerated from Settings → General; local addresses only when allowed", async () => {
+  const { t, call, signIn, base } = await withPage();
+  try {
+    const key = t.store.apiKey();
+    assert.match(key, /^[0-9a-f]{32}$/);
+    assert.equal((await call('/api/v1/status', { headers: { 'X-Api-Key': key } })).status, 200);
+    const { cookie } = await signIn();
+    const view = await (await call('/api/v1/settings', { cookie })).json();
+    assert.equal(view.general.apiKey, key, 'shown to a signed-in administrator, like the *arr apps');
+    const fresh = await (await call('/api/v1/settings/apikey', { method: 'POST', cookie, body: {}, headers: { Origin: base } })).json();
+    assert.notEqual(fresh.general.apiKey, key);
+    assert.equal((await call('/api/v1/status', { headers: { 'X-Api-Key': key } })).status, 401, 'the old key stops working');
+    // The test's requests come from 127.0.0.1: local
+    assert.equal((await call('/api/v1/status')).status, 401);
+    assert.equal((await call('/api/v1/settings', { method: 'PUT', cookie, body: { general: { authRequired: 'never' } } })).status, 400);
+    assert.equal((await call('/api/v1/settings', { method: 'PUT', cookie, body: { general: { authRequired: 'disabledForLocalAddresses' } } })).status, 200);
+    assert.equal((await call('/api/v1/status')).status, 200);
+  } finally {
+    await t.app.page.close();
+    await t.stop();
+  }
+});
+
+test('local addresses, and the log files rotated like the *arr apps', async () => {
+  const { isLocal } = await import('../src/auth.mjs');
+  for (const a of ['127.0.0.1', '10.1.2.3', '172.18.0.1', '192.168.1.20', '::1', '::ffff:192.168.1.5', 'fd00::1', 'fe80::1']) assert.equal(isLocal(a), true, a);
+  for (const a of ['8.8.8.8', '172.32.0.1', '2001:db8::1', '', '::ffff:1.1.1.1']) assert.equal(isLocal(a), false, a);
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-logs-'));
+  const j = journal({ logDir: join(dir, 'logs'), logBytes: 2000 });
+  for (let i = 0; i < 400; i++) j.log(`line ${i} ${'x'.repeat(40)}`);
+  const { readdirSync } = await import('node:fs');
+  const files = readdirSync(join(dir, 'logs')).sort();
+  assert.deepEqual(files, ['courierr.0.txt', 'courierr.1.txt', 'courierr.2.txt', 'courierr.3.txt', 'courierr.4.txt', 'courierr.txt']);
+  assert.match(readFileSync(join(dir, 'logs', 'courierr.txt'), 'utf8'), /\|Info\|line 399 /);
+  rmSync(dir, { recursive: true, force: true });
+});

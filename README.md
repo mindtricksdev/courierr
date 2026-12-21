@@ -6,7 +6,7 @@ it carries the intent from one to the others, and tells you what happened: in **
 ready-to-send phone notifications, with WhatsApp-ready text for the person who asked.
 
 You delete a movie in Jellyfin, but Radarr still has it and Seerr still says it's *available*, so nobody can request it
-again. Bazarr is set to Romanian and English, yet every file carries 27 subtitle languages and three foreign dubs.
+again. Bazarr says Spanish and English, yet every file carries 27 subtitle languages and three foreign dubs.
 Finished torrents pile up in Transmission for months because nothing removes them. And when something does happen,
 you hear about it from four apps in four formats, or not at all.
 
@@ -43,7 +43,7 @@ services:
       - BAZARR_URL=http://bazarr:6767      # optional: tracks and subtitles follow Bazarr
       - TRANSMISSION_URL=http://user:password@transmission:9091   # optional: downloads cleanup
     ports:
-      - 8099:8099                          # the page
+      - 8484:8484                          # the page
     volumes:
       - ./courierr:/config                 # settings and state
       - /path/to/media:/data               # optional: read-write, at the same path Radarr and Sonarr use
@@ -51,7 +51,7 @@ services:
     restart: unless-stopped
 ```
 
-Then open **http://your-server:8099**, sign in with a **Jellyfin administrator** account, and tick what you want in
+Then open **http://your-server:8484**, sign in with a **Jellyfin administrator** account, and tick what you want in
 **Settings → Features**. Radarr, Sonarr and Jellyfin (their addresses and API keys) are read from **Seerr's own
 settings**, so there's nothing else to configure. A new install sends readable notifications and publishes the Home
 Assistant sensors; everything that deletes or rewrites files stays off until you tick it.
@@ -111,6 +111,7 @@ applies at once, no restart:
 | `BAZARR_API_KEY` | from `/bazarr/config.yaml` | Bazarr's API key, if you'd rather not mount its config. |
 | `TRANSMISSION_URL` | none | Transmission's RPC with its login: `http://user:password@transmission:9091`. While tracks are trimmed, a file Transmission still seeds is left for later. |
 | `TZ` | `UTC` | Your time zone, for times in messages and logs, e.g. `Europe/London`. |
+| `PUID`, `PGID` | `1000` | The user and group Courierr runs as (its files in `/config`, the files it rewrites). |
 | `SEERR_PUBLIC_URL` | Seerr's Application URL | Where a message's "View" button points (`https://requests.example.com`), if Seerr's settings don't have it. |
 | `JELLYFIN_PUBLIC_URL` | Jellyfin's external URL in Seerr | Where posters in messages load from (`https://jellyfin.example.com`), if Seerr's settings don't have it. |
 
@@ -118,7 +119,7 @@ Any other variable is ignored, the feature switches of 2.3 and earlier included.
 
 ## The page
 
-Courierr serves its page on **port 8099**, laid out like Sonarr and Radarr (dark by default, a light theme in
+Courierr serves its page on **port 8484**, laid out like Sonarr and Radarr (dark by default, a light theme in
 Settings → General, and it works on a phone):
 
 - **Activity**: the library pass (progress, ETA, files still seeding) and a history of what Courierr did, in sentences.
@@ -126,25 +127,32 @@ Settings → General, and it works on a phone):
   that couldn't be trimmed and why.
 - **Downloads**: every torrent in Transmission and what Courierr decided for it: removed after import, never imported,
   left alone.
-- **Settings**: General (theme, where things are), Connections (each app and whether it answers), Features (the
+- **Settings**: General (theme, authentication, the API key, where things are), Connections (each app and whether it answers), Features (the
   checkboxes, saved with **Save Changes**), Notifications (the connections below, each with a **Test** button).
 - **System**: Status (health warnings, connections, version, a newer release), Tasks (run the library pass, re-apply
   Jellyfin's subtitle language, check the downloads, read Jellyfin's library or Seerr's settings now), Logs (filterable).
 
 ![Courierr's Library page in the light theme: per movie and show, the audio and subtitle languages dropped and kept, and the space freed](docs/library-light.png)
 
+Port **8484** keeps the *arr family's repeated digits (Sonarr 8989, Radarr 7878, Prowlarr 9696, Bazarr 6767) without
+taking one of theirs.
+
 **Signing in.** Only a **Jellyfin administrator** gets in: Courierr asks Jellyfin to check the name and password
 (and closes the Jellyfin session that creates right away). The session is an HttpOnly, SameSite=Strict cookie; five
-wrong passwords from one address make it wait 15 minutes. No key or password is ever shown on the page.
+wrong passwords from one address make it wait 15 minutes. Like the *arr apps, Settings → General → **Authentication
+Required** can be **Disabled for Local Addresses** (10.x, 172.16–31.x, 192.168.x, loopback, IPv6 private and
+link-local). Behind Docker's port mapping every visitor may look local to Courierr, so keep it **Enabled** unless you
+know what Courierr sees.
 
-**The API.** The page uses only Courierr's own JSON API, so anything it does can be scripted: send a Jellyfin API key
-(Dashboard → API Keys) as `X-Api-Key`.
+**The API.** The page uses only Courierr's own JSON API (`/api/v1`), so anything it does can be scripted with the
+**API key** from Settings → General (made at the first start, kept in `/config/settings.json`, regenerated there), as
+the `X-Api-Key` header like the *arr apps. A Jellyfin API key works too.
 
 ```sh
-curl -H "X-Api-Key: $JELLYFIN_API_KEY" http://your-server:8099/api/v1/status       # health, connections, jobs
-curl -H "X-Api-Key: $JELLYFIN_API_KEY" http://your-server:8099/api/v1/activity     # recent activity
-curl -H "X-Api-Key: $JELLYFIN_API_KEY" -X POST -H 'Content-Type: application/json' -d '{}' \
-  http://your-server:8099/api/v1/tasks/library-pass                                 # run the library pass now
+curl -H "X-Api-Key: $COURIERR_API_KEY" http://your-server:8484/api/v1/status       # health, connections, jobs
+curl -H "X-Api-Key: $COURIERR_API_KEY" http://your-server:8484/api/v1/activity     # recent activity
+curl -H "X-Api-Key: $COURIERR_API_KEY" -X POST -H 'Content-Type: application/json' -d '{}' \
+  http://your-server:8484/api/v1/tasks/library-pass                                 # run the library pass now
 ```
 
 Also `GET /api/v1/library`, `/downloads`, `/settings`, `/logs?filter=`, `/tasks`; `PUT /api/v1/settings`; and
@@ -215,11 +223,18 @@ another path: its item is found by folder and file name.
 
 ### Jellyfin's subtitle language follows Bazarr
 
-With **Jellyfin subtitles follow Bazarr** ticked, every Jellyfin user's **preferred subtitle language** becomes the first language of
-Bazarr's default profile (the one new movies and shows get), in the code Jellyfin itself uses (`ron` for Romanian,
-the way it tags the streams it reads). Each user's **subtitle mode** stays as they set it (an unset one becomes
-Smart). It's applied when the profile's first language changes and to each new user; someone who picks another
-language afterwards is left alone. Checked every 10 minutes.
+With **Jellyfin subtitles follow Bazarr** ticked, every Jellyfin user's **preferred subtitle language** becomes the
+first language of Bazarr's default profile (the one new movies and shows get), in the code Jellyfin itself uses
+(`spa` for Spanish, the way it tags the streams it reads), and every user's **subtitle mode** is kept on **Smart**.
+
+What Smart does (Jellyfin's own rule): when the audio that plays is **not** in the preferred subtitle language, a
+subtitle in that language comes on by itself (an external one first, then one flagged default, a full one before a
+forced one); when the audio **is** in that language, only a forced subtitle shows. The audio that plays is the file's
+default track (Jellyfin's "Play default audio track", on by default), else the one in the user's preferred audio
+language. Courierr never sets an audio preference, so the original audio stays first.
+
+The language is applied when the profile's first language changes and to each new user (someone who picks another
+language afterwards is left alone); Smart is kept for everyone. Checked every 10 minutes.
 
 ### Downloads don't pile up
 
@@ -391,8 +406,9 @@ and a status file for the health check.
 - **Without a volume**, it works just the same, but after the container is **recreated** it starts from "now": events
   from the downtime are skipped, not replayed, and the track trimmer probes the library again.
 
-The volume must be writable by uid 1000 (the image's user), and so must the media, for trimming tracks and cleaning up
-downloads.
+Courierr runs as `PUID`/`PGID` (default 1000/1000, like the linuxserver.io images) and makes `/config` theirs at start;
+the media must be writable by them too, for trimming tracks and cleaning up downloads. Its log is also in
+`/config/logs/courierr.txt` (rotated at 1 MB, five kept), as the page's System → Logs shows it.
 
 ## Health and checks
 
@@ -465,7 +481,7 @@ triggers, and the jobs that need Bazarr or Transmission stay off.
 
 **Upgrading from 2.3?** The feature switches left the environment, with no fallback: `CLEANUP_ON_JELLYFIN_DELETE`,
 `CLEANUP_DRY_RUN`, `MQTT_SEND_READABLE_NOTIFICATIONS`, `MQTT_SYNC_HA_SENSORS`, `TRIM_TRACKS`, `SET_JELLYFIN_SUBTITLES`
-and `CLEANUP_DOWNLOADS` are now checkboxes (Settings → Features). Map port 8099, open the page, tick what you had.
+and `CLEANUP_DOWNLOADS` are now checkboxes (Settings → Features). Map port 8484, open the page, tick what you had. (3.0 is that release: its number says it breaks the old switches.)
 `MQTT_URL` is optional now.
 
 **Upgrading from 2.0?** `arr/notify` is now a notify action's data: `title` and `message` stay at the top, everything

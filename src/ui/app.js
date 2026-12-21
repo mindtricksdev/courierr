@@ -89,7 +89,7 @@ const PAGES = {
   '/activity': { title: 'Activity', render: activityPage },
   '/library': { title: 'Library', render: libraryPage },
   '/downloads': { title: 'Downloads', render: downloadsPage },
-  '/settings/general': { title: 'General', render: generalPage },
+  '/settings/general': { title: 'General', render: generalPage, form: true },
   '/settings/connections': { title: 'Connections', render: connectionsPage },
   '/settings/features': { title: 'Features', render: featuresPage, form: true },
   '/settings/notifications': { title: 'Notifications', render: notificationsPage, form: true },
@@ -346,18 +346,37 @@ function setTheme(t) {
   document.documentElement.dataset.theme = t === 'auto' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : t;
 }
 async function generalPage(el) {
-  toolbar([]);
   const s = await api('/settings');
   const g = s.general;
+  let auth = g.authRequired;
+  state.dirty = false;
+  const save = async () => {
+    try {
+      await api('/settings', { method: 'PUT', body: { general: { authRequired: auth } } });
+      state.dirty = false;
+      toast('Settings saved');
+      show();
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  };
+  const bar = () => toolbar([{ id: 'save', icon: 'save', label: state.dirty ? 'Save Changes' : 'No Changes', disabled: !state.dirty, run: save }]);
+  bar();
   const row = (label, value, help = '') => `<div class="form-group"><label>${label}</label><div><div style="padding-top:6px;color:var(--text-strong)">${value || '<span class="muted">none</span>'}</div>${help ? `<div class="help">${help}</div>` : ''}</div></div>`;
   el.innerHTML = `
+    <div class="section"><div class="legend">Security</div>
+      ${row('Authentication', 'Jellyfin administrator (login page)', 'Only a Jellyfin administrator can sign in; Jellyfin checks the password.')}
+      <div class="form-group"><label for="auth">Authentication Required</label><div><select id="auth"><option value="enabled">Enabled</option><option value="disabledForLocalAddresses">Disabled for Local Addresses</option></select><div class="help">Change which requests authentication is required for. Behind Docker’s port mapping every visitor may look local: do not change unless you understand the risks.</div></div></div>
+      <div class="form-group"><label for="apikey">API Key</label><div><div style="display:flex;gap:8px;max-width:520px"><input type="password" id="apikey" value="${esc(g.apiKey)}" readonly aria-label="API key"><button class="btn icon-only" id="show-key" title="Show">${icon('info')}</button><button class="btn icon-only danger" id="new-key" title="Regenerate">${icon('refresh')}</button></div><div class="help">For scripts: send it as the X-Api-Key header to /api/v1.</div></div></div>
+    </div>
     <div class="section"><div class="legend">UI</div>
       <div class="form-group"><label for="theme">Theme</label><div><select id="theme"><option value="dark">Dark</option><option value="light">Light</option><option value="auto">Same as the system</option></select><div class="help">Kept in this browser.</div></div></div>
     </div>
     <div class="section"><div class="legend">Host</div>
-      ${row('Page', `port ${esc(g.port)}`, 'Courierr’s page and its API (/api/v1). Only a Jellyfin administrator can sign in.')}
+      ${row('Port Number', esc(g.port), 'Courierr’s page and its API (/api/v1).')}
       ${row('Time zone', esc(g.timeZone), 'TZ in the environment: times in messages and logs.')}
       ${row('State folder', esc(g.dataDir), 'Settings, the activity list, what each job remembers.')}
+      ${row('Log files', esc(g.logs), 'courierr.txt, rotated at 1 MB (five kept).')}
     </div>
     <div class="section"><div class="legend">Links in messages</div>
       ${row('Seerr', esc(g.seerrPublicUrl), 'Where a message’s “View” button points (SEERR_PUBLIC_URL, else Seerr’s Application URL).')}
@@ -366,6 +385,22 @@ async function generalPage(el) {
   const sel = document.getElementById('theme');
   sel.value = themeName();
   sel.onchange = () => setTheme(sel.value);
+  const a = document.getElementById('auth');
+  a.value = auth;
+  a.onchange = () => ((auth = a.value), (state.dirty = auth !== g.authRequired), bar());
+  const key = document.getElementById('apikey');
+  document.getElementById('show-key').onclick = () => (key.type = key.type === 'password' ? 'text' : 'password');
+  document.getElementById('new-key').onclick = async () => {
+    if (!confirm('Make a new API key? Scripts using the old one stop working.')) return;
+    try {
+      const r = await api('/settings/apikey', { method: 'POST', body: {} });
+      key.value = r.general.apiKey;
+      key.type = 'text';
+      toast('New API key made');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  };
 }
 
 async function connectionsPage(el) {
@@ -497,7 +532,7 @@ async function statusPage(el) {
     <div class="section"><div class="legend">Health</div>${health ? `<table><tbody>${health}</tbody></table>` : `<p><span class="status-icon ok">${icon('ok')}</span> No issues with your configuration.</p>`}</div>
     <div class="section"><div class="legend">Connections</div><table><tbody>${conns}</tbody></table></div>
     <div class="section"><div class="legend">About</div><dl class="info-grid">
-      <dt>Version</dt><dd>${esc(s.version)}${s.latest && s.latest !== s.version ? ` <span class="muted">(latest ${esc(s.latest)})</span>` : ''}</dd>
+      <dt>Version</dt><dd>${esc(s.version)}${s.updateAvailable ? ` <span class="label warning">update available: ${esc(s.latest)}</span>` : s.latest ? ' <span class="label success">up to date</span>' : ''}</dd>
       <dt>Features on</dt><dd>${Object.entries(f).filter(([, v]) => v).map(([k]) => `<span class="label accent">${esc(k)}</span>`).join('') || 'none'}</dd>
       <dt>Jellyfin socket</dt><dd>${esc(s.status?.jellyfinSocket ?? '')}</dd>
       <dt>Library read</dt><dd>${esc(ago(s.status?.libraryOk ? new Date(s.status.libraryOk).toISOString() : ''))}</dd>
@@ -528,7 +563,7 @@ async function logsPage(el) {
   toolbar([{ id: 'refresh', icon: 'refresh', label: 'Refresh', run: () => show() }]);
   const lines = await api(`/logs?filter=${encodeURIComponent(logFilter)}`);
   const focused = document.activeElement?.id === 'log-filter';
-  el.innerHTML = `<div class="section"><div class="filter"><input type="text" id="log-filter" placeholder="Filter (e.g. tracks, downloads, failed)" value="${esc(logFilter)}" aria-label="Filter the log"></div>
+  el.innerHTML = `<div class="section"><p class="small muted">The last 1000 lines, newest first. The full log is in /config/logs/courierr.txt.</p><div class="filter"><input type="text" id="log-filter" placeholder="Filter (e.g. tracks, downloads, failed)" value="${esc(logFilter)}" aria-label="Filter the log"></div>
     ${lines.length ? `<table><thead><tr><th style="width:30px"></th><th class="hide-phone">Time</th><th>Message</th></tr></thead><tbody>${lines.map((l) => `<tr><td><span class="status-icon ${l.level === 'warn' ? 'warning' : 'notice'}">${icon(l.level === 'warn' ? 'warning' : 'info')}</span></td><td class="nowrap small muted hide-phone">${esc(new Date(l.at).toLocaleTimeString())}</td><td style="font-family:var(--mono);font-size:13px;word-break:break-word">${esc(l.text)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No log lines match.</div>'}</div>`;
   const input = document.getElementById('log-filter');
   if (focused) (input.focus(), input.setSelectionRange(input.value.length, input.value.length));

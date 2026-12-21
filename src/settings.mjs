@@ -5,7 +5,7 @@
 // New installs: readable notifications and the Home Assistant sensors on; everything that deletes or rewrites files
 // off until someone ticks it.
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomBytes } from 'node:crypto';
 import { NOTIFIERS } from './notifiers.mjs';
 
 /** Each feature: its default and the one sentence the page shows under its checkbox. */
@@ -15,13 +15,17 @@ export const FEATURES = {
   cleanupOnDelete: { label: 'Clean up after deletions in Jellyfin', default: false, destructive: true, help: 'When something is really deleted in Jellyfin, remove it from Radarr/Sonarr and clear its Seerr request so it can be requested again.' },
   cleanupDryRun: { label: 'Rehearse that cleanup (dry run)', default: false, help: 'Check every deletion as above, but remove nothing: the messages say what would have been removed.' },
   trimTracks: { label: 'Tracks follow Bazarr’s languages', default: false, destructive: true, needs: 'bazarr', help: 'Keep only the subtitles in Bazarr’s languages and the audio in the original language plus those, with a lossless remux checked before it replaces the file.' },
-  setSubtitles: { label: 'Jellyfin subtitles follow Bazarr', default: false, needs: 'bazarr', help: 'Set every Jellyfin user’s preferred subtitle language to the first language of Bazarr’s default profile.' },
+  setSubtitles: { label: 'Jellyfin subtitles follow Bazarr', default: false, needs: 'bazarr', help: 'Set every Jellyfin user’s preferred subtitle language to the first language of Bazarr’s default profile, and keep every user on the Smart subtitle mode: those subtitles come on whenever the audio is in another language.' },
   cleanupDownloads: { label: 'Clean up finished downloads', default: false, destructive: true, needs: 'transmission', help: 'Remove stopped or finished torrents (with their data) once every video in them is in the library; report the ones never imported.' },
 };
 
 export const MASK = '********';
 
-const defaults = () => ({ features: Object.fromEntries(Object.entries(FEATURES).map(([k, f]) => [k, f.default])), notifications: [] });
+/** Who must sign in, like the *arr apps' Settings → General → Authentication Required. */
+export const AUTH_REQUIRED = ['enabled', 'disabledForLocalAddresses'];
+export const newApiKey = () => randomBytes(16).toString('hex');
+
+const defaults = () => ({ general: { authRequired: 'enabled', apiKey: newApiKey() }, features: Object.fromEntries(Object.entries(FEATURES).map(([k, f]) => [k, f.default])), notifications: [] });
 
 /** Checks and cleans a notification connection; `old`: the saved one, whose secrets a masked field keeps. Throws on a bad one. */
 export function cleanConnection(c, old = null) {
@@ -72,25 +76,60 @@ export function settingsStore({ file = null, log = () => {}, initial = null }) {
         log(`settings: a notification connection was left out (${error.message})`);
       }
     }
-    return { features, notifications };
+    const general = { ...d.general };
+    if (AUTH_REQUIRED.includes(saved?.general?.authRequired)) general.authRequired = saved.general.authRequired;
+    if (/^[0-9a-f]{32}$/.test(saved?.general?.apiKey ?? '')) general.apiKey = saved.general.apiKey;
+    return { general, features, notifications };
+  }
+
+  // A new install (or one from before 3.0): its API key is made and kept now
+  if (file) {
+    try {
+      const was = JSON.parse(readFileSync(file, 'utf8'));
+      if (was?.general?.apiKey !== current.general.apiKey) write();
+    } catch (error) {
+      // Only a missing file is made: an unreadable one is left for a person to look at
+      if (error.code === 'ENOENT') write();
+    }
+  }
+  function write() {
+    if (!file) return;
+    try {
+      writeFileSync(`${file}.tmp`, `${JSON.stringify(current, undefined, 1)}\n`, { mode: 0o600 });
+      renameSync(`${file}.tmp`, file);
+    } catch (error) {
+      log(`settings: couldn't keep ${file} (${error.message})`);
+      throw error;
+    }
   }
 
   return {
     get: () => current,
     feature: (name) => !!current.features[name],
     /** The settings as the page may see them (secrets masked). */
-    view: () => ({ features: current.features, notifications: current.notifications.map(masked) }),
-    /** Saves { features?, notifications? } (a masked secret keeps its value); throws on a bad connection. */
+    view: () => ({ general: { authRequired: current.general.authRequired }, features: current.features, notifications: current.notifications.map(masked) }),
+    apiKey: () => current.general.apiKey,
+    /** A new API key (the old one stops working at once). */
+    regenerateKey() {
+      current = { ...current, general: { ...current.general, apiKey: newApiKey() } };
+      write();
+      log('settings: a new API key was made');
+      return current.general.apiKey;
+    },
+    /** Saves { general?: { authRequired }, features?, notifications? } (a masked secret keeps its value); throws on a bad connection. */
     save(next) {
       const features = { ...current.features };
       for (const k of Object.keys(features)) if (typeof next?.features?.[k] === 'boolean') features[k] = next.features[k];
       const notifications = next?.notifications ? next.notifications.map((c) => cleanConnection(c, current.notifications.find((o) => o.id === c.id))) : current.notifications;
-      const before = current;
-      current = { features, notifications };
-      if (file) {
-        writeFileSync(`${file}.tmp`, `${JSON.stringify(current, undefined, 1)}\n`, { mode: 0o600 });
-        renameSync(`${file}.tmp`, file);
+      const general = { ...current.general };
+      if (next?.general?.authRequired !== undefined) {
+        if (!AUTH_REQUIRED.includes(next.general.authRequired)) throw new Error('Authentication Required is "enabled" or "disabledForLocalAddresses"');
+        general.authRequired = next.general.authRequired;
       }
+      const before = current;
+      current = { general, features, notifications };
+      write();
+      if (general.authRequired !== before.general.authRequired) log(`settings: authentication ${general.authRequired === 'enabled' ? 'required for everyone' : 'not required from local addresses'}`);
       const changed = Object.keys(features).filter((k) => features[k] !== before.features[k]);
       if (changed.length) log(`settings: ${changed.map((k) => `${FEATURES[k].label} ${features[k] ? 'on' : 'off'}`).join('; ')}`);
       for (const fn of listeners) fn(current, before);
