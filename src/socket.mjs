@@ -10,7 +10,7 @@
  * { target() → { base, key }, log, onOpen(), onActivity() (a new entry: read it), onRefused() (the handshake failed: maybe a new key),
  *   backoff, WebSocketImpl }. Returns { start(), close(), connected(), status() }.
  */
-export function jellyfinSocket({ target, log, onOpen = () => {}, onActivity = () => {}, onRefused = () => {}, backoff = [1, 2, 5, 10, 30, 60], WebSocketImpl = globalThis.WebSocket, now = () => Date.now() }) {
+export function jellyfinSocket({ target, log, onOpen = () => {}, onActivity = () => {}, onRefused = () => {}, backoff = [1, 2, 5, 10, 30, 60], WebSocketImpl = globalThis.WebSocket, now = () => Date.now(), keepAliveFloor = 5 }) {
   let ws = null;
   let up = false;
   let closed = false;
@@ -20,6 +20,9 @@ export function jellyfinSocket({ target, log, onOpen = () => {}, onActivity = ()
   let openedAt = 0;
   let downSince = now();
   let lastError = '';
+  // When the socket last heard anything: nothing for twice Jellyfin's keepalive timeout, and it's dead (a half-open
+  // TCP connection never closes by itself), so it's dropped and made again
+  let lastHeard = 0;
 
   function connect() {
     if (closed) return;
@@ -38,6 +41,7 @@ export function jellyfinSocket({ target, log, onOpen = () => {}, onActivity = ()
     }
     ws = s;
     s.onopen = () => {
+      lastHeard = now();
       up = true;
       openedAt = now();
       lastError = '';
@@ -48,6 +52,7 @@ export function jellyfinSocket({ target, log, onOpen = () => {}, onActivity = ()
         .catch((error) => log(`jellyfin: after connecting: ${error.message}`));
     };
     s.onmessage = (m) => {
+      lastHeard = now();
       let msg;
       try {
         msg = JSON.parse(typeof m.data === 'string' ? m.data : Buffer.from(m.data).toString());
@@ -56,8 +61,11 @@ export function jellyfinSocket({ target, log, onOpen = () => {}, onActivity = ()
       }
       if (msg.MessageType === 'ForceKeepAlive') {
         clearInterval(keepAlive);
-        const every = Math.max(5, Number(msg.Data) || 60) * 500;
-        keepAlive = setInterval(() => s.readyState === 1 && s.send(JSON.stringify({ MessageType: 'KeepAlive' })), every);
+        const timeout = Math.max(keepAliveFloor, Number(msg.Data) || 60) * 1000;
+        keepAlive = setInterval(() => {
+          if (now() - lastHeard > 2 * timeout) return dead(s, timeout);
+          if (s.readyState === 1) s.send(JSON.stringify({ MessageType: 'KeepAlive' }));
+        }, timeout / 2);
         keepAlive.unref?.();
         s.send(JSON.stringify({ MessageType: 'KeepAlive' }));
       } else if (msg.MessageType === 'ActivityLogEntry') {
@@ -84,6 +92,22 @@ export function jellyfinSocket({ target, log, onOpen = () => {}, onActivity = ()
       }
       later();
     };
+  }
+
+  /** A socket that went quiet: dropped as if it had closed, and made again. */
+  function dead(s, timeout) {
+    if (ws !== s) return;
+    log(`jellyfin: socket silent for ${Math.round((2 * timeout) / 1000)} s: reconnecting`);
+    ws = null;
+    clearInterval(keepAlive);
+    up = false;
+    downSince = now();
+    try {
+      s.close();
+    } catch {
+      // Already gone
+    }
+    later();
   }
 
   function later() {

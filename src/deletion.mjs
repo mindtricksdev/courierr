@@ -13,11 +13,17 @@
 //   - the Seerr entry goes only with Radarr's/Sonarr's: they had it and don't now, or (not there: Janitorr removes from
 //     Radarr/Sonarr first, then Jellyfin drops it) their log says they removed it in the last 24 hours.
 //
+//
+// Never many at once: more than CAP real removals within WINDOW (a disk gone, a library dropped, a bad rule elsewhere)
+// and the rest is held, not removed: one message asks to confirm on Courierr's page (Activity → Needs a look), and
+// a confirmed one is checked again from the start. Removals are also spaced out (PACE_MS apart).
+//
 // The message says who removed it: Janitorr when that very item (the movie; every season or episode that went; a whole
 // show: each of its seasons) had a copy in a Leaving Soon library (library.mjs marks it `soon`), else
 // Radarr/Sonarr by hand ("Already removed from Radarr.") or Courierr; and the space freed: Radarr's/Sonarr's size while
 // they still had it, else the library index's (Jellyfin's).
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
+import { saveJson } from './files.mjs';
 import { size, ago, eventItem, pad } from './text.mjs';
 
 const DELETED = { icon: 'mdi:delete-circle', group: 'jellyfin', channel: 'Media library' };
@@ -29,11 +35,17 @@ const RENAMED = new Set(['movieFileRenamed', 'episodeFileRenamed']);
 const DELETED_FILE = new Set(['movieFileDeleted', 'episodeFileDeleted']);
 const LATELY = 24 * 3600000;
 const FAILED = new Set(['failed', 'aborted', 'cancelled', 'orphaned']);
+// At most this many removals (movies, shows, Seerr entries alongside) in this window without a person confirming
+export const CAP = 5;
+export const WINDOW = 3600000;
+const PACE_MS = 5000;
 
 /** Thrown when it can't be told whether it's still there: nothing is removed. */
 export class CantTell extends Error {}
 /** Thrown when Courierr stops while a deletion is being checked: it stays in the state file and is checked at the next start. */
 export class Stopped extends Error {}
+/** Thrown when too many removals came at once: the check is held for a person to confirm. */
+export class Held extends Error {}
 
 const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
 const one = (list) => (list.length === 1 ? list[0] : null);
@@ -59,6 +71,12 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
 
   // The checks in hand (id → { id, kind, key, items, at }): what a stop leaves for the next start
   const pending = new Map();
+  // Held for a person to confirm (id → the check, as in `pending`); `removals`: when the last ones happened
+  const held = new Map();
+  const removals = [];
+  let lastRemoval = 0;
+  // A show's monitoring changed one at a time (a GET, then a PUT of the whole show)
+  const showLocks = new Map();
   // Gone from the library, not in a check yet (id → its record, `at` when it went): handed to handle() in a moment
   const queued = new Map();
   const running = new Set();
@@ -67,11 +85,13 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
   const stopped = new Promise((resolve) => (wake = resolve));
   // What the last run left (read now, so a save before resume() keeps it)
   const left = { pending: [], queued: [] };
+  let saidHeld = false;
   if (file) {
     try {
       const saved = JSON.parse(readFileSync(file, 'utf8'));
       left.pending = saved.pending ?? [];
       left.queued = saved.queued ?? [];
+      for (const e of saved.held ?? []) held.set(e.id, e);
     } catch (error) {
       if (error.code !== 'ENOENT') log(`deletions: ${file} can't be read (${error.message}): no checks to resume`);
     }
@@ -81,8 +101,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
   function save() {
     if (!file) return;
     try {
-      writeFileSync(`${file}.tmp`, JSON.stringify({ pending: [...pending.values()], queued: [...queued.values()] }));
-      renameSync(`${file}.tmp`, file);
+      saveJson(file, { pending: [...pending.values()], queued: [...queued.values()], held: [...held.values()] });
     } catch (error) {
       log(`deletions: can't keep the checks in hand in ${file} (${error.message})`);
     }
@@ -119,6 +138,52 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     return Promise.all(jobs);
   }
 
+  /**
+   * Before Courierr removes anything: within the cap (else Held: kept for a person to confirm), and spaced out.
+   * `entry.confirmed`: a person confirmed it on the page.
+   */
+  async function mayRemove(entry) {
+    const t = now();
+    while (removals.length && t - removals[0] > WINDOW) removals.shift();
+    if (!entry.confirmed && removals.length >= CAP) throw new Held(`more than ${CAP} removals within an hour`);
+    const wait = lastRemoval + PACE_MS - now();
+    if (wait > 0) await sleep(wait);
+    if (stopping) throw new Stopped('stopped');
+    lastRemoval = now();
+    removals.push(lastRemoval);
+  }
+
+  /** Holds a check for a person to confirm; one message per burst. */
+  function holdForConfirm(entry, test) {
+    const id = entry.id;
+    held.set(id, { ...entry, heldAt: now() });
+    save();
+    log(`jellyfin: deletion of ${names(entry.items)} held: more than ${CAP} removals within an hour, nothing removed until it's confirmed on Courierr's page`);
+    for (const it of entry.items.filter((i) => i.type === 'Movie' || i.type === 'Series' || entry.items.length === 1)) told(it, 'held', { detail: `Held: more than ${CAP} removals within an hour. Confirm it on Courierr's page.` }, test);
+    if (saidHeld) return null;
+    saidHeld = true;
+    return notify({ title: 'Several deletions at once: confirm?', message: `More than ${CAP} things were deleted in Jellyfin within an hour. Courierr removed the first ${CAP} from Radarr/Sonarr and is holding the rest. If that was you, confirm them on Courierr's page (Activity → Needs a look); if not, check your disks and Jellyfin's libraries.`, ...DELETED, color: RED, tag: 'jellyfin_deleted_held', importance: 'high' }, { test });
+  }
+
+  /** The held checks (the page's Needs a look). */
+  const heldList = () => [...held.values()].map((e) => ({ id: e.id, kind: e.kind, names: names(e.items), heldAt: new Date(e.heldAt).toISOString() }));
+
+  /** A person confirmed held checks (all, or `ids`): each is checked again from the start, then removed past the cap. */
+  function confirm(ids = null) {
+    const list = [...held.values()].filter((e) => !ids || ids.includes(e.id));
+    for (const e of list) held.delete(e.id);
+    if (!held.size) saidHeld = false;
+    save();
+    return Promise.all(list.map((e) => check({ kind: e.kind, key: e.key, items: e.items, at: e.at, confirmed: true }, false)));
+  }
+
+  /** Drops held checks without removing anything. */
+  function dismiss(ids = null) {
+    for (const e of [...held.values()]) if (!ids || ids.includes(e.id)) held.delete(e.id);
+    if (!held.size) saidHeld = false;
+    save();
+  }
+
   /** One check, kept in the file while it's in hand (a real one: cleanup on, not a Leaving Soon copy, not a test). */
   function check(entry, test) {
     const id = `${entry.kind}:${entry.items.map((i) => i.id).sort().join(',')}`;
@@ -130,7 +195,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
       pending.set(id, { id, ...entry });
       save();
     }
-    const job = entry.kind === 'movie' ? movie(entry.items[0], test, entry.at) : show(entry.key, entry.items, test, entry.at);
+    const job = entry.kind === 'movie' ? movie(entry.items[0], test, entry.at, entry) : show(entry.key, entry.items, test, entry.at, entry);
     return job.then(
       (result) => {
         finished(id);
@@ -138,6 +203,10 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
       },
       (error) => {
         running.delete(id);
+        if (error instanceof Held) {
+          finished(id);
+          return holdForConfirm({ id, ...entry }, test);
+        }
         if (error instanceof Stopped) {
           log(`jellyfin: the deletion check of ${names(entry.items)} stopped with Courierr: ${file && keep ? 'checked again at the next start' : 'dropped, nothing removed'}`);
           return null;
@@ -220,7 +289,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
 
   // ---- a movie
 
-  async function movie(it, test, at = now()) {
+  async function movie(it, test, at = now(), entry = {}) {
     const what = `jellyfin: movie "${it.name}"${it.year ? ` (${it.year})` : ''} removed${test ? ' (test)' : ''}`;
     if (notOurs(it, [it], what, test)) return null;
     const note = (color, lines, by) => ({ title: by === 'janitorr' ? `Janitorr removed ${it.name}` : `${it.name} was deleted`, message: lines.join(' '), ...DELETED, color, tag: `jellyfin_deleted#${it.name}` });
@@ -273,6 +342,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     } else if (again.gone) (removed = true), (by = janitorr ? 'janitorr' : 'radarr'), (line = janitorr ? null : 'Already removed from Radarr.');
     else if (test || dry()) line = `Radarr would remove it (${test ? 'test' : 'dry run'}).`;
     else {
+      await mayRemove(entry);
       try {
         await radarr.del(`/api/v3/movie/${m.id}?deleteFiles=true&addImportExclusion=false`);
         removed = true;
@@ -300,7 +370,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
 
   // ---- a show, or its seasons and episodes
 
-  async function show(key, items, test, at = now()) {
+  async function show(key, items, test, at = now(), entry = {}) {
     const whole = items.find((i) => i.type === 'Series');
     const current = whole ?? (key.startsWith('name:') ? null : library.get(key));
     const name = whole?.name ?? current?.name ?? items[0].series ?? '';
@@ -331,7 +401,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
       return cantTell(error.message);
     }
     try {
-      if (whole) return await deletedSeries(whole, series, { items, what, note, test, at });
+      if (whole) return await deletedSeries(whole, series, { items, what, note, test, at, entry });
       if (!series) {
         log(`${what}: no single show in Sonarr by ${how}: nothing to do`);
         return null;
@@ -343,7 +413,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     }
   }
 
-  async function deletedSeries(it, series, { items = [], what, note, test, at }) {
+  async function deletedSeries(it, series, { items = [], what, note, test, at, entry = {} }) {
     await settle(at);
     const back = (await fresh()).find((r) => r.type === 'Series' && r.id !== it.id && (it.tvdb ? r.tvdb === it.tvdb : same(r.name, it.name) && r.year === it.year));
     if (back) {
@@ -373,6 +443,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     } else if (again.gone) (removed = true), (by = janitorr ? 'janitorr' : 'sonarr'), (line = janitorr ? null : 'Already removed from Sonarr.');
     else if (test || dry()) line = `Sonarr would remove it (${test ? 'test' : 'dry run'}).`;
     else {
+      await mayRemove(entry);
       try {
         await sonarr.del(`/api/v3/series/${series.id}?deleteFiles=true&addImportListExclusion=false`);
         removed = true;
@@ -455,12 +526,18 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
       try {
         const ids = ge.map((e) => e.id);
         for (const n of gs) ids.push(...eps.filter((x) => x.seasonNumber === n).map((x) => x.id));
-        if (gs.length) {
-          const full = await sonarr.get(`/api/v3/series/${series.id}`);
-          for (const s of full.seasons) if (gs.includes(s.seasonNumber)) s.monitored = false;
-          await sonarr.put(`/api/v3/series/${series.id}`, full);
-        }
-        if (ids.length) await sonarr.put('/api/v3/episode/monitor', { episodeIds: ids, monitored: false });
+        // One change to a show at a time: another check of the same show could PUT what it read before this one
+        const before = showLocks.get(series.id) ?? Promise.resolve();
+        const mine = before.then(async () => {
+          if (gs.length) {
+            const full = await sonarr.get(`/api/v3/series/${series.id}`);
+            for (const s of full.seasons) if (gs.includes(s.seasonNumber)) s.monitored = false;
+            await sonarr.put(`/api/v3/series/${series.id}`, full);
+          }
+          if (ids.length) await sonarr.put('/api/v3/episode/monitor', { episodeIds: ids, monitored: false });
+        });
+        showLocks.set(series.id, mine.catch(() => {}));
+        await mine;
         done = true;
         line = `Sonarr stopped monitoring ${label}, so ${gs.length + ge.length > 1 ? "they aren't" : "it isn't"} downloaded again.`;
       } catch (error) {
@@ -497,6 +574,17 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     }
     const root = (roots ?? []).filter((r) => path && (path === r.path || path.startsWith(`${r.path.replace(/\/+$/, '')}/`))).sort((a, b) => b.path.length - a.path.length)[0];
     if (root && root.accessible === false) throw new CantTell(`${app.name} can't reach its folder ${root.path}`);
+    // Where Courierr sees the same folder (its media mount): an empty root folder is a disk that isn't there, not
+    // every movie deleted
+    if (root) {
+      let list = null;
+      try {
+        list = readdirSync(root.path);
+      } catch {
+        // Not mounted in Courierr: Radarr's/Sonarr's word is all there is
+      }
+      if (list && !list.length) throw new CantTell(`${root.path} is empty (a disk not mounted?)`);
+    }
   }
 
   /** Runs a command (RescanMovie, RescanSeries) and waits for it to finish. */
@@ -618,6 +706,6 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     }
   }
 
-  return { hold, handle, resume, stop };
+  return { hold, handle, resume, stop, heldList, confirm, dismiss };
 }
 

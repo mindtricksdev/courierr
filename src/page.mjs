@@ -2,12 +2,13 @@
 // activity, what each job did, the settings, the logs, and the tasks. Served by web.mjs behind auth.mjs.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { authGate, AuthError } from './auth.mjs';
+import { authGate, AuthError, LOCAL } from './auth.mjs';
 import { webServer } from './web.mjs';
 import { FEATURES, cleanConnection, cleanClient } from './settings.mjs';
 import { CLIENTS, downloadClient } from './downloadclient.mjs';
 import { NOTIFIERS, sendTo } from './notifiers.mjs';
 import { VERSION } from './config.mjs';
+import { CAP } from './deletion.mjs';
 
 const CHECK_MS = 30000;
 const UPDATE_MS = 6 * 3600000;
@@ -21,7 +22,7 @@ export const newer = (a, b) => {
   return false;
 };
 
-export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, jobs, journal, box, status, library, port, log, now = () => Date.now(), fetchImpl = fetch }) {
+export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, deletions = null, jobs, journal, box, status, library, port, log, now = () => Date.now(), fetchImpl = fetch }) {
   const gate = authGate({ jellyfin: () => svc.current().jellyfin, apiKey: () => store.apiKey(), localOk: () => store.get().general.authRequired === 'disabledForLocalAddresses', log, now, fetchImpl });
 
   // ---- the apps' health, asked at most every 30 s
@@ -57,6 +58,8 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, jo
   // ---- a newer release (GitHub's tags), asked every 6 hours
   let update = { at: 0, latest: null };
   async function latest() {
+    // Settings → General can turn the check off (it asks api.github.com)
+    if (!store.get().general.checkUpdates) return null;
     if (now() - update.at < UPDATE_MS) return update.latest;
     update.at = now();
     try {
@@ -98,6 +101,8 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, jo
     if (failed) out.push({ level: 'warning', source: 'Tracks', message: `${failed} file${failed > 1 ? 's' : ''} couldn't be trimmed (Library)` });
     const never = (jobs.downloads?.decisions().torrents ?? []).filter((d) => d.action === 'report');
     if (never.length) out.push({ level: 'warning', source: 'Downloads', message: `${never.length} download${never.length > 1 ? 's were' : ' was'} never imported (Downloads)` });
+    const held = deletions?.heldList() ?? [];
+    if (held.length) out.push({ level: 'error', source: 'Deletions', message: `${held.length} deletion${held.length > 1 ? 's' : ''} held: more than ${CAP} at once (Activity → Needs a look)` });
     const l = await latest();
     if (l && newer(l, VERSION)) out.push({ level: 'notice', source: 'Update', message: `Courierr ${l} is available (this is ${VERSION})` });
     return out;
@@ -121,13 +126,14 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, jo
     return { ...files, pass: jobs.tracks?.status() ?? null, on: !!jobs.tracks };
   };
 
-  const settingsView = () => ({
+  // The API key is shown to a signed-in administrator only: never to a visitor let in for being local
+  const settingsView = (user = null) => ({
     ...store.view(),
     featureInfo: Object.fromEntries(Object.entries(FEATURES).map(([k, f]) => [k, { label: f.label, help: f.help, destructive: !!f.destructive, available: f.needs === 'bazarr' ? !!bazarr : f.needs === 'downloadClient' ? !!client() : true, needs: f.needs ?? null }])),
     clientTypes: CLIENTS,
     downloadClientFromEnv: cfg.downloadClient ? { type: cfg.downloadClient.type, url: cfg.downloadClient.url, username: cfg.downloadClient.username } : null,
     notifierTypes: Object.fromEntries(Object.entries(NOTIFIERS).map(([k, n]) => [k, { label: n.label, fields: n.fields.map(({ name, label, secret, required, placeholder }) => ({ name, label, secret: !!secret, required: !!required, placeholder })) }])),
-    general: { ...store.view().general, apiKey: store.apiKey(), logs: cfg.dataDir ? join(cfg.dataDir, 'logs') : null, port, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, seerrPublicUrl: cfg.seerrPublicUrl || svc.current().main?.applicationUrl || '', jellyfinPublicUrl: cfg.jellyfinPublicUrl || svc.current().jellyfin?.externalHostname || '', dataDir: cfg.dataDir, mqtt: cfg.mqtt ? `${cfg.mqtt.host}:${cfg.mqtt.port} (as ${cfg.mqtt.username || 'anonymous'})` : null },
+    general: { ...store.view().general, apiKey: user && user !== LOCAL ? store.apiKey() : null, logs: cfg.dataDir ? join(cfg.dataDir, 'logs') : null, port, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, seerrPublicUrl: cfg.seerrPublicUrl || svc.current().main?.applicationUrl || '', jellyfinPublicUrl: cfg.jellyfinPublicUrl || svc.current().jellyfin?.externalHostname || '', dataDir: cfg.dataDir, mqtt: cfg.mqtt ? `${cfg.mqtt.host}:${cfg.mqtt.port} (as ${cfg.mqtt.username || 'anonymous'})` : null },
   });
 
   const api = {
@@ -135,7 +141,7 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, jo
     'GET /api/v1/activity': ({ query }) => journal.list(Math.min(500, Number(query.get('limit')) || 100)),
     'GET /api/v1/library': () => libraryView(),
     'GET /api/v1/downloads': () => ({ on: !!jobs.downloads, ...(jobs.downloads?.decisions() ?? { at: null, torrents: [] }), status: jobs.downloads?.status() ?? null, history: journal.list(500).filter((e) => e.kind === 'downloads').slice(0, 50) }),
-    'GET /api/v1/settings': () => settingsView(),
+    'GET /api/v1/settings': ({ user }) => settingsView(user),
     'PUT /api/v1/settings': ({ body, user }) => {
       try {
         store.save(body);
@@ -144,15 +150,18 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, jo
         throw new AuthError(400, error.message);
       }
       log(`page: settings saved by ${user}`);
-      return settingsView();
+      return settingsView(user);
     },
     'POST /api/v1/settings/:name': ({ name, user }) => {
       if (name !== 'apikey') throw new AuthError(404, 'not found');
       store.regenerateKey();
+      if (user === LOCAL) throw new AuthError(403, 'Sign in to make a new API key');
       log(`page: ${user} made a new API key`);
-      return settingsView();
+      return settingsView(user);
     },
-    'POST /api/v1/downloadclient/test': async ({ body }) => {
+    'POST /api/v1/downloadclient/test': async ({ body, user }) => {
+      // It connects where it's told: a signed-in administrator only
+      if (user === LOCAL) throw new AuthError(403, 'Sign in to test a connection');
       let c;
       try {
         c = cleanClient(body.downloadClient, store.get().downloadClient);
@@ -163,7 +172,8 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, jo
         throw new AuthError(400, error.message);
       }
     },
-    'POST /api/v1/notifications/test': async ({ body }) => {
+    'POST /api/v1/notifications/test': async ({ body, user }) => {
+      if (user === LOCAL) throw new AuthError(403, 'Sign in to test a connection');
       let c;
       try {
         c = cleanConnection(body.connection ?? {}, store.get().notifications.find((o) => o.id === body.connection?.id));
@@ -176,6 +186,20 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, jo
         throw new AuthError(400, error.message);
       }
       return { ok: true, message: `Sent to ${c.name}` };
+    },
+    'GET /api/v1/deletions/held': () => deletions?.heldList() ?? [],
+    'POST /api/v1/deletions/confirm': async ({ body, user }) => {
+      if (user === LOCAL) throw new AuthError(403, 'Sign in to confirm deletions');
+      const ids = Array.isArray(body.ids) ? body.ids : null;
+      log(`page: ${user} confirmed ${ids ? ids.length : 'every'} held deletion${ids?.length === 1 ? '' : 's'}`);
+      await deletions.confirm(ids);
+      return deletions.heldList();
+    },
+    'POST /api/v1/deletions/dismiss': ({ body, user }) => {
+      const ids = Array.isArray(body.ids) ? body.ids : null;
+      log(`page: ${user} dismissed ${ids ? ids.length : 'every'} held deletion${ids?.length === 1 ? '' : 's'}: nothing removed`);
+      deletions.dismiss(ids);
+      return deletions.heldList();
     },
     'GET /api/v1/logs': ({ query }) => journal.lines(query.get('filter') ?? '', 500),
     'GET /api/v1/tasks': () => Object.entries(TASKS).map(([id, t]) => ({ id, name: t.name, available: !t.job || !!jobs[t.job], last: ran[id] ?? null })),
@@ -196,7 +220,7 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, jo
     },
   };
 
-  const server = port != null ? webServer({ port, gate, api, log }) : null;
+  const server = port != null ? webServer({ port, gate, api, log, frameFrom: () => store.get().general.frameFrom }) : null;
   let bound = null;
   return { api, gate, listen: async () => (bound = (await server?.listen()) ?? null), port: () => bound, close: () => server?.close() ?? Promise.resolve() };
 }

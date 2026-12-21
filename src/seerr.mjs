@@ -1,5 +1,4 @@
-// Seerr's events, as its webhook sends them (the poller, seerr-poll.mjs, makes exactly those payloads; webhook.mjs can
-// take the real webhook instead): a request auto-approved, available (with how long it took, and WhatsApp to whoever
+// Seerr's events, as its webhook sends them (the poller, seerr-poll.mjs, makes exactly those payloads): a request auto-approved, available (with how long it took, and WhatsApp to whoever
 // asked), failed, an issue reported. Each also sets the arr status sensor and is told as it is
 // (arr/event/seerr/<requested|available|failed|issue>).
 import { took, titleCase } from './text.mjs';

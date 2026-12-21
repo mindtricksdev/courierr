@@ -264,3 +264,29 @@ test("Radarr's key changed in Seerr: refused once, Seerr's settings read again, 
     await t.stop();
   }
 });
+
+test("Jellyfin's socket: silent for twice its keepalive timeout, it's dropped and made again (a half-open connection never closes)", async () => {
+  const { jellyfinSocket } = await import('../src/socket.mjs');
+  const made = [];
+  class FakeSocket {
+    constructor() {
+      this.readyState = 1;
+      this.sent = [];
+      made.push(this);
+      setTimeout(() => (this.onopen(), this.onmessage({ data: JSON.stringify({ MessageType: 'ForceKeepAlive', Data: 0.05 }) })), 5);
+    }
+    send(m) {
+      this.sent.push(m);
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+  const logs = [];
+  const s = jellyfinSocket({ target: () => ({ base: 'http://j', key: 'k' }), log: (l) => logs.push(l), WebSocketImpl: FakeSocket, backoff: [0.01], keepAliveFloor: 0.01 });
+  s.start();
+  await until(() => made.length >= 2, 3000);
+  s.close();
+  assert.ok(made[0].closed, 'the silent one closed');
+  assert.ok(logs.some((l) => /socket silent for/.test(l)));
+});

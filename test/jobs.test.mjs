@@ -6,14 +6,16 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, linkSync, statSync, readFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chooseStreams, verifyRemux, dropped, trimmer } from '../src/tracks.mjs';
+import { chooseStreams, verifyRemux, dropped, trimmer, externalLanguages } from '../src/tracks.mjs';
 import { languages } from '../src/languages.mjs';
 import { jellyfinCode, preferenceChanges, subtitlePreference } from '../src/subtitles.mjs';
-import { decide, reportNote, BIG } from '../src/downloads.mjs';
+import { decide, reportNote } from '../src/downloads.mjs';
 import { keyFromConfig } from '../src/bazarr.mjs';
 
 const LIST = [
-  { name: 'Romanian', code2: 'ro', code3: 'ron' },
+  { name: 'Spanish', code2: 'es', code3: 'spa' },
+  { name: 'German', code2: 'de', code3: 'deu' },
+  { name: 'Portuguese', code2: 'pt', code3: 'por' },
   { name: 'English', code2: 'en', code3: 'eng' },
   { name: 'Korean', code2: 'ko', code3: 'kor' },
   { name: 'French', code2: 'fr', code3: 'fra' },
@@ -21,7 +23,7 @@ const LIST = [
   { name: 'Arabic', code2: 'ar', code3: 'ara' },
 ];
 const { code, byName } = languages(LIST);
-const RO_EN = ['ron', 'eng'];
+const ES_EN = ['spa', 'eng'];
 
 // ffprobe's streams, as it prints them (only what the rules read)
 const video = (index, more = {}) => ({ index, codec_type: 'video', codec_name: 'h264', profile: 'High', width: 1920, height: 1080, pix_fmt: 'yuv420p', avg_frame_rate: '24000/1001', ...more });
@@ -30,8 +32,8 @@ const sub = (index, language, more = {}) => ({ index, codec_type: 'subtitle', co
 const probe = (streams, duration = '5400.0') => ({ streams, format: { duration } });
 
 test('tracks: a Blu-ray remux keeps the original audio and the profile’s subtitles (forced and SDH too), drops the rest', () => {
-  const p = probe([video(0), audio(1, 'eng', { codec_name: 'truehd', channels: 8 }), audio(2, 'eng'), sub(3, 'eng', { forced: true }), sub(4, 'eng'), sub(5, 'eng', { sdh: true }), sub(6, 'ara'), sub(7, 'chi'), sub(8, 'rum'), sub(9, 'rus')]);
-  const { keep, drop } = chooseStreams(p, { wanted: RO_EN, original: byName('English'), code });
+  const p = probe([video(0), audio(1, 'eng', { codec_name: 'truehd', channels: 8 }), audio(2, 'eng'), sub(3, 'eng', { forced: true }), sub(4, 'eng'), sub(5, 'eng', { sdh: true }), sub(6, 'ara'), sub(7, 'chi'), sub(8, 'spa'), sub(9, 'rus')]);
+  const { keep, drop } = chooseStreams(p, { wanted: ES_EN, original: byName('English'), code });
   assert.deepEqual(keep, [0, 1, 2, 3, 4, 5, 8]);
   assert.deepEqual(drop.map((d) => d.language), ['ara', 'zho', 'rus']);
   assert.equal(dropped(drop), '3 subtitles (ara, zho, rus)');
@@ -39,34 +41,42 @@ test('tracks: a Blu-ray remux keeps the original audio and the profile’s subti
 
 test('tracks: a Korean film keeps Korean (original) and English audio, drops the Russian dub; a French film keeps its fre-tagged audio', () => {
   const p = probe([video(0), audio(1, 'kor'), audio(2, 'eng'), audio(3, 'rus'), sub(4, 'eng'), sub(5, 'kor')]);
-  const { keep, drop } = chooseStreams(p, { wanted: RO_EN, original: byName('Korean'), code });
+  const { keep, drop } = chooseStreams(p, { wanted: ES_EN, original: byName('Korean'), code });
   assert.deepEqual(keep, [0, 1, 2, 4]);
   assert.deepEqual(drop.map((d) => `${d.type}:${d.language}`), ['audio:rus', 'subtitle:kor']);
   assert.equal(dropped(drop), '1 audio (rus), 1 subtitle (kor)');
   const fr = probe([video(0), audio(1, 'fre'), audio(2, 'ger')]);
-  assert.deepEqual(chooseStreams(fr, { wanted: RO_EN, original: byName('French'), code }).keep, [0, 1]);
+  assert.deepEqual(chooseStreams(fr, { wanted: ES_EN, original: byName('French'), code }).keep, [0, 1]);
 });
 
 test('tracks: untagged audio always stays; untagged subtitles only when no subtitle is in a profile language', () => {
-  const withWanted = probe([video(0), audio(1), audio(2, 'und'), sub(3, 'und'), sub(4), sub(5, 'ron')]);
-  assert.deepEqual(chooseStreams(withWanted, { wanted: RO_EN, original: 'eng', code }).keep, [0, 1, 2, 5]);
+  const withWanted = probe([video(0), audio(1), audio(2, 'und'), sub(3, 'und'), sub(4), sub(5, 'spa')]);
+  assert.deepEqual(chooseStreams(withWanted, { wanted: ES_EN, original: 'eng', code }).keep, [0, 1, 2, 5]);
   const without = probe([video(0), audio(1, 'eng'), sub(2, 'und'), sub(3), sub(4, 'ara')]);
-  assert.deepEqual(chooseStreams(without, { wanted: RO_EN, original: 'eng', code }).keep, [0, 1, 2, 3]);
+  // Nothing in a profile language yet: every subtitle stays (until Bazarr brings one, in the file or next to it)
+  assert.deepEqual(chooseStreams(without, { wanted: ES_EN, original: 'eng', code }).keep, [0, 1, 2, 3, 4]);
+  assert.deepEqual(chooseStreams(without, { wanted: ES_EN, original: 'eng', code, externalWanted: true }).keep, [0, 1, 2, 3]);
 });
 
 test('tracks: never a file without audio; an unknown original language keeps all audio; the rest (cover, fonts, data) always stays', () => {
   const onlyDub = probe([video(0), audio(1, 'rus'), audio(2, 'ara')]);
-  assert.deepEqual(chooseStreams(onlyDub, { wanted: RO_EN, original: 'fra', code }).keep, [0, 1, 2]);
-  const unknown = probe([video(0), audio(1, 'rus'), audio(2, 'eng'), sub(3, 'rus')]);
-  assert.deepEqual(chooseStreams(unknown, { wanted: RO_EN, original: byName('Unknown'), code }).keep, [0, 1, 2]);
-  const extras = probe([video(0), audio(1, 'eng'), sub(2, 'ara'), { index: 3, codec_type: 'attachment', codec_name: 'ttf' }, video(4, { codec_name: 'mjpeg', disposition: { attached_pic: 1 } }), { index: 5, codec_type: 'data', codec_name: 'bin_data' }]);
-  assert.deepEqual(chooseStreams(extras, { wanted: RO_EN, original: 'eng', code }).keep, [0, 1, 3, 4, 5]);
+  assert.deepEqual(chooseStreams(onlyDub, { wanted: ES_EN, original: 'fra', code }).keep, [0, 1, 2]);
+  const unknown = probe([video(0), audio(1, 'rus'), audio(2, 'eng'), sub(3, 'rus'), sub(4, 'spa')]);
+  assert.deepEqual(chooseStreams(unknown, { wanted: ES_EN, original: byName('Unknown'), code }).keep, [0, 1, 2, 4]);
+  const extras = probe([video(0), audio(1, 'eng'), sub(2, 'ara'), sub(6, 'eng'), { index: 3, codec_type: 'attachment', codec_name: 'ttf' }, video(4, { codec_name: 'mjpeg', disposition: { attached_pic: 1 } }), { index: 5, codec_type: 'data', codec_name: 'bin_data' }]);
+  assert.deepEqual(chooseStreams(extras, { wanted: ES_EN, original: 'eng', code }).keep, [0, 1, 6, 3, 4, 5]);
+});
+
+test("tracks: Bazarr's subtitle files next to a video count (\"<name>.es.srt\", \"<name>.es.forced.srt\"), other videos' don't", () => {
+  const names = ['Film.mkv', 'Film.es.srt', 'Film.en.forced.ass', 'Film.nfo', 'Other.de.srt', 'Film.xx.srt'];
+  assert.deepEqual([...externalLanguages('/m/Film.mkv', { code, list: () => names })].sort(), ['eng', 'spa']);
+  assert.deepEqual([...externalLanguages('/m/Gone.mkv', { code, list: () => { throw new Error('no'); } })], []);
 });
 
 test('tracks: the copy is checked: duration, exactly the streams kept, the video untouched (Dolby Vision included)', () => {
-  const before = probe([video(0, { side_data_list: [{ side_data_type: 'DOVI configuration record' }] }), audio(1, 'eng'), audio(2, 'rus'), sub(3, 'rum')], '5400.02');
+  const before = probe([video(0, { side_data_list: [{ side_data_type: 'DOVI configuration record' }] }), audio(1, 'eng'), audio(2, 'rus'), sub(3, 'ger')], '5400.02');
   const keep = [0, 1, 3];
-  const good = probe([video(0, { side_data_list: [{ side_data_type: 'DOVI configuration record' }] }), audio(1, 'eng'), sub(2, 'ron')], '5400.5');
+  const good = probe([video(0, { side_data_list: [{ side_data_type: 'DOVI configuration record' }] }), audio(1, 'eng'), sub(2, 'deu')], '5400.5');
   assert.equal(verifyRemux(before, good, keep, { code }), null);
   assert.match(verifyRemux(before, { ...good, format: { duration: '5300' } }, keep, { code }), /duration/);
   assert.match(verifyRemux(before, probe([good.streams[0], good.streams[1]], '5400'), keep, { code }), /2 streams instead of 3/);
@@ -76,7 +86,7 @@ test('tracks: the copy is checked: duration, exactly the streams kept, the video
 });
 
 /** A fake Bazarr, Radarr, Sonarr, Jellyfin; a fake ffmpeg/ffprobe that "remuxes" by writing a smaller file. */
-function trimSetup({ streams, torrents = [] }) {
+function trimSetup({ streams, torrents = [], ffmpeg = null }) {
   const dir = mkdtempSync(join(tmpdir(), 'courierr-tracks-'));
   const movieDir = join(dir, 'movies', 'Stone Orchard (2003)');
   const path = join(movieDir, 'Stone Orchard (2003).mkv');
@@ -92,7 +102,7 @@ function trimSetup({ streams, torrents = [] }) {
   const sonarr = app('sonarr', () => []);
   const jellyfin = app('jellyfin', () => null);
   const bazarr = {
-    profiles: async () => [{ profileId: 1, name: 'Default RO EN', items: [{ language: 'ro' }, { language: 'en' }] }],
+    profiles: async () => [{ profileId: 1, name: 'Default ES EN', items: [{ language: 'es' }, { language: 'en' }] }],
     languages: async () => LIST,
     assigned: async () => ({ series: new Map(), movies: new Map([[7, 1]]) }),
   };
@@ -109,6 +119,7 @@ function trimSetup({ streams, torrents = [] }) {
       const kept = all.length && JSON.parse(readFileSync(`${target}.keep`, 'utf8'));
       return { status: 0, stdout: JSON.stringify(probe(kept.map((i, n) => ({ ...before.streams.find((s) => s.index === i), index: n })))), stderr: '' };
     }
+    if (ffmpeg) return ffmpeg(target);
     const keep = [];
     for (let i = 0; i < args.length; i++) if (args[i] === '-map') keep.push(Number(args[i + 1].split(':')[1]));
     writeFileSync(target, Buffer.alloc(2500));
@@ -151,7 +162,7 @@ test('tracks: a file still seeding (hardlinked, or a file the download client ha
   rmSync(link);
   // No hardlink, but the client's torrent is that very file (it was added where it lies): still seeding
   const s2 = trimSetup({ streams: [video(0), audio(1, 'kor'), audio(2, 'rus')] });
-  const t2 = trimmer({ radarr: {}, sonarr: {}, jellyfin: {}, bazarr: { profiles: async () => [{ profileId: 1, items: [{ language: 'ro' }] }], languages: async () => LIST, assigned: async () => ({ series: new Map(), movies: new Map([[7, 1]]) }) }, client: () => ({ torrents: async () => [{ folder: join(s2.dir, 'movies', 'Stone Orchard (2003)'), files: [{ name: 'Stone Orchard (2003).mkv' }] }] }), notify: async () => {}, log: () => {}, run: async () => assert.fail('probed') });
+  const t2 = trimmer({ radarr: {}, sonarr: {}, jellyfin: {}, bazarr: { profiles: async () => [{ profileId: 1, items: [{ language: 'es' }] }], languages: async () => LIST, assigned: async () => ({ series: new Map(), movies: new Map([[7, 1]]) }) }, client: () => ({ torrents: async () => [{ folder: join(s2.dir, 'movies', 'Stone Orchard (2003)'), files: [{ name: 'Stone Orchard (2003).mkv' }] }] }), notify: async () => {}, log: () => {}, run: async () => assert.fail('probed') });
   await t2.refresh();
   assert.equal(await t2.handle(s2.file), 'seeding');
   // Once the torrent is gone, it's trimmed
@@ -182,10 +193,12 @@ test('tracks: the first pass ends with one message: files trimmed and the space 
 });
 
 test("subtitles: Bazarr's first language in Jellyfin's own code (spa, not the B form); set for everyone once, then only for new users; everyone kept on Smart", async () => {
-  const cultures = [{ TwoLetterISOLanguageName: 'es', ThreeLetterISOLanguageName: 'spa', ThreeLetterISOLanguageNames: ['spa'] }, { TwoLetterISOLanguageName: 'ro', ThreeLetterISOLanguageName: 'ron', ThreeLetterISOLanguageNames: ['ron', 'rum'] }];
+  const cultures = [{ TwoLetterISOLanguageName: 'es', ThreeLetterISOLanguageName: 'spa', ThreeLetterISOLanguageNames: ['spa'] }, { TwoLetterISOLanguageName: 'de', ThreeLetterISOLanguageName: 'deu', ThreeLetterISOLanguageNames: ['deu', 'ger'] }, { TwoLetterISOLanguageName: 'pt', ThreeLetterISOLanguageName: 'por', ThreeLetterISOLanguageNames: ['por'] }];
   assert.equal(jellyfinCode(cultures, 'es'), 'spa');
-  assert.equal(jellyfinCode(cultures, 'ro'), 'ron');
+  assert.equal(jellyfinCode(cultures, 'de'), 'deu');
   assert.equal(jellyfinCode(cultures, 'xx'), null);
+  // Bazarr's own variant codes: pb is Brazilian Portuguese
+  assert.equal(jellyfinCode(cultures, 'pb', code), 'por');
   const users = [
     { Id: 'a', Name: 'ana', Configuration: { SubtitleLanguagePreference: 'eng', SubtitleMode: 'Always', AudioLanguagePreference: 'eng' } },
     { Id: 'b', Name: 'sam', Configuration: { SubtitleLanguagePreference: '', SubtitleMode: 'Default' } },
@@ -202,7 +215,7 @@ test("subtitles: Bazarr's first language in Jellyfin's own code (spa, not the B 
 
   const posts = [];
   const jellyfin = { get: async (p) => (p === '/Users' ? users : cultures), post: async (p, body) => posts.push([p, body.SubtitleLanguagePreference, body.SubtitleMode]) };
-  const bazarr = { defaultProfile: async () => 1, profiles: async () => [{ profileId: 1, name: 'Default ES EN', items: [{ language: 'es' }, { language: 'en' }] }] };
+  const bazarr = { defaultProfile: async () => 1, languages: async () => LIST, profiles: async () => [{ profileId: 1, name: 'Default ES EN', items: [{ language: 'es' }, { language: 'en' }] }] };
   const dir = mkdtempSync(join(tmpdir(), 'courierr-subs-'));
   const job = subtitlePreference({ jellyfin, bazarr, log: () => {}, file: join(dir, 'subtitles.json') });
   await job.run();
@@ -214,30 +227,38 @@ test("subtitles: Bazarr's first language in Jellyfin's own code (spa, not the B 
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('downloads: removed only when stopped, complete, in an arr folder and every big video is in the library; never-imported ones told after 2 days', () => {
+test('downloads: removed only when stopped, complete, in an arr folder, every video (extras aside) in the library and no file shared with another torrent; never-imported ones told after 2 days', () => {
   const NOW = Date.parse('2026-12-21T12:00:00Z');
   const days = (n) => Math.floor((NOW - n * 86400000) / 1000);
-  const inLib = { nlink: 2, dev: 1, ino: 10 };
+  // Each file its own inode; these are in the library (hardlinked there)
+  const lib = (ino) => ({ nlink: 2, dev: 1, ino });
   const linkedElsewhere = { nlink: 2, dev: 1, ino: 11 };
-  const alone = { nlink: 1, dev: 1, ino: 12 };
-  const files = { '/d/complete/sonarr/Show.S01/e1.mkv': inLib, '/d/complete/sonarr/Show.S01/e2.mkv': inLib, '/d/complete/sonarr/Show.S01/sample.mkv': alone, '/d/complete/sonarr/Other/e1.mkv': alone, '/d/complete/radarr/Film/film.mkv': linkedElsewhere, '/d/complete/Salt Road/i.mp4': alone, '/d/complete/radarr/Done/d.mkv': inLib };
+  let next = 100;
+  const alone = () => ({ nlink: 1, dev: 1, ino: next++ });
+  const files = { '/d/complete/sonarr/Show.S01/e1.mkv': lib(20), '/d/complete/sonarr/Show.S01/e2.mkv': lib(21), '/d/complete/sonarr/Show.S01/sample.mkv': alone(), '/d/complete/sonarr/Other/e1.mkv': alone(), '/d/complete/radarr/Film/film.mkv': linkedElsewhere, '/d/complete/Salt Road/i.mp4': alone(), '/d/complete/radarr/Done/d.mkv': lib(22), '/d/complete/radarr/Seed/s.mkv': lib(23), '/d/complete/sonarr/Fresh/e1.mkv': alone(), '/d/complete/sonarr/Small/e1.mkv': lib(24), '/d/complete/sonarr/Small/e2.mkv': alone(), '/d/complete/radarr/X1/x.mkv': { nlink: 3, dev: 1, ino: 14 }, '/d/complete/radarr/X2/x.mkv': { nlink: 3, dev: 1, ino: 14 } };
   const stat = (p) => files[p] ?? null;
-  const big = BIG + 1;
+  const big = 2e9;
+  const library = new Set(['1:14', '1:20', '1:21', '1:22', '1:23', '1:24']);
   const torrents = [
     { hashString: 'h1', name: 'Show.S01', status: 0, percentDone: 1, downloadDir: '/d/complete/sonarr', doneDate: days(30), files: [{ name: 'Show.S01/e1.mkv', length: big }, { name: 'Show.S01/e2.mkv', length: big }, { name: 'Show.S01/sample.mkv', length: 50e6 }] },
     { hashString: 'h2', name: 'Other', status: 0, percentDone: 1, downloadDir: '/d/complete/sonarr', doneDate: days(100), sizeWhenDone: 4.4e9, files: [{ name: 'Other/e1.mkv', length: big }] },
     { hashString: 'h3', name: 'Film', status: 0, percentDone: 1, downloadDir: '/d/complete/radarr', doneDate: days(5), sizeWhenDone: 2e9, files: [{ name: 'Film/film.mkv', length: big }] },
     { hashString: 'h4', name: 'Salt Road', status: 0, percentDone: 1, downloadDir: '/d/complete', doneDate: days(14), sizeWhenDone: 15e9, files: [{ name: 'Salt Road/i.mp4', length: big }] },
     { hashString: 'h5', name: 'Missing', status: 0, percentDone: 1, downloadDir: '/d/complete/sonarr', doneDate: days(118), sizeWhenDone: 16e9, files: [{ name: 'Missing/e1.mkv', length: big }] },
-    { hashString: 'h6', name: 'Seeding', status: 6, percentDone: 1, downloadDir: '/d/complete/radarr', doneDate: days(1), files: [{ name: 'Done/d.mkv', length: big }] },
-    { hashString: 'h7', name: 'Fresh', status: 0, percentDone: 1, downloadDir: '/d/complete/sonarr', doneDate: days(1), files: [{ name: 'Other/e1.mkv', length: big }] },
+    { hashString: 'h6', name: 'Seeding', status: 6, percentDone: 1, downloadDir: '/d/complete/radarr', doneDate: days(1), files: [{ name: 'Seed/s.mkv', length: big }] },
+    { hashString: 'h7', name: 'Fresh', status: 0, percentDone: 1, downloadDir: '/d/complete/sonarr', doneDate: days(1), files: [{ name: 'Fresh/e1.mkv', length: big }] },
+    // A small episode counts as much as a big one: one not imported keeps the torrent
+    { hashString: 'h11', name: 'Small', status: 0, percentDone: 1, downloadDir: '/d/complete/sonarr', doneDate: days(9), sizeWhenDone: 2.2e9, files: [{ name: 'Small/e1.mkv', length: big }, { name: 'Small/e2.mkv', length: 200e6 }] },
+    // The same film in two torrents (a cross-seed, hardlinked): neither is removed
+    { hashString: 'h12', name: 'X1', status: 0, percentDone: 1, downloadDir: '/d/complete/radarr', doneDate: days(9), files: [{ name: 'X1/x.mkv', length: big }] },
+    { hashString: 'h13', name: 'X2', status: 0, percentDone: 1, downloadDir: '/d/complete/radarr', doneDate: days(9), files: [{ name: 'X2/x.mkv', length: big }] },
     { hashString: 'h8', name: 'Half', status: 4, percentDone: 0.5, downloadDir: '/d/complete/sonarr', doneDate: 0, addedDate: days(10), files: [{ name: 'Half/x.mkv', length: big }] },
     { hashString: 'h9', name: 'Music', status: 0, percentDone: 1, downloadDir: '/d/complete/sonarr', doneDate: days(10), files: [{ name: 'Music/a.flac', length: big }] },
     { hashString: 'h10', name: 'Done', status: 0, percentDone: 1, downloadDir: '/d/complete/radarr', doneDate: days(3), files: [{ name: 'Done/d.mkv', length: big }] },
   ];
   // As the download client gives them (downloadclient.mjs): written here in Transmission's own terms
   const generic = (t) => ({ id: t.hashString, name: t.name, active: t.status !== 0, complete: t.percentDone === 1, folder: t.downloadDir, files: t.files.map((f) => ({ name: f.name, size: f.length })), size: t.sizeWhenDone ?? 0, done: t.doneDate ? t.doneDate * 1000 : null, added: (t.addedDate ?? 0) * 1000 });
-  const out = decide(torrents.map(generic), { folders: ['/d/complete/sonarr', '/d/complete/radarr'], stat, library: new Set(['1:10']), now: NOW });
+  const out = decide(torrents.map(generic), { folders: ['/d/complete/sonarr', '/d/complete/radarr'], stat, library, now: NOW });
   const by = Object.fromEntries(out.map((d) => [d.torrent.name, `${d.action}: ${d.why}`]));
   assert.deepEqual(by, {
     'Show.S01': 'remove: imported',
@@ -251,14 +272,17 @@ test('downloads: removed only when stopped, complete, in an arr folder and every
     Half: 'keep: not complete',
     Music: 'keep: no video',
     Done: 'remove: imported',
+    Small: 'report: partly imported',
+    X1: 'keep: imported, but another torrent shares its files (a cross-seed)',
+    X2: 'keep: imported, but another torrent shares its files (a cross-seed)',
   });
   assert.equal(out.find((d) => d.torrent.name === 'Salt Road').outside, true);
   // Imported, but somewhere the arrs don't download to: never removed
-  const manual = decide([generic({ ...torrents[0], downloadDir: '/d/complete', files: [{ name: 'sonarr/Show.S01/e1.mkv', length: big }] })], { folders: ['/d/complete/sonarr'], stat, library: new Set(['1:10']), now: NOW });
+  const manual = decide([generic({ ...torrents[0], downloadDir: '/d/complete', files: [{ name: 'sonarr/Show.S01/e1.mkv', length: big }] })], { folders: ['/d/complete/sonarr'], stat, library, now: NOW });
   assert.equal(manual[0].action, 'keep');
 
   const note = reportNote(out.filter((d) => d.action === 'report'), NOW, 'Transmission');
-  assert.equal(note.title, '4 downloads were never imported');
+  assert.equal(note.title, '5 downloads were never imported');
   assert.match(note.message, /• Salt Road \(14 GB, finished 2 weeks ago, added by hand\)/);
   assert.match(note.message, /• Missing \(14\.9 GB, finished 4 months ago, its files are missing\)/);
   const one = reportNote(out.filter((d) => d.torrent.name === 'Other'), NOW, 'qBittorrent');
@@ -270,4 +294,27 @@ test("Bazarr's key is read from its config.yaml's auth section", () => {
   assert.equal(keyFromConfig('analytics:\n  enabled: false\nauth:\n  apikey: abc123\n  password: x\nsonarr:\n  apikey: nope\n'), 'abc123');
   assert.equal(keyFromConfig("sonarr:\n  apikey: nope\nauth:\n  type: null\n  apikey: 'q1'\n"), 'q1');
   assert.equal(keyFromConfig('auth:\n  apikey: \n'), null);
+});
+
+test('tracks: a failure of the machine (no space, a disk error, a stop) is tried again; only a copy that didn\'t check out is remembered', async () => {
+  const streams = [video(0), audio(1, 'kor'), audio(2, 'rus')];
+  const full = trimSetup({ streams, ffmpeg: async () => ({ status: 1, stdout: '', stderr: 'Error writing trailer: No space left on device' }) });
+  await full.t.refresh();
+  assert.equal(await full.t.handle(full.file), 'retry');
+  assert.equal(full.t.status().failed, 0);
+  const killed = trimSetup({ streams, ffmpeg: async () => ({ status: null, stdout: '', stderr: '' }) });
+  await killed.t.refresh();
+  assert.equal(await killed.t.handle(killed.file), 'retry');
+  const bad = trimSetup({ streams, ffmpeg: async () => ({ status: 1, stdout: '', stderr: 'Could not find tag for codec none in stream #2' }) });
+  await bad.t.refresh();
+  assert.equal(await bad.t.handle(bad.file), 'failed');
+  assert.equal(bad.t.status().failed, 1);
+  assert.equal(await bad.t.handle(bad.file), 'failed', 'remembered: not tried again until the file changes');
+  // Stopped while the copy is made: nothing remembered, the copy gone
+  const stopping = trimSetup({ streams, ffmpeg: async (target) => (writeFileSync(target, 'x'), stopping.t.stop(), { status: 0, stdout: '', stderr: '' }) });
+  await stopping.t.refresh();
+  assert.equal(await stopping.t.handle(stopping.file), 'stopped');
+  assert.equal(stopping.t.status().failed, 0);
+  assert.ok(!existsSync(join(stopping.dir, 'movies', 'Stone Orchard (2003)', '.Stone Orchard (2003).mkv.courierr.partial~')));
+  for (const x of [full, killed, bad, stopping]) rmSync(x.dir, { recursive: true, force: true });
 });

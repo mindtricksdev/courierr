@@ -183,3 +183,58 @@ test('local addresses, and the log files rotated like the *arr apps', async () =
   assert.match(readFileSync(join(dir, 'logs', 'courierr.txt'), 'utf8'), /\|Info\|line 399 /);
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('settings: a saved secret is never sent to a new address (ntfy server, download client URL)', async () => {
+  const s = settingsStore({});
+  s.save({ notifications: [{ type: 'ntfy', name: 'phones', fields: { server: 'https://ntfy.example', topic: 't', token: 'tok' } }], downloadClient: { type: 'qbittorrent', url: 'http://qb:8080', username: 'admin', password: 'pw' } });
+  const [c] = s.view().notifications;
+  s.save({ notifications: [{ ...c, fields: { ...c.fields, topic: 'other' } }] });
+  assert.equal(s.get().notifications[0].fields.token, 'tok', 'same server: kept');
+  s.save({ notifications: [{ ...c, fields: { ...c.fields, server: 'https://evil.example' } }] });
+  assert.equal(s.get().notifications[0].fields.token, '', 'new server: dropped');
+  s.save({ downloadClient: { ...s.view().downloadClient } });
+  assert.equal(s.get().downloadClient.password, 'pw');
+  s.save({ downloadClient: { ...s.view().downloadClient, url: 'http://elsewhere:8080' } });
+  assert.equal(s.get().downloadClient.password, '');
+});
+
+test('the page: never framed by another site unless Settings → General names it; a proxied or rebinding request is never "local"; a local visitor never sees the API key', async () => {
+  const { hostIsAddress } = await import('../src/auth.mjs');
+  assert.equal(hostIsAddress('192.168.1.102:8484'), true);
+  assert.equal(hostIsAddress('[::1]:8484'), true);
+  assert.equal(hostIsAddress('evil.example:8484'), false);
+  const { t, call, signIn, base } = await withPage();
+  try {
+    let r = await call('/');
+    assert.equal(r.headers.get('x-frame-options'), 'DENY');
+    assert.match(r.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+    const { cookie } = await signIn();
+    await call('/api/v1/settings', { method: 'PUT', cookie, body: { general: { authRequired: 'disabledForLocalAddresses', frameFrom: ['http://192.168.1.102:8095'] } }, headers: { Origin: base } });
+    r = await call('/');
+    assert.equal(r.headers.get('x-frame-options'), null);
+    assert.match(r.headers.get('content-security-policy'), /frame-ancestors 'self' http:\/\/192\.168\.1\.102:8095/);
+    assert.equal((await call('/api/v1/status')).status, 200, 'local, by address');
+    assert.equal((await call('/api/v1/status', { headers: { 'X-Forwarded-For': '203.0.113.9' } })).status, 401, 'through a proxy');
+    const { request } = await import('node:http');
+    const rebound = await new Promise((done) => request(`${base}/api/v1/status`, { headers: { Host: 'evil.example:8484' } }, (res) => (res.resume(), done(res.statusCode))).end());
+    assert.equal(rebound, 401, 'a rebound name');
+    assert.equal((await (await call('/api/v1/settings')).json()).general.apiKey, null, 'no API key for a local visitor');
+    assert.equal((await call('/api/v1/settings/apikey', { method: 'POST', body: {} })).status, 403);
+    assert.match((await (await call('/api/v1/settings', { cookie })).json()).general.apiKey, /^[0-9a-f]{32}$/);
+  } finally {
+    await t.app.page.close();
+    await t.stop();
+  }
+});
+
+test('sign-in: attempts count before Jellyfin answers; too many at once wait', async () => {
+  const { authGate } = await import('../src/auth.mjs');
+  let release;
+  const slow = new Promise((d) => (release = d));
+  const gate = authGate({ jellyfin: () => ({ base: 'http://j' }), fetchImpl: async () => (await slow, new Response('', { status: 401 })) });
+  const tries = [1, 2, 3].map(() => gate.signIn('admin', 'x', '10.0.0.9').catch((e) => e.status));
+  release();
+  assert.deepEqual((await Promise.all(tries)).sort(), [401, 401, 429]);
+  for (let i = 0; i < 3; i++) await gate.signIn('admin', 'x', '10.0.0.9').catch(() => {});
+  assert.equal(await gate.signIn('admin', 'x', '10.0.0.9').catch((e) => e.status), 429, 'five counted, the sixth waits');
+});

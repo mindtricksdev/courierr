@@ -131,7 +131,7 @@ packages and no frontend framework, in one small image for amd64 and arm64.
 | `SEERR_URL` | yes | Seerr's address, like `http://seerr:5055`. |
 | `SEERR_API_KEY` | yes | Seerr → Settings → General → API Key. |
 | `TZ` | no | Your time zone, like `Europe/Madrid`. Times in messages and logs use it. |
-| `PUID`, `PGID` | no | The user and group Courierr runs as (default 1000). It also uses them for the files it rewrites. |
+| `PUID`, `PGID` | no | The user and group Courierr runs as (default 1000). A file it rewrites keeps its owner and group; that only works for files this user owns, so others are left alone ([see below](#file-owners)). |
 | `MQTT_URL` | no | `mqtt://user:password@host:1883`, for Home Assistant. Write `@` in a password as `%40`. |
 | `BAZARR_URL` | no | Bazarr's address. Courierr reads Bazarr's API key from its `config.yaml`: mount the folder at `/bazarr`, read-only. |
 | `BAZARR_API_KEY` | no | Bazarr's API key, if you'd rather not mount its config. |
@@ -158,9 +158,19 @@ digits, and no other \*arr app uses it. It looks and works like the \*arr apps: 
 ![Courierr's Library page in the light theme: for each movie and show, the audio and subtitle languages removed and kept, and the space saved](docs/library-light.png)
 
 **Signing in.** Only a Jellyfin administrator can sign in. Jellyfin checks the password, so Courierr keeps no accounts
-of its own. Five wrong passwords make that address wait 15 minutes. Like the \*arr apps, Settings → General →
-**Authentication Required** can be set to **Disabled for Local Addresses**. Careful: behind Docker's port mapping,
-everyone may look local to Courierr. Leave it on **Enabled** unless you're sure.
+of its own. Five wrong passwords make that address wait 15 minutes.
+
+Like the \*arr apps, Settings → General → **Authentication Required** can be set to **Disabled for Local Addresses**.
+Be careful with it:
+
+- Behind Docker's port mapping, everyone may look local to Courierr.
+- A request through a reverse proxy (it sends `X-Forwarded-For`) never counts as local, and neither does one that
+  reaches Courierr by a name instead of an address (that's how a "DNS rebinding" web page would try it). Open it as
+  `http://192.168.x.x:8484`.
+- A visitor let in that way never sees the API key.
+
+Leave it on **Enabled** unless you're sure. The page also refuses to be shown inside another site's frame, unless you
+list that site in Settings → General → **Allowed to embed** (for a dashboard like Organizr).
 
 **The API.** The page only uses Courierr's own API, so you can script anything it does. Use the **API key** from
 Settings → General in the `X-Api-Key` header, just like with the \*arr apps:
@@ -198,8 +208,9 @@ Everything also shows on the page, so you see it even with no notifications at a
 Bazarr already knows which subtitle languages you want. Courierr uses that. For each movie and episode (mkv and mp4),
 using the language profile that title has in Bazarr, it keeps:
 
-- **Subtitles** in your profile's languages, including forced and SDH ones. Subtitles with no language tag stay only
-  if there's nothing in your languages.
+- **Subtitles** in your profile's languages, including forced and SDH ones. Until the file has a subtitle in one of
+  your languages (inside it, or a file Bazarr put next to it), **every** subtitle stays. Subtitles with no language
+  tag stay too, while there's nothing in your languages inside the file.
 - **Audio** in the original language (from Radarr or Sonarr), in your profile's languages, and audio with no language
   tag. Other dubs go.
 - **Everything else**: the video, cover art, fonts, chapters.
@@ -255,8 +266,9 @@ when Bazarr's first language changes, or for a new user. It checks every 10 minu
 Every 10 minutes, Courierr looks at your download client's torrents:
 
 - A torrent is **removed with its data** when it's stopped or finished, complete, in Radarr's or Sonarr's download
-  folder, and every real video in it (over 300 MB) is already in your library. Your library keeps its own copy (a
-  hardlink), so nothing you watch goes.
+  folder, and every video in it (samples, trailers and extras aside) is already in your library. Your library keeps
+  its own copy (a hardlink), so nothing you watch goes. A torrent that shares a file with another torrent (a
+  cross-seed) is never removed.
 - A torrent that finished **2 days ago but was never imported** gets one message. It's never removed. Neither is
   anything you added by hand outside Radarr's and Sonarr's folders.
 
@@ -281,7 +293,12 @@ When you delete something in Jellyfin, Courierr removes it from the rest of your
 - **When in doubt, nothing happens.** If an app doesn't answer, a rescan fails, or a disk isn't mounted, nothing is
   removed, and the message says why.
 - **Not right after an import.** Imported, upgraded or renamed in the last 10 minutes? Nothing is removed.
-- **Only an exact match.** A movie is matched by its TMDB id, a show by its TVDB id.
+- **Only an exact match.** A movie is matched by its TMDB id, a show by its TVDB id. Only when Jellyfin has no id for
+  it, by title and year, and only if exactly one matches.
+- **Never many at once.** After 5 removals within an hour, the rest are held, not removed. You get one message, and
+  each one waits in Activity → **Needs a look** with a **Confirm** button (it's checked again from the start before
+  anything is removed). Removals are also spaced a few seconds apart. And if a root folder looks empty to Courierr (a
+  disk that isn't mounted), nothing is removed.
 - **Then:** the movie or show is removed from Radarr or Sonarr (with no import exclusion, so it can come back), a
   season or episode is unmonitored, and the Seerr request is cleared so it can be requested again.
 - **A restart loses nothing.** A deletion being checked is kept in `/config` and checked again at the next start.
@@ -307,8 +324,10 @@ automation:
 ```
 
 Each message is exactly the data of a Home Assistant notify action: a title, a message, and the companion app's
-options (poster, buttons, colour). Extras ride along for your own automations: `whatsapp_to` and `whatsapp_message`
-(the person who asked, for your WhatsApp integration) and `logbook`.
+options (poster, buttons, colour). A few extras ride along, which the companion app ignores: `logbook`, and for a
+request that became available, `whatsapp_to` (the requester's Seerr email or name) and `whatsapp_message`. They're
+there if you want to build more yourself, for example an automation that messages the person who asked through a
+WhatsApp integration.
 
 Some examples (made-up titles):
 
@@ -371,6 +390,12 @@ Courierr also adds an **arr** device to Home Assistant, with no YAML:
   followed.
 - **Bazarr's** key is read from its `config.yaml` each time, so a new key is followed too.
 
+## File owners
+
+Courierr replaces a file it trimmed with one that has the same owner, group and permissions. Running as `PUID`, it
+can only do that for files that user owns. So run it as the same user as Radarr and Sonarr (usually 1000:1000), the
+user that owns your media. Files owned by someone else are skipped, not changed, and tried again later.
+
 ## What it keeps
 
 Courierr keeps small files in `/config`: its settings, where it is in Seerr's and Jellyfin's news, an index of your
@@ -416,7 +441,8 @@ Apprise or a webhook instead.
 
 **Is the page safe?** Only a Jellyfin administrator can sign in. Wrong passwords are slowed down. A change has to
 come from the page itself. Keys and passwords are never shown, except the API key on Settings → General. It's plain
-HTTP, so keep it on your home network, or put it behind your reverse proxy with HTTPS.
+HTTP, so keep it on your home network, or put it behind your reverse proxy with HTTPS. The Test buttons and the
+download client connect to the addresses you type, so only a signed-in administrator can use them.
 
 **Why not a Jellyfin plugin or webhooks?** Courierr reads each app through its normal API. There are no webhook
 addresses to keep in sync, and no plugin to update with every Jellyfin release.
@@ -430,12 +456,11 @@ behind and use twice the space. Once the torrent is gone, the file is trimmed.
 
 **Can I write my own messages?** Untick Readable notifications and build your own from `arr/event/...`.
 
-**Upgrading?**
-- From 3.0: `TRANSMISSION_URL` still works, but `DOWNLOAD_CLIENT_URL` (or Settings → Connections) is the new way.
-- From 2.x: the on/off switches moved from the environment to the page. `CLEANUP_ON_JELLYFIN_DELETE`,
-  `CLEANUP_DRY_RUN`, `MQTT_SEND_READABLE_NOTIFICATIONS`, `MQTT_SYNC_HA_SENSORS`, `TRIM_TRACKS`,
-  `SET_JELLYFIN_SUBTITLES` and `CLEANUP_DOWNLOADS` are ignored now. Map port 8484, open the page, and tick what you
-  had. `MQTT_URL` is optional now.
+**Does Courierr call home?** Only to ask GitHub whether a newer Courierr is out, every 6 hours, to show "update
+available" on System → Status. Turn it off in Settings → General → **Check for updates**.
+
+**I have more than one Radarr or Sonarr (4K, anime).** Courierr uses the default, non-4K Radarr and Sonarr from
+Seerr's settings. The others aren't looked at yet: their files aren't trimmed, and their deletions aren't cleaned up.
 
 ## Development
 

@@ -11,13 +11,21 @@
 // The language is set when the profile's first language changes and for each new user (a user who picks another one
 // afterwards is left alone); Smart is kept for everyone, checked every 10 minutes. /config/subtitles.json remembers
 // the language and the users done.
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { saveJson } from './files.mjs';
+import { languages } from './languages.mjs';
 
 const EVERY = 10 * 60000;
 
-/** Jellyfin's code for a Bazarr language (639-1, e.g. ro), from its cultures; null if it has none. */
-export function jellyfinCode(cultures, code2) {
-  const c = (cultures ?? []).find((x) => x.TwoLetterISOLanguageName === code2) ?? (cultures ?? []).find((x) => (x.ThreeLetterISOLanguageNames ?? []).includes(code2));
+/**
+ * Jellyfin's code for a Bazarr language (es, or a variant of Bazarr's own: pb, zt), from its cultures; null if it has
+ * none. `code`: languages().code (Bazarr's list), which knows Bazarr's variants.
+ */
+export function jellyfinCode(cultures, bazarrCode, code = (x) => x) {
+  const list = cultures ?? [];
+  const two = String(bazarrCode ?? '').toLowerCase().split('-')[0];
+  const three = code(bazarrCode);
+  const c = list.find((x) => x.TwoLetterISOLanguageName === two) ?? list.find((x) => three && (x.ThreeLetterISOLanguageNames ?? [x.ThreeLetterISOLanguageName]).includes(three));
   return c?.ThreeLetterISOLanguageName ?? null;
 }
 
@@ -57,7 +65,7 @@ export function subtitlePreference({ jellyfin, bazarr, log, journal = null, file
     const profile = (await bazarr.profiles()).find((p) => p.profileId === id);
     const first = profile?.items?.[0]?.language;
     if (!first) throw new Error("Bazarr has no default language profile (Settings → Languages → Default profiles)");
-    const code = jellyfinCode(await jellyfin.get('/Localization/Cultures'), first.split('-')[0]);
+    const code = jellyfinCode(await jellyfin.get('/Localization/Cultures'), first, languages(await bazarr.languages()).code);
     if (!code) throw new Error(`Jellyfin knows no language "${first}" (Bazarr's profile ${profile.name})`);
     const users = (await jellyfin.get('/Users')) ?? [];
     const changes = preferenceChanges(users, code, all ? null : done);
@@ -67,10 +75,7 @@ export function subtitlePreference({ jellyfin, bazarr, log, journal = null, file
       journal?.add({ kind: 'subtitles', subject: c.name, text: `${c.name} now gets ${c.config.SubtitleLanguagePreference || 'no'} subtitles in Jellyfin when the audio is in another language (Smart; Bazarr's profile ${profile.name})` });
     }
     done = { lang: code, profile: profile.name, users: users.map((u) => u.Id) };
-    if (file) {
-      writeFileSync(`${file}.tmp`, JSON.stringify(done));
-      renameSync(`${file}.tmp`, file);
-    }
+    if (file) saveJson(file, done);
     return changes;
   }
 

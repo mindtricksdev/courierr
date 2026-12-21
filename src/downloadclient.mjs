@@ -16,15 +16,13 @@ export const CLIENTS = { transmission: 'Transmission', qbittorrent: 'qBittorrent
 // The name Radarr and Sonarr give each in their download client settings (implementation)
 export const ARR_NAME = { transmission: 'Transmission', qbittorrent: 'QBittorrent' };
 
-/** DOWNLOAD_CLIENT_URL (or the older TRANSMISSION_URL) → { type, url, username, password }; null when unset. */
-export function fromUrl(text, fallbackType = null) {
+/** DOWNLOAD_CLIENT_URL → { type, url, username, password }; null when unset. */
+export function fromUrl(text) {
   if (!text) return null;
   const u = new URL(text);
-  const scheme = u.protocol.replace(/:$/, '');
-  const type = CLIENTS[scheme] ? scheme : fallbackType;
-  if (!type) throw new Error(`unknown download client "${scheme}" (transmission:// or qbittorrent://)`);
-  const http = CLIENTS[scheme] ? 'http:' : u.protocol;
-  return { type, url: `${http}//${u.host}${u.pathname.replace(/\/+$/, '')}`, username: decodeURIComponent(u.username), password: decodeURIComponent(u.password) };
+  const type = u.protocol.replace(/:$/, '');
+  if (!CLIENTS[type]) throw new Error(`unknown download client "${type}" (transmission:// or qbittorrent://)`);
+  return { type, url: `http://${u.host}${u.pathname.replace(/\/+$/, '')}`, username: decodeURIComponent(u.username), password: decodeURIComponent(u.password) };
 }
 
 /** { type, url, username, password } → the client; null when it isn't set up. */
@@ -35,7 +33,7 @@ export function downloadClient(conn, { timeout = 30000 } = {}) {
   throw new Error(`unknown download client "${conn.type}"`);
 }
 
-const trim = (p) => String(p ?? '').replace(/\/+$/, '');
+import { trimSlash as trim } from './files.mjs';
 const noAnswer = (name, error) => new Error(`${name} doesn't answer (${error.cause?.code ?? error.name})`);
 
 // ---- Transmission: its RPC (/transmission/rpc); its CSRF guard answers 409 with the session id to use
@@ -130,6 +128,9 @@ function qbittorrent({ url, username, password }, timeout) {
     }
     throw new Error('qBittorrent refused the login');
   }
+  // A torrent's files don't change once it has them: asked once per torrent (and size, for a torrent still fetching
+  // its metadata)
+  const fileCache = new Map();
   const STATE = (s) =>
     /^(error|missingFiles)$/.test(s) ? 'error' : /^(pausedUP|stoppedUP)$/.test(s) ? 'finished' : /^(pausedDL|stoppedDL)$/.test(s) ? 'stopped' : /^(uploading|stalledUP|forcedUP)$/.test(s) ? 'seeding' : /^(queuedUP|queuedDL)$/.test(s) ? 'queued' : /^checking/.test(s) ? 'checking' : 'downloading';
   return {
@@ -139,7 +140,12 @@ function qbittorrent({ url, username, password }, timeout) {
       const list = (await call('/torrents/info')) ?? [];
       const out = [];
       for (const t of list) {
-        const files = (await call(`/torrents/files?hash=${t.hash}`)) ?? [];
+        const key = `${t.hash}:${t.size}`;
+        let files = fileCache.get(key);
+        if (!files) {
+          files = (await call(`/torrents/files?hash=${t.hash}`)) ?? [];
+          if (files.length) fileCache.set(key, files);
+        }
         const state = STATE(t.state);
         out.push({
           id: t.hash,
@@ -154,12 +160,17 @@ function qbittorrent({ url, username, password }, timeout) {
           added: (t.added_on ?? 0) * 1000,
         });
       }
+      const live = new Set(list.map((t) => `${t.hash}:${t.size}`));
+      for (const k of fileCache.keys()) if (!live.has(k)) fileCache.delete(k);
       return out;
     },
     async categoryFolder(category) {
       const cats = (await call('/torrents/categories')) ?? {};
-      if (cats[category]?.savePath) return trim(cats[category].savePath);
-      return `${trim(await call('/app/defaultSavePath'))}/${category}`;
+      const base = trim(await call('/app/defaultSavePath'));
+      const path = cats[category]?.savePath;
+      // A category's folder may be relative to the default one
+      if (path) return path.startsWith('/') ? trim(path) : `${base}/${trim(path)}`;
+      return `${base}/${category}`;
     },
     remove: (id) => call('/torrents/delete', { form: { hashes: id, deleteFiles: 'true' } }),
     test: async () => (await call('/app/version')) || 'answers',

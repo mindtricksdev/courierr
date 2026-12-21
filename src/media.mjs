@@ -2,8 +2,20 @@
 // match): each movie's file, each show's episode files, with the movie's or show's original language. Both the track
 // trimmer (tracks.mjs) and the download cleanup (downloads.mjs) start from here.
 
-/** { radarr, sonarr } (api.mjs) → [{ kind: 'movie' | 'series', id, title, path, size, original }]. Throws when either can't be read. */
-export async function arrFiles({ radarr, sonarr }) {
+/**
+ * { radarr, sonarr } (api.mjs) → [{ kind: 'movie' | 'series', id, title, path, size, original }]. Throws when either
+ * can't be read. `maxAge`: a list read that long ago or less is used again (one Sonarr call per show adds up).
+ */
+const cache = new WeakMap();
+export async function arrFiles({ radarr, sonarr }, { maxAge = 0, now = Date.now } = {}) {
+  const hit = cache.get(radarr);
+  if (maxAge && hit && hit.sonarr === sonarr && now() - hit.at < maxAge) return hit.list;
+  const list = await readFiles({ radarr, sonarr });
+  if (radarr && typeof radarr === 'object') cache.set(radarr, { sonarr, at: now(), list });
+  return list;
+}
+
+async function readFiles({ radarr, sonarr }) {
   const out = [];
   for (const m of (await radarr.get('/api/v3/movie')) ?? []) {
     if (m.movieFile?.path) out.push({ kind: 'movie', id: m.id, title: m.year ? `${m.title} (${m.year})` : m.title, path: m.movieFile.path, size: m.movieFile.size, original: m.originalLanguage?.name ?? null });

@@ -3,13 +3,16 @@
 // stays forever with its data. Every 10 minutes Courierr looks at the client's torrents (downloadclient.mjs:
 // Transmission or qBittorrent):
 //   removed, with its data   stopped or finished, complete, in Radarr's or Sonarr's download folder (their category's
-//                            folder in the client), and every real video in it (over 300 MB) is hardlinked into the
-//                            library: imported. The library keeps its own link, so nothing it plays goes
+//                            folder in the client), every video in it (samples, trailers and extras aside) hardlinked
+//                            into the library: imported. The library keeps its own link, so nothing it plays goes. Never
+//                            when another torrent shares a file with it (a cross-seed): removing one would take the
+//                            other's data
 //   told, once               complete for 2 days and its videos never imported (not all of them, or files missing):
 //                            one message for all of them. Never removed. A torrent outside the arrs' folders (added by
 //                            hand) is only ever told about
 // Anything else (downloading, seeding with nothing wrong, no video at all) is left alone.
-import { statSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { statSync, readFileSync } from 'node:fs';
+import { saveJson, trimSlash as trim, inode } from './files.mjs';
 import { join, extname } from 'node:path';
 import { arrFiles } from './media.mjs';
 import { ARR_NAME } from './downloadclient.mjs';
@@ -17,12 +20,11 @@ import { size as sayBytes, duration } from './format.mjs';
 
 const EVERY = 10 * 60000;
 const VIDEO = new Set(['.mkv', '.mp4', '.m4v', '.avi', '.ts', '.m2ts', '.mov', '.wmv', '.webm']);
-export const BIG = 300 * 1024 * 1024;
+// Not the movie or episode itself: a sample, a trailer, the extras
+export const EXTRA = /(^|[/._ -])(sample|trailer|teaser|featurettes?|extras?|bonus|interviews?|behind[._ -]the[._ -]scenes|deleted[._ -]scenes)([/._ -]|$)/i;
 export const NOT_IMPORTED_AFTER = 2 * 86400000;
 
-const inode = (st) => `${st.dev}:${st.ino}`;
 const under = (dir, folder) => dir === folder || dir.startsWith(`${folder}/`);
-const trim = (p) => String(p ?? '').replace(/\/+$/, '');
 
 /**
  * What to do with each torrent. `torrents`: the download client's (downloadclient.mjs); `folders`: the arrs' download folders; `stat(path)` →
@@ -30,10 +32,26 @@ const trim = (p) => String(p ?? '').replace(/\/+$/, '');
  * Returns [{ torrent, action: 'remove' | 'report' | 'keep', why, outside, missing }].
  */
 export function decide(torrents, { folders, stat, library, now }) {
+  // Every file of every torrent, by path and by inode: one seen in two torrents is shared (a cross-seed)
+  const seen = new Map();
+  const count = (k) => seen.set(k, (seen.get(k) ?? 0) + 1);
+  for (const t of torrents) {
+    for (const f of t.files ?? []) {
+      const path = join(trim(t.folder), f.name);
+      count(`path:${path}`);
+      const st = stat(path);
+      if (st) count(`inode:${inode(st)}`);
+    }
+  }
+  const shared = (t) => (t.files ?? []).some((f) => {
+    const path = join(trim(t.folder), f.name);
+    const st = stat(path);
+    return seen.get(`path:${path}`) > 1 || (st && seen.get(`inode:${inode(st)}`) > 1);
+  });
   return torrents.map((t) => {
     const dir = trim(t.folder);
     const outside = !folders.some((f) => under(dir, f));
-    const videos = (t.files ?? []).filter((f) => VIDEO.has(extname(f.name).toLowerCase()) && f.size > BIG).map((f) => ({ path: join(dir, f.name), st: stat(join(dir, f.name)) }));
+    const videos = (t.files ?? []).filter((f) => VIDEO.has(extname(f.name).toLowerCase()) && !EXTRA.test(f.name)).map((f) => ({ path: join(dir, f.name), st: stat(join(dir, f.name)) }));
     const missing = videos.filter((v) => !v.st).length;
     const imported = videos.filter((v) => v.st && v.st.nlink > 1 && library.has(inode(v.st))).length;
     const complete = t.complete;
@@ -42,7 +60,9 @@ export function decide(torrents, { folders, stat, library, now }) {
     if (!complete || !videos.length) return { ...base, action: 'keep', why: complete ? 'no video' : 'not complete' };
     if (imported === videos.length) {
       if (outside) return { ...base, action: 'keep', why: "imported, but not in Radarr's or Sonarr's folder" };
-      return !t.active ? { ...base, action: 'remove', why: 'imported' } : { ...base, action: 'keep', why: 'imported, still seeding' };
+      if (t.active) return { ...base, action: 'keep', why: 'imported, still seeding' };
+      if (shared(t)) return { ...base, action: 'keep', why: 'imported, but another torrent shares its files (a cross-seed)' };
+      return { ...base, action: 'remove', why: 'imported' };
     }
     if (now - done < NOT_IMPORTED_AFTER) return { ...base, action: 'keep', why: 'not imported yet' };
     return { ...base, action: 'report', why: missing ? 'files missing' : imported ? 'partly imported' : 'never imported' };
@@ -85,8 +105,7 @@ export function downloadCleanup({ client, radarr, sonarr, notify, log, journal =
   const save = () => {
     if (!file) return;
     try {
-      writeFileSync(`${file}.tmp`, JSON.stringify(state));
-      renameSync(`${file}.tmp`, file);
+      saveJson(file, state);
     } catch (error) {
       log(`downloads: couldn't keep ${file} (${error.message})`);
     }
@@ -119,7 +138,9 @@ export function downloadCleanup({ client, radarr, sonarr, notify, log, journal =
   async function run() {
     const dc = client();
     if (!dc) throw new Error('no download client set up (Settings → Connections)');
-    const [torrents, files] = await Promise.all([dc.torrents(), arrFiles({ radarr, sonarr })]);
+    // The library's files: read again at most every 30 minutes (one Sonarr call per show); a torrent imported meanwhile
+    // is simply removed a round or two later
+    const [torrents, files] = await Promise.all([dc.torrents(), arrFiles({ radarr, sonarr }, { maxAge: 30 * 60000 })]);
     const where = await folders(dc);
     const library = new Set();
     for (const f of files) {

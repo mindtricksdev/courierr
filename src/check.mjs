@@ -56,24 +56,16 @@ if (command === 'status') {
   await svc.refresh();
   const { bazarrApi } = await import('./bazarr.mjs');
   const { arrFiles } = await import('./media.mjs');
-  const { languages } = await import('./languages.mjs');
-  const { chooseStreams, exec } = await import('./tracks.mjs');
-  const bazarr = bazarrApi(cfg.bazarr);
+  const { trimmer } = await import('./tracks.mjs');
   const f = (await arrFiles({ radarr: svc.radarr, sonarr: svc.sonarr })).find((x) => x.path === args[0]);
   if (!f) throw new Error(`${args[0]} isn't a file Radarr or Sonarr has`);
-  const [profiles, list, assigned] = await Promise.all([bazarr.profiles(), bazarr.languages(), bazarr.assigned()]);
-  const lang = languages(list);
-  const pid = (f.kind === 'movie' ? assigned.movies : assigned.series).get(f.id);
-  const profile = profiles.find((p) => p.profileId === pid);
-  if (!profile) throw new Error(`${f.title} has no Bazarr language profile: nothing would be done`);
-  const r = await exec('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', f.path]);
-  if (r.status !== 0) throw new Error(`ffprobe: ${r.stderr}`);
-  const probe = JSON.parse(r.stdout);
-  const wanted = profile.items.map((i) => lang.code(i.language)).filter(Boolean);
-  const original = lang.byName(f.original);
-  const { keep } = chooseStreams(probe, { wanted, original, code: lang.code });
-  console.log(`${f.title}: profile ${profile.name} (${wanted.join(', ')}), original language ${original ?? `unknown (${f.original})`}`);
-  for (const s of probe.streams) console.log(`${keep.includes(s.index) ? 'keep' : 'DROP'}  #${s.index} ${s.codec_type} ${s.codec_name ?? ''} ${s.tags?.language ?? '-'}${s.tags?.title ? ` "${s.tags.title}"` : ''}${s.disposition?.forced ? ' forced' : ''}${s.disposition?.hearing_impaired ? ' sdh' : ''}`);
+  // The trimmer's own choice, nothing written
+  const t = trimmer({ radarr: svc.radarr, sonarr: svc.sonarr, jellyfin: svc.jellyfin, bazarr: bazarrApi(cfg.bazarr), notify, log });
+  await t.refresh();
+  const p = await t.plan(f);
+  if (!p.profile) throw new Error(`${f.title} has no Bazarr language profile: nothing would be done`);
+  console.log(`${f.title}: profile ${p.profile.name} (${p.wanted.join(', ')}), original language ${p.original ?? `unknown (${f.original})`}${p.external.length ? `, subtitle files next to it: ${p.external.join(', ')}` : ''}`);
+  for (const s of p.probe.streams) console.log(`${p.keep.includes(s.index) ? 'keep' : 'DROP'}  #${s.index} ${s.codec_type} ${s.codec_name ?? ''} ${s.tags?.language ?? '-'}${s.tags?.title ? ` "${s.tags.title}"` : ''}${s.disposition?.forced ? ' forced' : ''}${s.disposition?.hearing_impaired ? ' sdh' : ''}`);
 } else {
   console.log('node src/check.mjs services | deletion <jellyfin item id> | seerr <request id> [type] | tracks <file> | status');
   process.exit(command ? 1 : 0);

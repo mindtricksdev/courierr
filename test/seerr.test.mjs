@@ -314,18 +314,3 @@ test("approved, failed, issue: titles, icons, colours, tags; anything else isn't
     await t.stop();
   }
 });
-
-test('the webhook stub (internal: seerrWebhookPort): the same handler, the token, and no polling', async () => {
-  const t = await setup({ cfg: { seerrWebhookPort: 0, seerrWebhookToken: 'tok' } });
-  try {
-    assert.equal(t.app.poller, null);
-    const port = Number(/port (\d+)/.exec(t.logs.find((l) => l.startsWith('webhook:')))[1]);
-    const post = (auth) => fetch(`http://127.0.0.1:${port}/seerr`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: auth } : {}) }, body: JSON.stringify(event('MEDIA_AUTO_APPROVED')) });
-    assert.equal((await post('')).status, 401);
-    assert.equal((await post('Bearer tok')).status, 202);
-    await t.app.idle();
-    assert.deepEqual(t.notes().map((n) => n.title), ['Ember Tide (2021) was requested']);
-  } finally {
-    await t.stop();
-  }
-});
