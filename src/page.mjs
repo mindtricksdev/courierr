@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { authGate, AuthError } from './auth.mjs';
 import { webServer } from './web.mjs';
-import { FEATURES, cleanConnection } from './settings.mjs';
+import { FEATURES, cleanConnection, cleanClient } from './settings.mjs';
+import { CLIENTS, downloadClient } from './downloadclient.mjs';
 import { NOTIFIERS, sendTo } from './notifiers.mjs';
 import { VERSION } from './config.mjs';
 
@@ -20,7 +21,7 @@ export const newer = (a, b) => {
   return false;
 };
 
-export function pageApi({ cfg, store, svc, mqtt, bazarr, transmission, jobs, journal, box, status, library, port, log, now = () => Date.now(), fetchImpl = fetch }) {
+export function pageApi({ cfg, store, svc, mqtt, bazarr, client = () => null, jobs, journal, box, status, library, port, log, now = () => Date.now(), fetchImpl = fetch }) {
   const gate = authGate({ jellyfin: () => svc.current().jellyfin, apiKey: () => store.apiKey(), localOk: () => store.get().general.authRequired === 'disabledForLocalAddresses', log, now, fetchImpl });
 
   // ---- the apps' health, asked at most every 30 s
@@ -45,7 +46,7 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, transmission, jobs, jou
       ask('Sonarr', !!cur.sonarr, async () => (await svc.sonarr.get('/api/v3/system/status'))?.version, cur.sonarr?.base),
       ask('Radarr', !!cur.radarr, async () => (await svc.radarr.get('/api/v3/system/status'))?.version, cur.radarr?.base),
       ask('Bazarr', !!bazarr, async () => (await bazarr.get('/api/system/status'))?.data?.bazarr_version, cfg.bazarr?.url),
-      ask('Transmission', !!transmission, async () => (await transmission.downloadDir(), undefined), transmission ? new URL(cfg.transmissionUrl).host : undefined),
+      ask(client()?.name ?? 'Download client', !!client(), async () => String(await client().test()), (cfg.downloadClient ?? store.get().downloadClient) ? new URL((cfg.downloadClient ?? store.get().downloadClient).url).host : undefined),
       ask('MQTT', !!mqtt, async () => {
         if (!mqtt.connected?.()) throw new Error('not connected to the broker');
       }, cfg.mqtt ? `${cfg.mqtt.host}:${cfg.mqtt.port}` : undefined),
@@ -90,7 +91,7 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, transmission, jobs, jou
     const f = store.get().features;
     for (const [k, def] of Object.entries(FEATURES)) {
       if (f[k] && def.needs === 'bazarr' && !bazarr) out.push({ level: 'warning', source: 'Settings', message: `${def.label} is on, but Bazarr isn't set up (BAZARR_URL)` });
-      if (f[k] && def.needs === 'transmission' && !transmission) out.push({ level: 'warning', source: 'Settings', message: `${def.label} is on, but Transmission isn't set up (TRANSMISSION_URL)` });
+      if (f[k] && def.needs === 'downloadClient' && !client()) out.push({ level: 'warning', source: 'Settings', message: `${def.label} is on, but no download client is set up (Settings → Connections)` });
     }
     if ((f.notifications || f.haSensors) && !mqtt && !store.get().notifications.some((c) => c.enabled)) out.push({ level: 'warning', source: 'Notifications', message: 'Notifications are on, but there is nowhere to send them: add a connection (Settings → Notifications) or MQTT_URL' });
     const failed = (jobs.tracks?.files() ?? { failed: Object.entries(saved('tracks.json')?.failed ?? {}) }).failed.length;
@@ -122,7 +123,9 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, transmission, jobs, jou
 
   const settingsView = () => ({
     ...store.view(),
-    featureInfo: Object.fromEntries(Object.entries(FEATURES).map(([k, f]) => [k, { label: f.label, help: f.help, destructive: !!f.destructive, available: f.needs === 'bazarr' ? !!bazarr : f.needs === 'transmission' ? !!transmission : true, needs: f.needs ?? null }])),
+    featureInfo: Object.fromEntries(Object.entries(FEATURES).map(([k, f]) => [k, { label: f.label, help: f.help, destructive: !!f.destructive, available: f.needs === 'bazarr' ? !!bazarr : f.needs === 'downloadClient' ? !!client() : true, needs: f.needs ?? null }])),
+    clientTypes: CLIENTS,
+    downloadClientFromEnv: cfg.downloadClient ? { type: cfg.downloadClient.type, url: cfg.downloadClient.url, username: cfg.downloadClient.username } : null,
     notifierTypes: Object.fromEntries(Object.entries(NOTIFIERS).map(([k, n]) => [k, { label: n.label, fields: n.fields.map(({ name, label, secret, required, placeholder }) => ({ name, label, secret: !!secret, required: !!required, placeholder })) }])),
     general: { ...store.view().general, apiKey: store.apiKey(), logs: cfg.dataDir ? join(cfg.dataDir, 'logs') : null, port, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, seerrPublicUrl: cfg.seerrPublicUrl || svc.current().main?.applicationUrl || '', jellyfinPublicUrl: cfg.jellyfinPublicUrl || svc.current().jellyfin?.externalHostname || '', dataDir: cfg.dataDir, mqtt: cfg.mqtt ? `${cfg.mqtt.host}:${cfg.mqtt.port} (as ${cfg.mqtt.username || 'anonymous'})` : null },
   });
@@ -136,6 +139,7 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, transmission, jobs, jou
     'PUT /api/v1/settings': ({ body, user }) => {
       try {
         store.save(body);
+        checked = { at: 0, list: [] };
       } catch (error) {
         throw new AuthError(400, error.message);
       }
@@ -147,6 +151,17 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, transmission, jobs, jou
       store.regenerateKey();
       log(`page: ${user} made a new API key`);
       return settingsView();
+    },
+    'POST /api/v1/downloadclient/test': async ({ body }) => {
+      let c;
+      try {
+        c = cleanClient(body.downloadClient, store.get().downloadClient);
+        if (!c) throw new Error('pick a download client');
+        const version = await downloadClient(c).test();
+        return { ok: true, message: `${CLIENTS[c.type]} answers (${version})` };
+      } catch (error) {
+        throw new AuthError(400, error.message);
+      }
     },
     'POST /api/v1/notifications/test': async ({ body }) => {
       let c;

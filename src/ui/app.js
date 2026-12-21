@@ -90,7 +90,7 @@ const PAGES = {
   '/library': { title: 'Library', render: libraryPage },
   '/downloads': { title: 'Downloads', render: downloadsPage },
   '/settings/general': { title: 'General', render: generalPage, form: true },
-  '/settings/connections': { title: 'Connections', render: connectionsPage },
+  '/settings/connections': { title: 'Connections', render: connectionsPage, form: true },
   '/settings/features': { title: 'Features', render: featuresPage, form: true },
   '/settings/notifications': { title: 'Notifications', render: notificationsPage, form: true },
   '/system/status': { title: 'Status', render: statusPage },
@@ -256,7 +256,7 @@ async function activityPage(el) {
     <div class="section"><div class="legend">Queue</div>
       <h3 style="margin:0 0 4px;font-size:15px">Library pass</h3>${passBlock(t?.pass, !!t, t?.waiting)}
       ${t ? `<p class="small muted" style="margin-top:10px">${t.trimmed ? `${plural(t.trimmed, 'file')} trimmed so far, ${size(t.freed)} freed.` : 'Nothing trimmed yet.'}${t.next ? ` Next pass ${inTime(t.next)}.` : ''}</p>` : ''}
-      ${d ? `<p class="small muted">Downloads: ${plural(d.torrents, 'torrent')} in Transmission, ${d.removed} removed after import so far${d.notImported ? `, <b>${d.notImported} never imported</b> (Downloads)` : ''}.</p>` : ''}
+      ${d ? `<p class="small muted">Downloads: ${plural(d.torrents, 'torrent')} in ${esc(d.client ?? 'the download client')}, ${d.removed} removed after import so far${d.notImported ? `, <b>${d.notImported} never imported</b> (Downloads)` : ''}.</p>` : ''}
     </div>
     <div class="section"><div class="legend">History</div>
       ${items.length ? `<table><tbody>${rows}</tbody></table>` : '<div class="empty">Nothing yet: what Courierr does shows up here.</div>'}
@@ -304,27 +304,27 @@ async function libraryPage(el) {
 }
 
 // ---- Downloads
-const STATES = { 0: 'Stopped', 1: 'Queued', 2: 'Checking', 3: 'Queued', 4: 'Downloading', 5: 'Queued', 6: 'Seeding' };
+const STATES = { downloading: 'Downloading', seeding: 'Seeding', stopped: 'Stopped', finished: 'Finished', queued: 'Queued', checking: 'Checking', error: 'Error' };
 const DECISION = { removed: ['success', 'Removed after import'], remove: ['success', 'Removing'], report: ['warning', 'Never imported'], keep: ['ghost', 'Left alone'] };
 async function downloadsPage(el) {
   toolbar([{ id: 'refresh', icon: 'refresh', label: 'Refresh', run: () => show() }, '|', { id: 'check', icon: 'play', label: 'Check now', title: 'Check the downloads now', run: () => runTask('downloads') }]);
   const d = await api('/downloads');
   const rows = d.torrents.map((t) => {
     const [cls, label] = DECISION[t.action] ?? ['ghost', t.action];
-    const st = t.percent < 1 ? `${Math.round(t.percent * 100)}%` : t.status === 0 ? 'Finished' : STATES[t.status] ?? '';
+    const st = STATES[t.state] ?? t.state ?? '';
     return `<tr><td><b>${esc(t.name)}</b><div class="small muted">${esc(t.folder)}${t.outside ? ' · added by hand' : ''}</div></td><td class="num hide-phone">${size(t.size)}</td><td class="hide-phone">${esc(st)}</td><td><span class="label ${cls}">${label}</span>${t.why && t.why.toLowerCase() !== label.toLowerCase() ? `<div class="small muted">${esc(t.why)}</div>` : ''}</td></tr>`;
   }).join('');
   const hist = d.history.map((e) => `<tr><td style="width:36px">${kindCell(e)}</td><td>${esc(e.text)}</td><td class="nowrap small muted">${esc(ago(e.at))}</td></tr>`).join('');
   el.innerHTML = `
     ${d.on ? '' : '<div class="section"><span class="status-icon warning">' + icon('warning') + '</span> Clean up finished downloads is off (Settings → Features).</div>'}
     <div class="stats">
-      <div class="stat"><div class="n">${d.torrents.length}</div><div class="t">Torrents in Transmission</div></div>
+      <div class="stat"><div class="n">${d.torrents.length}</div><div class="t">Torrents in ${esc(d.client ?? 'the client')}</div></div>
       <div class="stat"><div class="n">${d.status?.removed ?? 0}</div><div class="t">Removed after import</div></div>
       <div class="stat" style="border-left-color:${d.status?.notImported ? 'var(--warning)' : 'var(--accent)'}"><div class="n">${d.status?.notImported ?? 0}</div><div class="t">Never imported</div></div>
     </div>
     <div class="section"><div class="legend">Torrents</div>
       <p class="small muted">A stopped or finished torrent in Radarr’s or Sonarr’s folder whose every video is in the library is removed with its data; one never imported after 2 days is reported, never removed.${d.at ? ` Checked ${ago(d.at)}.` : ''}</p>
-      ${rows ? `<table><thead><tr><th>Name</th><th class="num hide-phone">Size</th><th class="hide-phone">State</th><th>Courierr</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="empty">Transmission has no torrents.</div>'}
+      ${rows ? `<table><thead><tr><th>Name</th><th class="num hide-phone">Size</th><th class="hide-phone">State</th><th>Courierr</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="empty">The download client has no torrents.</div>'}
     </div>
     <div class="section"><div class="legend">History</div>${hist ? `<table><tbody>${hist}</tbody></table>` : '<div class="empty">Nothing yet.</div>'}</div>`;
 }
@@ -406,14 +406,51 @@ async function generalPage(el) {
 async function connectionsPage(el) {
   toolbar([{ id: 'refresh', icon: 'refresh', label: 'Refresh', run: () => show() }]);
   const [status, s] = await Promise.all([api('/status'), api('/settings')]);
-  const FROM = { Seerr: 'SEERR_URL, SEERR_API_KEY', Jellyfin: 'Seerr’s settings', Sonarr: 'Seerr’s settings', Radarr: 'Seerr’s settings', Bazarr: 'BAZARR_URL (key from its config.yaml)', Transmission: 'TRANSMISSION_URL', MQTT: 'MQTT_URL' };
-  const rows = status.connections.map((c) => `<tr><td style="width:30px"><span class="status-icon ${c.configured ? (c.ok ? 'ok' : 'error') : ''}">${icon(c.configured ? (c.ok ? 'ok' : 'error') : 'info')}</span></td><td><b>${esc(c.name)}</b>${c.version ? ` <span class="muted small">${esc(c.version)}</span>` : ''}<div class="small muted">${c.configured ? esc(c.where ?? '') : 'not set up'}</div></td><td class="hide-phone small">${esc(FROM[c.name] ?? '')}</td><td class="small">${c.configured ? (c.ok ? '<span class="label success">Connected</span>' : `<span class="label danger">Failing</span> ${esc(c.detail)}`) : '<span class="label ghost">Not set up</span>'}</td></tr>`).join('');
+  const FROM = { Seerr: 'SEERR_URL, SEERR_API_KEY', Jellyfin: 'Seerr’s settings', Sonarr: 'Seerr’s settings', Radarr: 'Seerr’s settings', Bazarr: 'BAZARR_URL (key from its config.yaml)', MQTT: 'MQTT_URL' };
+  const dcFrom = s.downloadClientFromEnv ? 'DOWNLOAD_CLIENT_URL' : 'below';
+  const rows = status.connections.map((c) => `<tr><td style="width:30px"><span class="status-icon ${c.configured ? (c.ok ? 'ok' : 'error') : ''}">${icon(c.configured ? (c.ok ? 'ok' : 'error') : 'info')}</span></td><td><b>${esc(c.name)}</b>${c.version ? ` <span class="muted small">${esc(c.version)}</span>` : ''}<div class="small muted">${c.configured ? esc(c.where ?? '') : 'not set up'}</div></td><td class="hide-phone small">${esc(FROM[c.name] ?? dcFrom)}</td><td class="small">${c.configured ? (c.ok ? '<span class="label success">Connected</span>' : `<span class="label danger">Failing</span> ${esc(c.detail)}`) : '<span class="label ghost">Not set up</span>'}</td></tr>`).join('');
   el.innerHTML = `
     <div class="section"><div class="legend">Apps</div>
       <p class="small muted">Where Courierr finds each app. Radarr, Sonarr and Jellyfin (addresses and API keys) are read from Seerr’s own settings; the others are set in Courierr’s environment (README, “Settings”). No key is ever shown here.</p>
       <table><thead><tr><th></th><th>App</th><th class="hide-phone">Set by</th><th>State</th></tr></thead><tbody>${rows}</tbody></table>
     </div>
-    ${s.general.mqtt ? `<div class="section"><div class="legend">MQTT</div><p class="small muted">Broker ${esc(s.general.mqtt)}: readable messages on arr/notify, events on arr/event/…, and the Home Assistant sensors (Settings → Features).</p></div>` : ''}`;
+    ${s.general.mqtt ? `<div class="section"><div class="legend">MQTT</div><p class="small muted">Broker ${esc(s.general.mqtt)}: readable messages on arr/notify, events on arr/event/…, and the Home Assistant sensors (Settings → Features).</p></div>` : ''}
+    <div class="section"><div class="legend">Download Client</div>
+      <p class="small muted">The client Radarr and Sonarr download with: for cleaning up finished downloads, and so a file still seeding isn’t trimmed. Transmission and qBittorrent work today (Deluge, SABnzbd and NZBGet not yet). Radarr’s and Sonarr’s own settings can’t be reused: they hide the password.</p>
+      ${s.downloadClientFromEnv ? `<p>Set by <b>DOWNLOAD_CLIENT_URL</b> in Courierr’s environment: ${esc(s.clientTypes[s.downloadClientFromEnv.type])} at ${esc(s.downloadClientFromEnv.url)}${s.downloadClientFromEnv.username ? ` as ${esc(s.downloadClientFromEnv.username)}` : ''}.</p>` : `
+      <div class="form-group"><label for="dc-type">Client</label><div><select id="dc-type"><option value="">None</option>${Object.entries(s.clientTypes).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></div></div>
+      <div class="form-group"><label for="dc-url">URL</label><div><input type="text" id="dc-url" placeholder="http://transmission:9091 or http://qbittorrent:8080" autocomplete="off"><div class="help">As Courierr reaches it (the same Docker network: the container’s name).</div></div></div>
+      <div class="form-group"><label for="dc-user">Username</label><div><input type="text" id="dc-user" autocomplete="off"></div></div>
+      <div class="form-group"><label for="dc-pass">Password</label><div><input type="password" id="dc-pass" autocomplete="new-password"><div class="help">Kept in Courierr’s settings, never shown again.</div></div></div>
+      <div class="form-group"><label></label><div style="display:flex;gap:10px"><button class="btn" id="dc-test">Test</button><button class="btn primary" id="dc-save">Save</button></div></div>`}
+    </div>`;
+  if (!s.downloadClientFromEnv) {
+    const dc = s.downloadClient ?? {};
+    document.getElementById('dc-type').value = dc.type ?? '';
+    document.getElementById('dc-url').value = dc.url ?? '';
+    document.getElementById('dc-user').value = dc.username ?? '';
+    document.getElementById('dc-pass').value = dc.password ?? '';
+    const read = () => {
+      const type = document.getElementById('dc-type').value;
+      return type ? { type, url: document.getElementById('dc-url').value, username: document.getElementById('dc-user').value, password: document.getElementById('dc-pass').value } : null;
+    };
+    document.getElementById('dc-test').onclick = async () => {
+      try {
+        toast((await api('/downloadclient/test', { method: 'POST', body: { downloadClient: read() } })).message);
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    };
+    document.getElementById('dc-save').onclick = async () => {
+      try {
+        await api('/settings', { method: 'PUT', body: { downloadClient: read() } });
+        toast('Download client saved');
+        show();
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    };
+  }
 }
 
 let draft = null;
@@ -440,7 +477,7 @@ async function featuresPage(el) {
   el.innerHTML = groups.map(([title, keys]) => `<div class="section"><div class="legend">${title}</div>${keys.map((k) => {
     const f = s.featureInfo[k];
     const off = !f.available;
-    return `<div class="form-group"><label for="f-${k}">${esc(f.label)}</label><div><label class="check ${off ? 'disabled' : ''}"><input type="checkbox" id="f-${k}" data-k="${k}" ${draft[k] ? 'checked' : ''} ${off ? 'disabled' : ''}> ${draft[k] ? 'On' : 'Off'}</label>${f.destructive ? ' <span class="label warning">changes files</span>' : ''}<div class="help">${esc(f.help)}</div>${off ? `<div class="help warn">Needs ${f.needs === 'bazarr' ? 'BAZARR_URL' : 'TRANSMISSION_URL'} in Courierr’s environment.</div>` : ''}</div></div>`;
+    return `<div class="form-group"><label for="f-${k}">${esc(f.label)}</label><div><label class="check ${off ? 'disabled' : ''}"><input type="checkbox" id="f-${k}" data-k="${k}" ${draft[k] ? 'checked' : ''} ${off ? 'disabled' : ''}> ${draft[k] ? 'On' : 'Off'}</label>${f.destructive ? ' <span class="label warning">changes files</span>' : ''}<div class="help">${esc(f.help)}</div>${off ? `<div class="help warn">Needs ${f.needs === 'bazarr' ? 'BAZARR_URL in Courierr’s environment' : 'a download client (Settings → Connections)'}.</div>` : ''}</div></div>`;
   }).join('')}</div>`).join('');
   el.querySelectorAll('input[data-k]').forEach((cb) => {
     cb.onchange = () => {

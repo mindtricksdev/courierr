@@ -1,5 +1,5 @@
 // The jobs that make the apps agree: tracks follow Bazarr's languages, Jellyfin's subtitle preference follows Bazarr,
-// downloads don't pile up. The rules are tested on ffprobe's and Transmission's JSON; the trimmer runs on real files
+// downloads don't pile up. The rules are tested on ffprobe's and the download client's JSON; the trimmer runs on real files
 // with a fake ffmpeg/ffprobe.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -96,7 +96,7 @@ function trimSetup({ streams, torrents = [] }) {
     languages: async () => LIST,
     assigned: async () => ({ series: new Map(), movies: new Map([[7, 1]]) }),
   };
-  const transmission = { torrents: async () => torrents };
+  const client = () => ({ torrents: async () => torrents });
   const ran = [];
   const before = probe(streams);
   const run = async (cmd, args) => {
@@ -119,7 +119,7 @@ function trimSetup({ streams, torrents = [] }) {
   };
   const library = { all: () => [{ id: 'abc', type: 'Movie', path: '/media/movies/Stone Orchard (2003)/Stone Orchard (2003).mkv' }], get: () => null };
   const notes = [];
-  const t = trimmer({ radarr, sonarr, jellyfin, bazarr, transmission, library, notify: async (n) => notes.push(n), log: () => {}, file: join(dir, 'tracks.json'), run, pauseMs: 0, sleep: async () => {} });
+  const t = trimmer({ radarr, sonarr, jellyfin, bazarr, client, library, notify: async (n) => notes.push(n), log: () => {}, file: join(dir, 'tracks.json'), run, pauseMs: 0, sleep: async () => {} });
   return { dir, path, t, calls, ran, notes, file: { kind: 'movie', id: 7, title: 'Stone Orchard (2003)', path, original: 'Korean' } };
 }
 
@@ -141,7 +141,7 @@ test('tracks: a file is remuxed, checked and swapped in (mode kept); Radarr resc
   rmSync(s.dir, { recursive: true, force: true });
 });
 
-test('tracks: a file still seeding (hardlinked, or a file Transmission has) is left for later, not even probed', async () => {
+test('tracks: a file still seeding (hardlinked, or a file the download client has) is left for later, not even probed', async () => {
   const s = trimSetup({ streams: [video(0), audio(1, 'kor'), audio(2, 'rus')] });
   const link = join(s.dir, 'torrent.mkv');
   linkSync(s.path, link);
@@ -149,9 +149,9 @@ test('tracks: a file still seeding (hardlinked, or a file Transmission has) is l
   assert.equal(await s.t.handle(s.file), 'seeding');
   assert.deepEqual(s.ran, []);
   rmSync(link);
-  // No hardlink, but Transmission's torrent is that very file (it was added where it lies): still seeding
+  // No hardlink, but the client's torrent is that very file (it was added where it lies): still seeding
   const s2 = trimSetup({ streams: [video(0), audio(1, 'kor'), audio(2, 'rus')] });
-  const t2 = trimmer({ radarr: {}, sonarr: {}, jellyfin: {}, bazarr: { profiles: async () => [{ profileId: 1, items: [{ language: 'ro' }] }], languages: async () => LIST, assigned: async () => ({ series: new Map(), movies: new Map([[7, 1]]) }) }, transmission: { torrents: async () => [{ downloadDir: join(s2.dir, 'movies', 'Stone Orchard (2003)'), files: [{ name: 'Stone Orchard (2003).mkv' }] }] }, notify: async () => {}, log: () => {}, run: async () => assert.fail('probed') });
+  const t2 = trimmer({ radarr: {}, sonarr: {}, jellyfin: {}, bazarr: { profiles: async () => [{ profileId: 1, items: [{ language: 'ro' }] }], languages: async () => LIST, assigned: async () => ({ series: new Map(), movies: new Map([[7, 1]]) }) }, client: () => ({ torrents: async () => [{ folder: join(s2.dir, 'movies', 'Stone Orchard (2003)'), files: [{ name: 'Stone Orchard (2003).mkv' }] }] }), notify: async () => {}, log: () => {}, run: async () => assert.fail('probed') });
   await t2.refresh();
   assert.equal(await t2.handle(s2.file), 'seeding');
   // Once the torrent is gone, it's trimmed
@@ -235,7 +235,9 @@ test('downloads: removed only when stopped, complete, in an arr folder and every
     { hashString: 'h9', name: 'Music', status: 0, percentDone: 1, downloadDir: '/d/complete/sonarr', doneDate: days(10), files: [{ name: 'Music/a.flac', length: big }] },
     { hashString: 'h10', name: 'Done', status: 0, percentDone: 1, downloadDir: '/d/complete/radarr', doneDate: days(3), files: [{ name: 'Done/d.mkv', length: big }] },
   ];
-  const out = decide(torrents, { folders: ['/d/complete/sonarr', '/d/complete/radarr'], stat, library: new Set(['1:10']), now: NOW });
+  // As the download client gives them (downloadclient.mjs): written here in Transmission's own terms
+  const generic = (t) => ({ id: t.hashString, name: t.name, active: t.status !== 0, complete: t.percentDone === 1, folder: t.downloadDir, files: t.files.map((f) => ({ name: f.name, size: f.length })), size: t.sizeWhenDone ?? 0, done: t.doneDate ? t.doneDate * 1000 : null, added: (t.addedDate ?? 0) * 1000 });
+  const out = decide(torrents.map(generic), { folders: ['/d/complete/sonarr', '/d/complete/radarr'], stat, library: new Set(['1:10']), now: NOW });
   const by = Object.fromEntries(out.map((d) => [d.torrent.name, `${d.action}: ${d.why}`]));
   assert.deepEqual(by, {
     'Show.S01': 'remove: imported',
@@ -252,16 +254,16 @@ test('downloads: removed only when stopped, complete, in an arr folder and every
   });
   assert.equal(out.find((d) => d.torrent.name === 'Salt Road').outside, true);
   // Imported, but somewhere the arrs don't download to: never removed
-  const manual = decide([{ ...torrents[0], downloadDir: '/d/complete', files: [{ name: 'sonarr/Show.S01/e1.mkv', length: big }] }], { folders: ['/d/complete/sonarr'], stat, library: new Set(['1:10']), now: NOW });
+  const manual = decide([generic({ ...torrents[0], downloadDir: '/d/complete', files: [{ name: 'sonarr/Show.S01/e1.mkv', length: big }] })], { folders: ['/d/complete/sonarr'], stat, library: new Set(['1:10']), now: NOW });
   assert.equal(manual[0].action, 'keep');
 
-  const note = reportNote(out.filter((d) => d.action === 'report'), NOW);
+  const note = reportNote(out.filter((d) => d.action === 'report'), NOW, 'Transmission');
   assert.equal(note.title, '4 downloads were never imported');
   assert.match(note.message, /• Salt Road \(14 GB, finished 2 weeks ago, added by hand\)/);
   assert.match(note.message, /• Missing \(14\.9 GB, finished 4 months ago, its files are missing\)/);
-  const one = reportNote(out.filter((d) => d.torrent.name === 'Other'), NOW);
+  const one = reportNote(out.filter((d) => d.torrent.name === 'Other'), NOW, 'qBittorrent');
   assert.equal(one.title, 'A download was never imported');
-  assert.match(one.message, /^Other \(4\.1 GB, finished 3 months ago\)\nIt is still in Transmission/);
+  assert.match(one.message, /^Other \(4\.1 GB, finished 3 months ago\)\nIt is still in qBittorrent: .* or remove it in qBittorrent\.$/);
 });
 
 test("Bazarr's key is read from its config.yaml's auth section", () => {

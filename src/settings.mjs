@@ -7,6 +7,7 @@
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { NOTIFIERS } from './notifiers.mjs';
+import { CLIENTS } from './downloadclient.mjs';
 
 /** Each feature: its default and the one sentence the page shows under its checkbox. */
 export const FEATURES = {
@@ -16,7 +17,7 @@ export const FEATURES = {
   cleanupDryRun: { label: 'Rehearse that cleanup (dry run)', default: false, help: 'Check every deletion as above, but remove nothing: the messages say what would have been removed.' },
   trimTracks: { label: 'Tracks follow Bazarr’s languages', default: false, destructive: true, needs: 'bazarr', help: 'Keep only the subtitles in Bazarr’s languages and the audio in the original language plus those, with a lossless remux checked before it replaces the file.' },
   setSubtitles: { label: 'Jellyfin subtitles follow Bazarr', default: false, needs: 'bazarr', help: 'Set every Jellyfin user’s preferred subtitle language to the first language of Bazarr’s default profile, and keep every user on the Smart subtitle mode: those subtitles come on whenever the audio is in another language.' },
-  cleanupDownloads: { label: 'Clean up finished downloads', default: false, destructive: true, needs: 'transmission', help: 'Remove stopped or finished torrents (with their data) once every video in them is in the library; report the ones never imported.' },
+  cleanupDownloads: { label: 'Clean up finished downloads', default: false, destructive: true, needs: 'downloadClient', help: 'Remove stopped or finished torrents (with their data) from the download client once every video in them is in the library; report the ones never imported.' },
 };
 
 export const MASK = '********';
@@ -25,7 +26,21 @@ export const MASK = '********';
 export const AUTH_REQUIRED = ['enabled', 'disabledForLocalAddresses'];
 export const newApiKey = () => randomBytes(16).toString('hex');
 
-const defaults = () => ({ general: { authRequired: 'enabled', apiKey: newApiKey() }, features: Object.fromEntries(Object.entries(FEATURES).map(([k, f]) => [k, f.default])), notifications: [] });
+const defaults = () => ({ general: { authRequired: 'enabled', apiKey: newApiKey() }, features: Object.fromEntries(Object.entries(FEATURES).map(([k, f]) => [k, f.default])), notifications: [], downloadClient: null });
+
+/** Checks a download client connection ({ type, url, username, password }; null: none); a masked password keeps `old`'s. */
+export function cleanClient(c, old = null) {
+  if (!c || !c.type) return null;
+  if (!CLIENTS[c.type]) throw new Error(`unknown download client "${c.type}" (${Object.keys(CLIENTS).join(' or ')})`);
+  const url = String(c.url ?? '').trim().replace(/\/+$/, '');
+  try {
+    if (!/^https?:$/.test(new URL(url).protocol)) throw new Error();
+  } catch {
+    throw new Error(`${CLIENTS[c.type]}: the URL must be an http(s) address`);
+  }
+  const password = c.password === MASK ? (old?.password ?? '') : String(c.password ?? '');
+  return { type: c.type, url, username: String(c.username ?? '').trim(), password };
+}
 
 /** Checks and cleans a notification connection; `old`: the saved one, whose secrets a masked field keeps. Throws on a bad one. */
 export function cleanConnection(c, old = null) {
@@ -79,7 +94,13 @@ export function settingsStore({ file = null, log = () => {}, initial = null }) {
     const general = { ...d.general };
     if (AUTH_REQUIRED.includes(saved?.general?.authRequired)) general.authRequired = saved.general.authRequired;
     if (/^[0-9a-f]{32}$/.test(saved?.general?.apiKey ?? '')) general.apiKey = saved.general.apiKey;
-    return { general, features, notifications };
+    let downloadClient = null;
+    try {
+      downloadClient = cleanClient(saved?.downloadClient, saved?.downloadClient);
+    } catch (error) {
+      log(`settings: the download client was left out (${error.message})`);
+    }
+    return { general, features, notifications, downloadClient };
   }
 
   // A new install (or one from before 3.0): its API key is made and kept now
@@ -107,7 +128,7 @@ export function settingsStore({ file = null, log = () => {}, initial = null }) {
     get: () => current,
     feature: (name) => !!current.features[name],
     /** The settings as the page may see them (secrets masked). */
-    view: () => ({ general: { authRequired: current.general.authRequired }, features: current.features, notifications: current.notifications.map(masked) }),
+    view: () => ({ general: { authRequired: current.general.authRequired }, features: current.features, notifications: current.notifications.map(masked), downloadClient: current.downloadClient ? { ...current.downloadClient, password: current.downloadClient.password ? MASK : '' } : null }),
     apiKey: () => current.general.apiKey,
     /** A new API key (the old one stops working at once). */
     regenerateKey() {
@@ -126,8 +147,9 @@ export function settingsStore({ file = null, log = () => {}, initial = null }) {
         if (!AUTH_REQUIRED.includes(next.general.authRequired)) throw new Error('Authentication Required is "enabled" or "disabledForLocalAddresses"');
         general.authRequired = next.general.authRequired;
       }
+      const downloadClient = next && 'downloadClient' in next ? cleanClient(next.downloadClient, current.downloadClient) : current.downloadClient;
       const before = current;
-      current = { general, features, notifications };
+      current = { general, features, notifications, downloadClient };
       write();
       if (general.authRequired !== before.general.authRequired) log(`settings: authentication ${general.authRequired === 'enabled' ? 'required for everyone' : 'not required from local addresses'}`);
       const changed = Object.keys(features).filter((k) => features[k] !== before.features[k]);

@@ -1,4 +1,4 @@
-// Tracks follow Bazarr's languages (TRIM_TRACKS=true). Bazarr's language profile assigned to a movie or show says
+// Tracks follow Bazarr's languages (the page's feature). Bazarr's language profile assigned to a movie or show says
 // which languages its viewers read; each video file (mkv, mp4) keeps:
 //   subtitles  the profile's languages (forced and SDH ones too); untagged ones only when the file has none in a
 //              profile language; nothing else
@@ -11,7 +11,7 @@
 // kept, the video untouched), and swapped in atomically with the original's owner, group and mode. Then Radarr/Sonarr
 // rescan that movie or show and Jellyfin refreshes the item.
 //
-// A file still hardlinked elsewhere (a torrent being seeded: Transmission still has it) is left for later: replacing
+// A file still hardlinked elsewhere (a torrent being seeded: the download client still has it) is left for later: replacing
 // it would only double the space. One file at a time, ffmpeg at the lowest CPU and disk priority, a pause after each.
 // Every file looked at is remembered in /config/tracks.json by its path, size and mtime, so nothing is probed twice.
 // New imports (Jellyfin's library diff) go first; a pass over the whole library runs at start and every 6 hours.
@@ -114,11 +114,11 @@ const statKey = (st) => `${st.size}:${Math.round(st.mtimeMs)}`;
 const inode = (st) => `${st.dev}:${st.ino}`;
 
 /**
- * { radarr, sonarr, jellyfin, bazarr (bazarr.mjs), transmission (or null), library (library.mjs: all()), notify, log,
+ * { radarr, sonarr, jellyfin, bazarr (bazarr.mjs), client() (the download client, downloadclient.mjs, or null), library (library.mjs: all()), notify, log,
  *   file (tracks.json, or null), now, sleep, run (exec, for the tests) }.
  * Returns { start(), stop(), nudge(payload), handle(file) (one file, for the tests), status(), pass() }.
  */
-export function trimmer({ radarr, sonarr, jellyfin, bazarr, transmission = null, library = null, notify, log, journal = null, file = null, now = () => Date.now(), sleep = (ms) => new Promise((d) => setTimeout(d, ms)), run = exec, pauseMs = 5000, uid = process.getuid?.() ?? 0 }) {
+export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null, library = null, notify, log, journal = null, file = null, now = () => Date.now(), sleep = (ms) => new Promise((d) => setTimeout(d, ms)), run = exec, pauseMs = 5000, uid = process.getuid?.() ?? 0 }) {
   // files: what was trimmed in each file (the page's Library), by path
   let state = { done: {}, failed: {}, files: {}, firstPass: null, trimmed: 0, freed: 0, passes: 0 };
   try {
@@ -156,16 +156,17 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, transmission = null,
   let intent = null;
   let seeding = new Set();
 
-  /** Bazarr's profiles, languages and assignments; Transmission's files (their inodes). */
+  /** Bazarr's profiles, languages and assignments; the download client's files (their inodes). */
   async function refresh() {
     const [profiles, list, assigned] = await Promise.all([bazarr.profiles(), bazarr.languages(), bazarr.assigned()]);
     intent = { profiles: new Map(profiles.map((p) => [p.profileId, p])), lang: languages(list), assigned };
     seeding = new Set();
-    if (transmission) {
-      for (const t of await transmission.torrents()) {
+    const dc = client();
+    if (dc) {
+      for (const t of await dc.torrents()) {
         for (const f of t.files ?? []) {
           try {
-            seeding.add(inode(statSync(join(t.downloadDir, f.name))));
+            seeding.add(inode(statSync(join(t.folder, f.name))));
           } catch {
             // Not on disk (or not mounted here): nothing to compare
           }

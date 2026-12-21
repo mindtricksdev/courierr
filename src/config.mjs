@@ -2,6 +2,7 @@
 // Radarr, Sonarr and Jellyfin (their addresses and API keys) are read from Seerr's own settings (services.mjs). What it
 // does (its features, its notification connections) is chosen on its page: settings.mjs.
 import { readFileSync } from 'node:fs';
+import { fromUrl } from './downloadclient.mjs';
 
 export const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -35,7 +36,7 @@ export function readConfig(env = process.env) {
     if (!env[name]) throw new ConfigError(`${name} isn't set`);
     return env[name];
   };
-  for (const name of ['BAZARR_URL', 'TRANSMISSION_URL']) {
+  for (const name of ['BAZARR_URL', 'DOWNLOAD_CLIENT_URL', 'TRANSMISSION_URL']) {
     if (!env[name]) continue;
     try {
       new URL(env[name]);
@@ -43,14 +44,21 @@ export function readConfig(env = process.env) {
       throw new ConfigError(`${name} is not a URL`);
     }
   }
+  let downloadClient = null;
+  try {
+    // DOWNLOAD_CLIENT_URL (transmission:// or qbittorrent://); TRANSMISSION_URL is its older name (http://, Transmission)
+    downloadClient = fromUrl(env.DOWNLOAD_CLIENT_URL) ?? fromUrl(env.TRANSMISSION_URL, 'transmission');
+  } catch (error) {
+    throw new ConfigError(`DOWNLOAD_CLIENT_URL: ${error.message}`);
+  }
   return {
     seerr: { url: trim(need('SEERR_URL')), key: need('SEERR_API_KEY') },
     // Optional: without it, no MQTT (no sensors, no arr/notify): the page and the other connections still work
     mqtt: env.MQTT_URL ? parseMqttUrl(env.MQTT_URL) : null,
     // Bazarr: its address; its key from its config.yaml (mounted at /bazarr) unless given
     bazarr: env.BAZARR_URL ? { url: trim(env.BAZARR_URL), key: env.BAZARR_API_KEY || null, configFile: '/bazarr/config.yaml' } : null,
-    // Transmission's RPC, with its login: http://user:password@transmission:9091
-    transmissionUrl: env.TRANSMISSION_URL || null,
+    // The download client from the environment (else Settings → Connections): { type, url, username, password }
+    downloadClient,
     // Where the links in messages point (else what Seerr's settings say)
     seerrPublicUrl: trim(env.SEERR_PUBLIC_URL),
     jellyfinPublicUrl: trim(env.JELLYFIN_PUBLIC_URL),

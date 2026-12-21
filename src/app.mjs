@@ -17,7 +17,7 @@ import { seerrWebhook } from './webhook.mjs';
 import { statusFile } from './status.mjs';
 import { VERSION } from './config.mjs';
 import { bazarrApi } from './bazarr.mjs';
-import { transmissionApi } from './transmission.mjs';
+import { downloadClient } from './downloadclient.mjs';
 import { trimmer } from './tracks.mjs';
 import { subtitlePreference } from './subtitles.mjs';
 import { downloadCleanup } from './downloads.mjs';
@@ -83,17 +83,26 @@ export function courierr(cfg, { mqtt = null, settings = null, log: print = (l) =
   const webhook = cfg.seerrWebhookPort != null ? seerrWebhook({ port: cfg.seerrWebhookPort, token: cfg.seerrWebhookToken, handle: (p) => track(seerr.handle(p)), log }) : null;
   // The jobs that make the apps agree with each other's intent: started and stopped with their feature
   const bazarr = cfg.bazarr ? bazarrApi(cfg.bazarr) : null;
-  const transmission = cfg.transmissionUrl ? transmissionApi(cfg.transmissionUrl) : null;
+  // The download client: the environment's (DOWNLOAD_CLIENT_URL), else the page's (Settings → Connections); made again
+  // when its connection changes
+  let dcFor = null;
+  let dc = null;
+  const client = () => {
+    const conn = cfg.downloadClient ?? store.get().downloadClient;
+    const key = JSON.stringify(conn ?? null);
+    if (key !== dcFor) (dcFor = key), (dc = conn ? downloadClient(conn) : null);
+    return dc;
+  };
   const makers = {
-    tracks: { feature: 'trimTracks', needs: bazarr, make: () => trimmer({ radarr: svc.radarr, sonarr: svc.sonarr, jellyfin: svc.jellyfin, bazarr, transmission, library, notify, log, journal, file: file('tracks.json'), now }) },
-    subtitles: { feature: 'setSubtitles', needs: bazarr, make: () => subtitlePreference({ jellyfin: svc.jellyfin, bazarr, log, journal, file: file('subtitles.json'), now }) },
-    downloads: { feature: 'cleanupDownloads', needs: transmission, make: () => downloadCleanup({ transmission, radarr: svc.radarr, sonarr: svc.sonarr, notify, log, journal, file: file('downloads.json'), now }) },
+    tracks: { feature: 'trimTracks', needs: () => bazarr, make: () => trimmer({ radarr: svc.radarr, sonarr: svc.sonarr, jellyfin: svc.jellyfin, bazarr, client, library, notify, log, journal, file: file('tracks.json'), now }) },
+    subtitles: { feature: 'setSubtitles', needs: () => bazarr, make: () => subtitlePreference({ jellyfin: svc.jellyfin, bazarr, log, journal, file: file('subtitles.json'), now }) },
+    downloads: { feature: 'cleanupDownloads', needs: client, make: () => downloadCleanup({ client, radarr: svc.radarr, sonarr: svc.sonarr, notify, log, journal, file: file('downloads.json'), now }) },
   };
   let started = false;
   /** Each job running exactly while its feature is on (and its app is set up). */
   function applyJobs() {
     for (const [name, m] of Object.entries(makers)) {
-      const want = started && feature(m.feature) && !!m.needs;
+      const want = started && feature(m.feature) && !!m.needs();
       if (want && !jobs[name]) (jobs[name] = m.make()), jobs[name].start();
       else if (!want && jobs[name]) jobs[name].stop(), delete jobs[name];
     }
@@ -143,7 +152,7 @@ export function courierr(cfg, { mqtt = null, settings = null, log: print = (l) =
     timers.push(t);
   };
 
-  const page = pageApi({ cfg, store, svc, mqtt, bazarr, transmission, jobs, journal, box, status: () => status?.body() ?? null, library, port, log, now });
+  const page = pageApi({ cfg, store, svc, mqtt, bazarr, client, jobs, journal, box, status: () => status?.body() ?? null, library, port, log, now });
 
   return {
     page,
