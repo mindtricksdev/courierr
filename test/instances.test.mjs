@@ -182,7 +182,7 @@ test('tracks: every instance’s files; the original language from the instance 
     // Bazarr follows the default Radarr: movie 7 has profile 1; the 4K one's id 3 is another movie in Bazarr (profile 2)
     const bazarr = { profiles: async () => [{ profileId: 1, items: [{ language: 'en' }] }, { profileId: 2, items: [] }], languages: async () => LIST, assigned: async () => ({ series: new Map(), movies: new Map([[7, 1], [3, 2]]), byTvdb: new Map(), byImdb: new Map([['tt0000001', 1]]) }) };
     const logs = [];
-    const t = trimmer({ radarrs: () => [hd, uhd], sonarrs: () => [sonarr], jellyfin: { post: async () => {} }, bazarr, notify: async () => {}, log: (l) => logs.push(l), file: join(dir, 'tracks.json'), run, pauseMs: 0, sleep: async () => {} });
+    const t = trimmer({ radarrs: () => [hd, uhd], sonarrs: () => [sonarr], jellyfin: { get: async () => [], post: async () => {} }, bazarr, notify: async () => {}, log: (l) => logs.push(l), file: join(dir, 'tracks.json'), run, pauseMs: 0, sleep: async () => {} });
     await t.pass();
     assert.deepEqual(probes.sort(), [join(dir, 'hd', 'a.mkv'), join(dir, 'uhd', 'a.mkv')].sort(), 'both instances’ files, the 4K one with the profile found by IMDb id');
     const plan4k = await t.plan({ kind: 'movie', id: 3, imdb: 'tt0000001', primary: false, path: join(dir, 'uhd', 'a.mkv'), original: 'Korean' });

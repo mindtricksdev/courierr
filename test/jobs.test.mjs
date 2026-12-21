@@ -86,7 +86,7 @@ test('tracks: the copy is checked: duration, exactly the streams kept, the video
 });
 
 /** A fake Bazarr, Radarr, Sonarr, Jellyfin; a fake ffmpeg/ffprobe that "remuxes" by writing a smaller file. */
-function trimSetup({ streams, torrents = [], ffmpeg = null, duration = '5400.0', copyDuration = duration, packets = undefined }) {
+function trimSetup({ sessions = () => [], streams, torrents = [], ffmpeg = null, duration = '5400.0', copyDuration = duration, packets = undefined }) {
   const dir = mkdtempSync(join(tmpdir(), 'courierr-tracks-'));
   const movieDir = join(dir, 'movies', 'Stone Orchard (2003)');
   const path = join(movieDir, 'Stone Orchard (2003).mkv');
@@ -100,7 +100,7 @@ function trimSetup({ streams, torrents = [], ffmpeg = null, duration = '5400.0',
   });
   const radarr = app('radarr', (p) => (p.startsWith('/api/v3/movie') ? [{ id: 7, title: 'Stone Orchard', year: 2003, originalLanguage: { name: 'Korean' }, movieFile: { path, size: 4000 } }] : []));
   const sonarr = app('sonarr', () => []);
-  const jellyfin = app('jellyfin', () => null);
+  const jellyfin = app('jellyfin', (p) => (p === '/Sessions' ? sessions() : null));
   const bazarr = {
     profiles: async () => [{ profileId: 1, name: 'Default ES EN', items: [{ language: 'es' }, { language: 'en' }] }],
     languages: async () => LIST,
@@ -174,6 +174,33 @@ test('tracks: a copy shorter than the original is right when a dropped track was
   await unknown.t.refresh();
   assert.equal(await unknown.t.handle(unknown.file), 'failed', 'the end can’t be measured: refused as before');
   for (const x of [longer, cut, unknown]) rmSync(x.dir, { recursive: true, force: true });
+});
+
+test('tracks: a file someone is watching is never replaced: not copied, or its copy thrown away; the next run does it', async () => {
+  const streams = [video(0), audio(1, 'kor'), audio(2, 'rus')];
+  const watched = [{ UserId: 'u1' }, { NowPlayingItem: { Path: '/media/movies/Stone Orchard (2003)/Stone Orchard (2003).mkv' }, PlayState: { IsPaused: true } }];
+  let now = watched;
+  const s = trimSetup({ streams, sessions: () => now });
+  await s.t.refresh();
+  assert.equal(await s.t.handle(s.file), 'playing');
+  assert.ok(!s.ran.includes('ffmpeg'), 'not copied');
+  assert.match(s.logs.join('\n'), /someone is watching it, left for the next run/);
+  now = [{ NowPlayingItem: { Path: '/media/movies/The Quiet Harbor (2021)/The Quiet Harbor (2021).mkv' } }];
+  assert.equal(await s.t.handle(s.file), 'trimmed', 'another film playing changes nothing');
+  // Started during the copy; and Jellyfin not answering just before the swap: can't tell, so it waits too
+  for (const then of [() => watched, () => { throw new Error('timeout'); }]) {
+    let asked = 0;
+    const s2 = trimSetup({ streams, sessions: () => (asked++ ? then() : []) });
+    await s2.t.refresh();
+    const before = statSync(s2.path);
+    assert.equal(await s2.t.handle(s2.file), 'playing');
+    assert.ok(s2.ran.includes('ffmpeg'));
+    assert.equal(statSync(s2.path).ino, before.ino, 'the original stays');
+    assert.ok(!existsSync(join(s2.dir, 'movies', 'Stone Orchard (2003)', '.Stone Orchard (2003).mkv.courierr.partial~')));
+    assert.equal(s2.t.files().failed.length, 0, 'not a failure');
+    rmSync(s2.dir, { recursive: true, force: true });
+  }
+  rmSync(s.dir, { recursive: true, force: true });
 });
 
 test('tracks: a file still seeding (hardlinked, or a file the download client has) is left for later, not even probed', async () => {

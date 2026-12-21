@@ -3,6 +3,11 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- A file someone is watching in Jellyfin (paused too) is no longer replaced under them: it waits for the next run.
+
 ## [3.3.0] - 2026-12-22
 
 Every Radarr and Sonarr, a faster first start, shorter messages, and a new logo.

@@ -261,6 +261,7 @@ How it stays safe:
   Radarr or Sonarr rescan it and Jellyfin refreshes it.
 - **Never a file without sound.** If the rule would remove every audio track, it keeps them all. Same if the original
   language is unknown.
+- **Files being watched wait.** A file someone is playing (or has paused) in Jellyfin isn't replaced until a later run.
 - **Seeding files wait.** A file your torrent client is still seeding is left alone for now.
 - **Leaving soon? Left alone.** A file [Janitorr](https://github.com/Schaka/janitorr) is about to delete isn't worth
   the work.

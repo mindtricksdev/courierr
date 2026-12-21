@@ -13,7 +13,7 @@
 // rescan that movie or show and Jellyfin refreshes the item.
 //
 // A file still hardlinked elsewhere (a torrent being seeded: the download client still has it) is left for later: replacing
-// it would only double the space. One file at a time, ffmpeg at the lowest CPU and disk priority, a pause after each.
+// it would only double the space. So is a file someone is watching in Jellyfin. One file at a time, ffmpeg at the lowest CPU and disk priority, a pause after each.
 // Every file looked at is remembered in /config/tracks.json by its path, size and mtime, so nothing is probed twice.
 // Every Radarr and Sonarr instance's files (a 4K one too): the original language from the instance that has the file,
 // its rescan there; Bazarr's profile by the movie's or show's id in the instance Bazarr follows (the first), else by
@@ -275,6 +275,7 @@ export function trimmer({ radarr, sonarr, radarrs = () => (radarr ? [radarr] : [
       save();
       return 'kept';
     }
+    if (await playing(f)) return 'playing';
     // A failure of the file itself is remembered (not tried again until it changes); one of the machine (no space, a
     // disk error, a permission, a stop) is only tried again at the next pass
     const fail = (why, { permanent = false } = {}) => {
@@ -340,6 +341,9 @@ export function trimmer({ radarr, sonarr, radarrs = () => (radarr ? [radarr] : [
       return cleanup(), 'missing';
     }
     if (statKey(now_) !== key || now_.ino !== st.ino) return cleanup(), 'changed';
+    // Someone started it during the copy
+    if (await playing(f)) return cleanup(), 'playing';
+    if (stopped) return cleanup(), 'stopped';
     try {
       chmodSync(tmp, st.mode & 0o7777);
       if (st.uid !== uid || st.gid !== statSync(tmp).gid) chownSync(tmp, st.uid, st.gid);
@@ -437,10 +441,29 @@ export function trimmer({ radarr, sonarr, radarrs = () => (radarr ? [radarr] : [
     else log(`${named(f)}: not in Jellyfin's library index, not refreshed there`);
   }
 
-  /** Jellyfin's item for a file: its folders are mounted elsewhere (/media/movies vs /data/movies), so by the folder and name. */
+  /**
+   * Someone is watching the file (or has it paused): replaced now, a seek or a resume would open the new file with the old
+   * one's track numbers. It waits for the next pass; so does one Jellyfin can't tell about.
+   */
+  async function playing(f) {
+    try {
+      const sessions = (await jellyfin.get('/Sessions')) ?? [];
+      if (!sessions.some((x) => x.NowPlayingItem?.Path?.endsWith(tailOf(f.path)))) return false;
+      log(`${named(f)}: someone is watching it, left for the next run`);
+    } catch (error) {
+      log(`${named(f)}: left for the next run, Jellyfin can't say if someone is watching it (${error.message})`);
+    }
+    return true;
+  }
+
+  /** A file by its folder and name: Jellyfin has the folders mounted elsewhere (/media/movies vs /data/movies). */
+  function tailOf(path) {
+    return `/${basename(dirname(path))}/${basename(path)}`;
+  }
+
+  /** Jellyfin's item for a file. */
   function jellyfinItem(path) {
-    const tail = `/${basename(dirname(path))}/${basename(path)}`;
-    const found = (library?.all() ?? []).filter((r) => r.path && !r.leaving && r.path.endsWith(tail));
+    const found = (library?.all() ?? []).filter((r) => r.path && !r.leaving && r.path.endsWith(tailOf(path)));
     return found.length === 1 ? found[0] : null;
   }
 
