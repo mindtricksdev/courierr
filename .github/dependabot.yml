@@ -1,0 +1,18 @@
+# Weekly updates for the workflow's actions (one pull request) and the image's base (node:24-alpine).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # Courierr follows Node's LTS line on purpose; a new major is a deliberate change
+      - dependency-name: node
+        update-types: ['version-update:semver-major']

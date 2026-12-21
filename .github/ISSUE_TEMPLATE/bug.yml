@@ -1,0 +1,30 @@
+name: Bug report
+description: Something Courierr does wrong
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: System → Status on Courierr's page, or the image tag you run.
+      placeholder: "3.1.2"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: From `docker logs courierr` or /config/logs. Remove anything private first (keys, passwords, addresses).
+      render: text
