@@ -1,7 +1,7 @@
 {
   "name": "courierr",
   "version": "2.3.0",
-  "description": "What Jellyfin's and Seerr's events mean for an arr stack: messages and Home Assistant sensors over MQTT, cleanup of what was really deleted in Jellyfin, and the arr apps kept in step (tracks in Bazarr's languages, Jellyfin's subtitle language, finished downloads). No inbound connections, no npm dependencies.",
+  "description": "Your *arr stack, in agreement: the glue between Sonarr, Radarr, Seerr, Bazarr, Jellyfin and Transmission. Cleans up after Jellyfin deletions, trims subtitle and audio tracks to Bazarr's languages, sets Jellyfin's subtitle language, clears imported torrents, and tells Home Assistant over MQTT.",
   "type": "module",
   "license": "MIT",
   "repository": "github:mindtricksdev/courierr",
