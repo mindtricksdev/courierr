@@ -15,7 +15,7 @@ import { setup, fakeBroker, until } from './fakes.mjs';
 test('settings: only connections; Seerr needed, MQTT optional; URLs with logins parsed (encoded passwords too)', () => {
   assert.throws(() => readConfig({ SEERR_URL: 'http://seerr:5055', MQTT_URL: 'mqtt://a:b@h' }), /SEERR_API_KEY isn't set/);
   const c = readConfig({ SEERR_URL: 'http://seerr:5055/', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://courierr:p%40ss@192.168.4.103' });
-  assert.deepEqual([c.seerr.url, c.discoveryPrefix, c.dataDir, c.port, c.seerrPollMs, c.settleMs, c.seerrWebhookPort], ['http://seerr:5055', 'homeassistant', '/config', 8099, 60000, 30000, null]);
+  assert.deepEqual([c.seerr.url, c.discoveryPrefix, c.dataDir, c.port, c.seerrPollMs, c.settleMs, c.seerrWebhookPort], ['http://seerr:5055', 'homeassistant', '/config', 8484, 60000, 30000, null]);
   assert.deepEqual(c.mqtt, { host: '192.168.4.103', port: 1883, username: 'courierr', password: 'p@ss' });
   assert.equal(readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k' }).mqtt, null);
   assert.throws(() => parseMqttUrl('mqtts://h'), ConfigError);

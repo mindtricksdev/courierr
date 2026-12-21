@@ -21,7 +21,7 @@ export const newer = (a, b) => {
 };
 
 export function pageApi({ cfg, store, svc, mqtt, bazarr, transmission, jobs, journal, box, status, library, port, log, now = () => Date.now(), fetchImpl = fetch }) {
-  const gate = authGate({ jellyfin: () => svc.current().jellyfin, log, now, fetchImpl });
+  const gate = authGate({ jellyfin: () => svc.current().jellyfin, apiKey: () => store.apiKey(), localOk: () => store.get().general.authRequired === 'disabledForLocalAddresses', log, now, fetchImpl });
 
   // ---- the apps' health, asked at most every 30 s
   let checked = { at: 0, list: [] };
@@ -124,11 +124,11 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, transmission, jobs, jou
     ...store.view(),
     featureInfo: Object.fromEntries(Object.entries(FEATURES).map(([k, f]) => [k, { label: f.label, help: f.help, destructive: !!f.destructive, available: f.needs === 'bazarr' ? !!bazarr : f.needs === 'transmission' ? !!transmission : true, needs: f.needs ?? null }])),
     notifierTypes: Object.fromEntries(Object.entries(NOTIFIERS).map(([k, n]) => [k, { label: n.label, fields: n.fields.map(({ name, label, secret, required, placeholder }) => ({ name, label, secret: !!secret, required: !!required, placeholder })) }])),
-    general: { port, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, seerrPublicUrl: cfg.seerrPublicUrl || svc.current().main?.applicationUrl || '', jellyfinPublicUrl: cfg.jellyfinPublicUrl || svc.current().jellyfin?.externalHostname || '', dataDir: cfg.dataDir, mqtt: cfg.mqtt ? `${cfg.mqtt.host}:${cfg.mqtt.port} (as ${cfg.mqtt.username || 'anonymous'})` : null },
+    general: { ...store.view().general, apiKey: store.apiKey(), logs: cfg.dataDir ? join(cfg.dataDir, 'logs') : null, port, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, seerrPublicUrl: cfg.seerrPublicUrl || svc.current().main?.applicationUrl || '', jellyfinPublicUrl: cfg.jellyfinPublicUrl || svc.current().jellyfin?.externalHostname || '', dataDir: cfg.dataDir, mqtt: cfg.mqtt ? `${cfg.mqtt.host}:${cfg.mqtt.port} (as ${cfg.mqtt.username || 'anonymous'})` : null },
   });
 
   const api = {
-    'GET /api/v1/status': async () => ({ version: VERSION, latest: await latest(), time: new Date(now()).toISOString(), connections: await connections(), health: await health(), status: status(), features: store.get().features, jobs: { tracks: jobs.tracks?.status() ?? null, subtitles: jobs.subtitles?.status() ?? null, downloads: jobs.downloads?.status() ?? null } }),
+    'GET /api/v1/status': async () => ({ version: VERSION, latest: await latest(), updateAvailable: !!(update.latest && newer(update.latest, VERSION)), time: new Date(now()).toISOString(), connections: await connections(), health: await health(), status: status(), features: store.get().features, jobs: { tracks: jobs.tracks?.status() ?? null, subtitles: jobs.subtitles?.status() ?? null, downloads: jobs.downloads?.status() ?? null } }),
     'GET /api/v1/activity': ({ query }) => journal.list(Math.min(500, Number(query.get('limit')) || 100)),
     'GET /api/v1/library': () => libraryView(),
     'GET /api/v1/downloads': () => ({ on: !!jobs.downloads, ...(jobs.downloads?.decisions() ?? { at: null, torrents: [] }), status: jobs.downloads?.status() ?? null, history: journal.list(500).filter((e) => e.kind === 'downloads').slice(0, 50) }),
@@ -140,6 +140,12 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, transmission, jobs, jou
         throw new AuthError(400, error.message);
       }
       log(`page: settings saved by ${user}`);
+      return settingsView();
+    },
+    'POST /api/v1/settings/:name': ({ name, user }) => {
+      if (name !== 'apikey') throw new AuthError(404, 'not found');
+      store.regenerateKey();
+      log(`page: ${user} made a new API key`);
       return settingsView();
     },
     'POST /api/v1/notifications/test': async ({ body }) => {

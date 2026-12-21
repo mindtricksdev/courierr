@@ -1,12 +1,33 @@
 // What Courierr did, for its page: the recent activity (human sentences, kept in /config/journal.json, the last 500)
-// and the log (its lines, in memory, the last 1000). Both bounded, so they never grow.
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+// and the log (its lines, in memory, the last 1000, and in /config/logs/courierr.txt, rotated at 1 MB into
+// courierr.0.txt … courierr.4.txt like the *arr apps' log files). All bounded, so they never grow.
+import { readFileSync, writeFileSync, renameSync, appendFileSync, statSync, mkdirSync, existsSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 
 export const KEEP_ACTIVITY = 500;
 export const KEEP_LOG = 1000;
 
 /** { file (journal.json or null), now }. Returns { add(entry), list(limit), log(line), lines(filter) }. */
-export function journal({ file = null, now = () => Date.now(), keep = KEEP_ACTIVITY, keepLog = KEEP_LOG } = {}) {
+export const LOG_BYTES = 1024 * 1024;
+export const LOG_FILES = 5;
+
+export function journal({ file = null, logDir = null, now = () => Date.now(), keep = KEEP_ACTIVITY, keepLog = KEEP_LOG, logBytes = LOG_BYTES } = {}) {
+  const logFile = logDir ? join(logDir, 'courierr.txt') : null;
+  let logOk = !!logFile;
+  if (logFile) {
+    try {
+      mkdirSync(logDir, { recursive: true });
+    } catch {
+      logOk = false;
+    }
+  }
+  /** courierr.txt → courierr.0.txt, .0 → .1, …; the oldest goes. */
+  function rotate() {
+    const n = (i) => join(logDir, `courierr.${i}.txt`);
+    if (existsSync(n(LOG_FILES - 1))) unlinkSync(n(LOG_FILES - 1));
+    for (let i = LOG_FILES - 2; i >= 0; i--) if (existsSync(n(i))) renameSync(n(i), n(i + 1));
+    renameSync(logFile, n(0));
+  }
   let entries = [];
   try {
     if (file) entries = JSON.parse(readFileSync(file, 'utf8')).slice(-keep);
@@ -38,8 +59,17 @@ export function journal({ file = null, now = () => Date.now(), keep = KEEP_ACTIV
     flush: () => (clearTimeout(timer), save()),
     /** A log line, kept for the page's System → Logs. */
     log(line) {
-      lines.push({ at: new Date(now()).toISOString(), level: /\b(failed|couldn't|can't|error|not ok|refus)/i.test(line) ? 'warn' : 'info', text: line });
+      const entry = { at: new Date(now()).toISOString(), level: /\b(failed|couldn't|can't|error|not ok|refus)/i.test(line) ? 'warn' : 'info', text: line };
+      lines.push(entry);
       if (lines.length > keepLog) lines.splice(0, lines.length - keepLog);
+      if (logOk) {
+        try {
+          appendFileSync(logFile, `${entry.at}|${entry.level === 'warn' ? 'Warn' : 'Info'}|${line}\n`);
+          if (statSync(logFile).size > logBytes) rotate();
+        } catch {
+          // The page still has it
+        }
+      }
     },
     /** Newest first, those whose text has `filter` (any case). */
     lines: (filter = '', limit = 500) => {

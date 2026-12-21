@@ -3,9 +3,11 @@
 //     says whether that user is an administrator (Policy.IsAdministrator). Jellyfin's own session for it is closed at
 //     once; Courierr keeps its own (a random token in an HttpOnly, SameSite=Strict cookie, 30 days, in memory: a
 //     restart asks again). Five wrong passwords from one address in 15 minutes: that address waits.
-//   A script: X-Api-Key with a Jellyfin API key (Dashboard → API Keys), or an administrator's access token; Jellyfin
-//     is asked whether it opens its user list (administrators only), and the answer is kept 5 minutes.
-import { randomBytes, createHash } from 'node:crypto';
+//   A script: X-Api-Key with Courierr's own API key (Settings → General, like the *arr apps), or a Jellyfin API key
+//     (Jellyfin is asked whether it opens its user list, administrators only; the answer is kept 5 minutes).
+//   Settings → General → Authentication Required "Disabled for Local Addresses": a request from a private address
+//     (10/8, 172.16/12, 192.168/16, loopback, fc00::/7, fe80::/10) needs no sign-in, like the *arr apps.
+import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 
 export const COOKIE = 'courierr_session';
 const SESSION_MS = 30 * 86400000;
@@ -22,8 +24,26 @@ export class AuthError extends Error {
 
 const header = (token) => `MediaBrowser Client="Courierr", Device="Courierr page", DeviceId="courierr-page", Version="1"${token ? `, Token="${token}"` : ''}`;
 
-/** `jellyfin()` → { base } (where Jellyfin is, from Seerr's settings). */
-export function authGate({ jellyfin, log = () => {}, now = () => Date.now(), fetchImpl = fetch }) {
+/** Whether an address is on the local network (or this machine). */
+export function isLocal(address = '') {
+  const a = String(address).replace(/^::ffff:/i, '');
+  if (/^(127\.|10\.|192\.168\.)/.test(a)) return true;
+  const m = /^172\.(\d+)\./.exec(a);
+  if (m && Number(m[1]) >= 16 && Number(m[1]) <= 31) return true;
+  return a === '::1' || /^f[cd][0-9a-f]{2}:/i.test(a) || /^fe[89ab][0-9a-f]:/i.test(a);
+}
+
+const same = (a, b) => {
+  const x = Buffer.from(String(a));
+  const y = Buffer.from(String(b));
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+
+/**
+ * `jellyfin()` → { base } (where Jellyfin is, from Seerr's settings); `apiKey()`: Courierr's own key; `localOk()`:
+ * whether local addresses may skip the sign-in.
+ */
+export function authGate({ jellyfin, apiKey = () => null, localOk = () => false, log = () => {}, now = () => Date.now(), fetchImpl = fetch }) {
   const sessions = new Map();
   const failures = new Map();
   const keys = new Map();
@@ -80,7 +100,8 @@ export function authGate({ jellyfin, log = () => {}, now = () => Date.now(), fet
       if (s.expires > now()) return s.user;
       sessions.delete(cookie[COOKIE]);
     }
-    const key = req.headers['x-api-key'];
+    const key = req.headers['x-api-key'] ?? new URL(req.url ?? '/', 'http://x').searchParams.get('apikey');
+    if (typeof key === 'string' && apiKey() && same(key, apiKey())) return 'API key';
     if (typeof key === 'string' && key.length >= 8 && key.length <= 256) {
       const id = createHash('sha256').update(key).digest('hex');
       const known = keys.get(id);
@@ -94,6 +115,7 @@ export function authGate({ jellyfin, log = () => {}, now = () => Date.now(), fet
       }
       failures.get(ip)?.push(now());
     }
+    if (localOk() && isLocal(req.socket?.remoteAddress)) return 'local network';
     return null;
   }
 

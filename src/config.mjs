@@ -56,7 +56,7 @@ export function readConfig(env = process.env) {
     jellyfinPublicUrl: trim(env.JELLYFIN_PUBLIC_URL),
     // Internal, not settings:
     // its page and API (README.md, "The page")
-    port: 8099,
+    port: 8484,
     // its state (cursors, the library index, settings.json, the status file): /config, a volume or not
     dataDir: DATA_DIR,
     discoveryPrefix: 'homeassistant',
