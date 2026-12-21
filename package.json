@@ -1,7 +1,7 @@
 {
   "name": "courierr",
-  "version": "2.3.0",
-  "description": "Your *arr stack, in agreement: the glue between Sonarr, Radarr, Seerr, Bazarr, Jellyfin and Transmission. Cleans up after Jellyfin deletions, trims subtitle and audio tracks to Bazarr's languages, sets Jellyfin's subtitle language, clears imported torrents, and tells Home Assistant over MQTT.",
+  "version": "2.4.0",
+  "description": "Your *arr stack, in agreement: the glue between Sonarr, Radarr, Seerr, Bazarr, Jellyfin and Transmission. Cleans up after Jellyfin deletions, trims subtitle and audio tracks to Bazarr's languages, sets Jellyfin's subtitle language, clears imported torrents; a web page in the *arr style, notifications to ntfy, Discord, Telegram, Gotify, Apprise, webhooks or Home Assistant over MQTT.",
   "type": "module",
   "license": "MIT",
   "repository": "github:mindtricksdev/courierr",

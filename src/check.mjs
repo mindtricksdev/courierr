@@ -22,7 +22,7 @@ const [command, ...args] = process.argv.slice(2);
 const cfg = readConfig();
 const log = (line) => console.log(line);
 const svc = services({ seerr: cfg.seerr, log });
-const { notify, event } = outbox({ publish: () => {}, log });
+const { notify, event } = outbox({ publish: () => {}, log, notify: false });
 
 if (command === 'status') {
   console.log(readFileSync(join(cfg.dataDir, 'status.json'), 'utf8'));

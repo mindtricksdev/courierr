@@ -70,7 +70,7 @@ export function reportNote(reports, now) {
 }
 
 /** { transmission, radarr, sonarr, notify, log, file (downloads.json or null), now }. Returns { run(), start(), stop(), status() }. */
-export function downloadCleanup({ transmission, radarr, sonarr, notify, log, file = null, now = () => Date.now(), stat = (p) => { try { return statSync(p); } catch { return null; } } }) {
+export function downloadCleanup({ transmission, radarr, sonarr, notify, log, journal = null, file = null, now = () => Date.now(), stat = (p) => { try { return statSync(p); } catch { return null; } } }) {
   let state = { reported: [], removed: 0 };
   try {
     if (file) state = { ...state, ...JSON.parse(readFileSync(file, 'utf8')) };
@@ -90,7 +90,7 @@ export function downloadCleanup({ transmission, radarr, sonarr, notify, log, fil
   let first = null;
   let lastOk = 0;
   let lastError = null;
-  let last = { torrents: 0, notImported: 0 };
+  let last = { torrents: 0, notImported: 0, decisions: [], at: 0 };
   let saidFolders = '';
 
   /** Radarr's and Sonarr's download folders in Transmission: their directory, else Transmission's folder + their category. */
@@ -125,6 +125,8 @@ export function downloadCleanup({ transmission, radarr, sonarr, notify, log, fil
         await transmission.remove(d.torrent.hashString);
         state.removed++;
         log(`downloads: removed "${d.torrent.name}" and its data (${sayBytes(d.torrent.sizeWhenDone)}; imported, the library keeps its copy)`);
+        d.done = 'removed';
+        journal?.add({ kind: 'downloads', subject: d.torrent.name, text: `${d.torrent.name}: torrent removed after import (${sayBytes(d.torrent.sizeWhenDone)})` });
       } catch (error) {
         log(`downloads: couldn't remove "${d.torrent.name}" (${error.message})`);
       }
@@ -132,14 +134,17 @@ export function downloadCleanup({ transmission, radarr, sonarr, notify, log, fil
     const reports = decisions.filter((x) => x.action === 'report');
     const fresh = reports.filter((d) => !state.reported.includes(d.torrent.hashString));
     if (fresh.length) {
-      for (const d of fresh) log(`downloads: "${d.torrent.name}" ${d.why}${d.outside ? ' (added by hand: never removed)' : ''}: told`);
+      for (const d of fresh) {
+        log(`downloads: "${d.torrent.name}" ${d.why}${d.outside ? ' (added by hand: never removed)' : ''}: told`);
+        journal?.add({ kind: 'downloads', level: 'warn', subject: d.torrent.name, text: `${d.torrent.name}: ${d.why}${d.outside ? ' (added by hand)' : ''}` });
+      }
       await notify(reportNote(fresh, now()));
     }
     // Remembered while Transmission has them
     const have = new Set(torrents.map((t) => t.hashString));
     state.reported = [...new Set([...state.reported, ...fresh.map((d) => d.torrent.hashString)])].filter((h) => have.has(h));
     save();
-    last = { torrents: torrents.length, notImported: reports.length };
+    last = { torrents: torrents.length, notImported: reports.length, at: now(), decisions: decisions.map((d) => ({ name: d.torrent.name, size: d.torrent.sizeWhenDone ?? 0, status: d.torrent.status, percent: d.torrent.percentDone, finished: d.torrent.doneDate ? new Date(d.torrent.doneDate * 1000).toISOString() : null, folder: d.torrent.downloadDir, action: d.done ?? d.action, why: d.why, outside: d.outside, missing: d.missing })) };
     return decisions;
   }
 
@@ -157,6 +162,10 @@ export function downloadCleanup({ transmission, radarr, sonarr, notify, log, fil
 
   return {
     run,
+    /** A round now (the page's System → Tasks). */
+    runNow: () => tick(),
+    /** The torrents as last seen and what was decided for each (the page's Downloads). */
+    decisions: () => ({ at: last.at ? new Date(last.at).toISOString() : null, torrents: last.decisions }),
     start() {
       first = setTimeout(tick, 60000);
       first.unref?.();

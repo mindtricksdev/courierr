@@ -11,7 +11,6 @@ import { languages } from '../src/languages.mjs';
 import { jellyfinCode, preferenceChanges, subtitlePreference } from '../src/subtitles.mjs';
 import { decide, reportNote, BIG } from '../src/downloads.mjs';
 import { keyFromConfig } from '../src/bazarr.mjs';
-import { readConfig, ConfigError } from '../src/config.mjs';
 
 const LIST = [
   { name: 'Romanian', code2: 'ro', code3: 'ron' },
@@ -262,16 +261,7 @@ test('downloads: removed only when stopped, complete, in an arr folder and every
   assert.match(one.message, /^Other \(4\.1 GB, finished 3 months ago\)\nIt is still in Transmission/);
 });
 
-test("settings: the jobs are off by default; each says what it needs; Bazarr's key is read from its config.yaml's auth section", () => {
-  const base = { SEERR_URL: 'http://seerr:5055', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://u:p@h:1883' };
-  const c = readConfig(base);
-  assert.equal(c.trimTracks, false);
-  assert.equal(c.setSubtitles, false);
-  assert.equal(c.cleanupDownloads, false);
-  assert.throws(() => readConfig({ ...base, TRIM_TRACKS: 'true' }), ConfigError);
-  assert.throws(() => readConfig({ ...base, CLEANUP_DOWNLOADS: 'true' }), ConfigError);
-  const on = readConfig({ ...base, TRIM_TRACKS: 'true', SET_JELLYFIN_SUBTITLES: 'true', CLEANUP_DOWNLOADS: 'true', BAZARR_URL: 'http://bazarr:6767/', TRANSMISSION_URL: 'http://pi:pw@transmission:9091' });
-  assert.deepEqual(on.bazarr, { url: 'http://bazarr:6767', key: null, configFile: '/bazarr/config.yaml' });
+test("Bazarr's key is read from its config.yaml's auth section", () => {
   assert.equal(keyFromConfig('analytics:\n  enabled: false\nauth:\n  apikey: abc123\n  password: x\nsonarr:\n  apikey: nope\n'), 'abc123');
   assert.equal(keyFromConfig("sonarr:\n  apikey: nope\nauth:\n  type: null\n  apikey: 'q1'\n"), 'q1');
   assert.equal(keyFromConfig('auth:\n  apikey: \n'), null);

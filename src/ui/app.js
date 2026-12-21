@@ -1,0 +1,558 @@
+// Courierr's page: plain JavaScript, no framework. Every bit of data comes from Courierr's own API (/api/v1/...).
+// Pages like the *arr apps': Activity, Library, Downloads, Settings (General, Connections, Features, Notifications),
+// System (Status, Tasks, Logs). Data pages refresh every 5 seconds.
+
+const $app = document.getElementById('app');
+const REFRESH_MS = 5000;
+
+// ---- icons (24×24 paths)
+const ICONS = {
+  activity: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 5h-2v6l5 3 1-1.7-4-2.3V7Z',
+  library: 'M4 4h16v16H4V4Zm2 2v2h2V6H6Zm10 0v2h2V6h-2ZM6 10v4h2v-4H6Zm10 0v4h2v-4h-2ZM6 16v2h2v-2H6Zm10 0v2h2v-2h-2ZM10 6v12h4V6h-4Z',
+  downloads: 'M5 20h14v-2H5v2ZM19 9h-4V3H9v6H5l7 7 7-7Z',
+  settings: 'M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3H9l-.3 2.9a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L4.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1L9 21h6l.3-2.9c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5-2.1-1.6ZM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z',
+  system: 'M4 5h16v10H4V5Zm-2 12h20v2H2v-2Z',
+  refresh: 'M17.65 6.35A8 8 0 1 0 19.73 14h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35Z',
+  play: 'M8 5v14l11-7L8 5Z',
+  plus: 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2Z',
+  save: 'M17 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7l-4-4Zm-5 16a3 3 0 1 1 0-6 3 3 0 0 1 0 6Zm3-10H5V5h10v4Z',
+  ok: 'M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2Z',
+  warning: 'M1 21h22L12 2 1 21Zm12-3h-2v-2h2v2Zm0-4h-2v-4h2v4Z',
+  error: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 15h-2v-2h2v2Zm0-4h-2V7h2v6Z',
+  info: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 15h-2v-6h2v6Zm0-8h-2V7h2v2Z',
+  signout: 'M10 17l1.4-1.4L8.8 13H20v-2H8.8l2.6-2.6L10 7l-5 5 5 5ZM4 5h8V3H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8v-2H4V5Z',
+  menu: 'M3 6h18v2H3V6Zm0 5h18v2H3v-2Zm0 5h18v2H3v-2Z',
+  tracks: 'M9.6 7.6A4 4 0 1 0 8 9.2L10.8 12 8 14.8a4 4 0 1 0 1.6 1.6L12 14l7 7h3v-1L9.6 7.6ZM6 8a2 2 0 1 1 0-4 2 2 0 0 1 0 4Zm0 12a2 2 0 1 1 0-4 2 2 0 0 1 0 4ZM19 3l-6 6 2 2 7-7V3h-3Z',
+  trash: 'M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z',
+  bell: 'M12 22a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2Zm6-6v-5c0-3.1-1.6-5.6-4.5-6.3V4a1.5 1.5 0 0 0-3 0v.7C7.6 5.4 6 7.9 6 11v5l-2 2v1h16v-1l-2-2Z',
+  subtitles: 'M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2ZM4 12h4v2H4v-2Zm10 6H4v-2h10v2Zm6 0h-4v-2h4v2Zm0-4H10v-2h10v2Z',
+  plug: 'M16 7V3h-2v4h-4V3H8v4H6v6l4 4v4h4v-4l4-4V7h-2Z',
+  request: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm5 11h-4v4h-2v-4H7v-2h4V7h2v4h4v2Z',
+  tv: 'M21 3H3a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5v2h8v-2h5a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2Zm0 14H3V5h18v12Z',
+  shield: 'M12 1 3 5v6c0 5.5 3.8 10.7 9 12 5.2-1.3 9-6.5 9-12V5l-9-4Z',
+};
+const icon = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="${ICONS[name] ?? ICONS.info}"/></svg>`;
+
+// ---- helpers
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+function size(bytes) {
+  let n = Math.max(0, Number(bytes) || 0) / 1048576;
+  if (n > 0 && n < 0.5) return 'under 1 MB';
+  const units = ['MB', 'GB', 'TB'];
+  let u = 0;
+  while (u < 2 && (u === 0 ? Math.round(n) : Math.round(n * 10) / 10) >= 1000) (n /= 1024), u++;
+  const t = Math.round(n * 10) / 10;
+  return `${u === 0 ? Math.round(n) : t < 100 && !Number.isInteger(t) ? t : Math.round(n)} ${units[u]}`;
+}
+function duration(sec) {
+  const s = Math.max(0, sec);
+  if (s < 60) return 'under a minute';
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min`;
+  if (m < 1440) return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
+  const d = Math.round(s / 86400);
+  if (d <= 13) return `${d} day${d > 1 ? 's' : ''}`;
+  if (d < 56) return `${Math.round(d / 7)} weeks`;
+  const mo = Math.round(d / 30.44);
+  return mo < 12 ? `${Math.max(2, mo)} months` : Math.round(d / 365.25) <= 1 ? 'a year' : `${Math.round(d / 365.25)} years`;
+}
+const ago = (iso) => (iso ? `${duration((Date.now() - Date.parse(iso)) / 1000)} ago` : '');
+const inTime = (iso) => (iso ? `in ${duration((Date.parse(iso) - Date.now()) / 1000)}` : '');
+const when = (iso) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '');
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+async function api(path, { method = 'GET', body } = {}) {
+  const r = await fetch(`/api/v1${path}`, { method, credentials: 'same-origin', headers: body !== undefined ? { 'Content-Type': 'application/json' } : {}, body: body !== undefined ? JSON.stringify(body) : undefined });
+  if (r.status === 401 && path !== '/login') {
+    state.user = null;
+    renderLogin();
+    throw new Error('Authentication required');
+  }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `${r.status}`);
+  return data;
+}
+
+function toast(text, kind = '') {
+  let box = document.querySelector('.toasts');
+  if (!box) (box = document.createElement('div')), (box.className = 'toasts'), document.body.append(box);
+  const t = document.createElement('div');
+  t.className = `toast ${kind}`;
+  t.textContent = text;
+  box.append(t);
+  setTimeout(() => t.remove(), 5000);
+}
+
+// ---- state and routing
+const state = { user: null, status: null, timer: null, dirty: false };
+const PAGES = {
+  '/activity': { title: 'Activity', render: activityPage },
+  '/library': { title: 'Library', render: libraryPage },
+  '/downloads': { title: 'Downloads', render: downloadsPage },
+  '/settings/general': { title: 'General', render: generalPage },
+  '/settings/connections': { title: 'Connections', render: connectionsPage },
+  '/settings/features': { title: 'Features', render: featuresPage, form: true },
+  '/settings/notifications': { title: 'Notifications', render: notificationsPage, form: true },
+  '/system/status': { title: 'Status', render: statusPage },
+  '/system/tasks': { title: 'Tasks', render: tasksPage },
+  '/system/logs': { title: 'Logs', render: logsPage },
+};
+const NAV = [
+  { path: '/activity', label: 'Activity', icon: 'activity' },
+  { path: '/library', label: 'Library', icon: 'library' },
+  { path: '/downloads', label: 'Downloads', icon: 'downloads' },
+  { path: '/settings', label: 'Settings', icon: 'settings', sub: [['/settings/general', 'General'], ['/settings/connections', 'Connections'], ['/settings/features', 'Features'], ['/settings/notifications', 'Notifications']] },
+  { path: '/system', label: 'System', icon: 'system', sub: [['/system/status', 'Status'], ['/system/tasks', 'Tasks'], ['/system/logs', 'Logs']] },
+];
+const route = () => {
+  const p = location.pathname.replace(/\/+$/, '');
+  if (PAGES[p]) return p;
+  if (p === '/settings') return '/settings/general';
+  if (p === '/system') return '/system/status';
+  return '/activity';
+};
+function go(path) {
+  if (state.dirty && !confirm('You have unsaved changes. Leave this page?')) return;
+  state.dirty = false;
+  history.pushState(null, '', path);
+  document.body.classList.remove('nav-open');
+  show();
+}
+addEventListener('popstate', () => show());
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[data-go]');
+  if (a && !e.metaKey && !e.ctrlKey) (e.preventDefault(), go(a.getAttribute('href')));
+});
+
+// ---- the frame
+function frame() {
+  const p = route();
+  const health = state.status?.health ?? [];
+  const errors = health.filter((h) => h.level === 'error').length;
+  const warnings = health.filter((h) => h.level === 'warning').length;
+  const dots = (state.status?.connections ?? []).filter((c) => c.configured).map((c) => `<span class="dot ${c.ok ? 'ok' : 'bad'}" title="${esc(c.name)}: ${c.ok ? `connected${c.version ? ` (${esc(c.version)})` : ''}` : esc(c.detail)}"><i></i>${esc(c.name)}</span>`).join('');
+  const nav = NAV.map((n) => {
+    const active = p === n.path || p.startsWith(`${n.path}/`);
+    const badge = n.path === '/system' && (errors || warnings) ? `<span class="badge ${errors ? 'error' : ''}">${errors + warnings}</span>` : '';
+    const sub = n.sub && active ? `<div class="sub">${n.sub.map(([path, label]) => `<a href="${path}" data-go class="${p === path ? 'active' : ''}">${label}</a>`).join('')}</div>` : '';
+    return `<a href="${n.sub ? n.sub[0][0] : n.path}" data-go class="${active ? 'active' : ''}">${icon(n.icon)}<span>${n.label}</span>${badge}</a>${sub}`;
+  }).join('');
+  return `
+    <header class="header">
+      <button class="menu" aria-label="Menu" onclick="document.body.classList.toggle('nav-open')">${icon('menu')}</button>
+      <a class="brand" href="/activity" data-go><img src="/logo.svg" alt="Courierr logo"><span>Courierr</span></a>
+      <div class="spacer"></div>
+      <div class="dots" id="dots">${dots}</div>
+      <div class="user"><span class="hide-phone">${esc(state.user ?? '')}</span><button title="Sign out" aria-label="Sign out" id="signout">${icon('signout')}</button></div>
+    </header>
+    <nav class="sidebar nav" aria-label="Pages">${nav}</nav>
+    <main class="content"><div class="toolbar" id="toolbar"></div><div class="page" id="page"><div class="empty">Loading…</div></div></main>`;
+}
+
+function toolbar(buttons) {
+  const el = document.getElementById('toolbar');
+  const one = (b) => (b === '|' ? '<span class="sep"></span>' : `<button data-act="${b.id}" ${b.disabled ? 'disabled' : ''} title="${esc(b.title ?? b.label)}">${icon(b.icon)}<span>${esc(b.label)}</span></button>`);
+  const left = buttons.filter((b) => !b.right);
+  const right = buttons.filter((b) => b.right);
+  el.innerHTML = left.map(one).join('') + (right.length ? `<div class="right">${right.map(one).join('')}</div>` : '');
+  el.onclick = (e) => {
+    const btn = e.target.closest('button[data-act]');
+    const b = buttons.find((x) => x.id === btn?.dataset.act);
+    if (b && !btn.disabled) b.run();
+  };
+}
+
+async function show() {
+  clearInterval(state.timer);
+  const p = route();
+  const page = PAGES[p];
+  document.title = `${page.title} - Courierr`;
+  $app.innerHTML = frame();
+  document.getElementById('signout').onclick = async () => {
+    await api('/logout', { method: 'POST', body: {} }).catch(() => {});
+    state.user = null;
+    renderLogin();
+  };
+  const draw = async () => {
+    try {
+      await page.render(document.getElementById('page'));
+    } catch (error) {
+      if (error.message !== 'Authentication required') document.getElementById('page').innerHTML = `<div class="section"><span class="status-icon error">${icon('error')}</span> ${esc(error.message)}</div>`;
+    }
+  };
+  await draw();
+  if (!page.form) state.timer = setInterval(draw, REFRESH_MS);
+}
+
+async function refreshStatus() {
+  try {
+    state.status = await api('/status');
+    const dots = document.getElementById('dots');
+    if (dots) {
+      const keep = document.querySelector('.sidebar')?.scrollTop;
+      const tmp = document.createElement('div');
+      tmp.innerHTML = frame();
+      dots.innerHTML = tmp.querySelector('#dots').innerHTML;
+      document.querySelector('.sidebar').innerHTML = tmp.querySelector('.sidebar').innerHTML;
+      if (keep) document.querySelector('.sidebar').scrollTop = keep;
+    }
+  } catch {
+    // Said by the page itself
+  }
+}
+
+// ---- sign-in
+function renderLogin(message = '') {
+  clearInterval(state.timer);
+  document.title = 'Sign in - Courierr';
+  $app.innerHTML = `
+    <div class="login">
+      <div class="panel">
+        <div class="top"><img src="/logo.svg" alt="Courierr logo"><span>Courierr</span></div>
+        <form id="login">
+          <input type="text" name="username" placeholder="Username" autocomplete="username" required autofocus aria-label="Username">
+          <input type="password" name="password" placeholder="Password" autocomplete="current-password" aria-label="Password">
+          <button class="btn primary" type="submit">Sign in</button>
+          <div class="err" id="err">${esc(message)}</div>
+          <div class="why">Sign in with a Jellyfin administrator account.</div>
+        </form>
+      </div>
+    </div>`;
+  document.getElementById('login').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      const r = await api('/login', { method: 'POST', body: { username: f.get('username'), password: f.get('password') } });
+      state.user = r.user;
+      start();
+    } catch (error) {
+      document.getElementById('err').textContent = error.message;
+    }
+  };
+}
+
+// ---- Activity
+const KIND = { tracks: ['tracks', 'Tracks'], downloads: ['downloads', 'Downloads'], subtitles: ['subtitles', 'Subtitles'], jellyseerr: ['request', 'Requests'], jellyfin_deleted: ['trash', 'Deleted'], jellyfin: ['tv', 'Jellyfin'], jellyfin_leaving: ['warning', 'Leaving soon'], jellyfin_security: ['shield', 'Security'], library_upkeep: ['library', 'Library'] };
+function kindCell(e) {
+  const [ic, label] = KIND[e.kind] ?? ['bell', e.kind];
+  const cls = e.level === 'error' ? 'error' : e.level === 'warn' ? 'warning' : '';
+  return `<span class="status-icon ${cls}" title="${esc(label)}">${icon(ic)}</span>`;
+}
+function passBlock(pass, tracksOn, waiting = 0) {
+  if (!tracksOn) return '<p class="muted">Tracks follow Bazarr’s languages is off (Settings → Features).</p>';
+  if (!pass) return '<p class="muted">The first pass starts in a moment.</p>';
+  const pct = pass.of ? Math.round((pass.at / pass.of) * 100) : 0;
+  const lines = [`${pass.at} of ${pass.of} files looked at`, pass.running ? `started ${ago(pass.since)}` : pass.done ? `finished ${ago(pass.done)}` : '', pass.eta ? `about ${inTime(pass.eta).replace('in ', '')} to go` : '', waiting ? `${plural(waiting, 'file')} waiting: still seeding` : ''].filter(Boolean);
+  return `<div class="progress" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><div class="bar" style="width:${pct}%"></div><div class="txt">${pct}%</div></div><div class="small muted">${esc(lines.join(' · '))}</div>`;
+}
+async function activityPage(el) {
+  toolbar([{ id: 'refresh', icon: 'refresh', label: 'Refresh', run: () => show() }]);
+  const [items, status] = await Promise.all([api('/activity?limit=200'), api('/status')]);
+  state.status = status;
+  const t = status.jobs.tracks;
+  const d = status.jobs.downloads;
+  const rows = items.map((e) => `<tr><td style="width:36px">${kindCell(e)}</td><td><b>${esc(e.subject)}</b><div class="small muted">${esc(e.text)}</div></td><td class="nowrap muted small" title="${esc(when(e.at))}">${esc(ago(e.at))}</td></tr>`).join('');
+  el.innerHTML = `
+    <div class="section"><div class="legend">Queue</div>
+      <h3 style="margin:0 0 4px;font-size:15px">Library pass</h3>${passBlock(t?.pass, !!t, t?.waiting)}
+      ${t ? `<p class="small muted" style="margin-top:10px">${t.trimmed ? `${plural(t.trimmed, 'file')} trimmed so far, ${size(t.freed)} freed.` : 'Nothing trimmed yet.'}${t.next ? ` Next pass ${inTime(t.next)}.` : ''}</p>` : ''}
+      ${d ? `<p class="small muted">Downloads: ${plural(d.torrents, 'torrent')} in Transmission, ${d.removed} removed after import so far${d.notImported ? `, <b>${d.notImported} never imported</b> (Downloads)` : ''}.</p>` : ''}
+    </div>
+    <div class="section"><div class="legend">History</div>
+      ${items.length ? `<table><tbody>${rows}</tbody></table>` : '<div class="empty">Nothing yet: what Courierr does shows up here.</div>'}
+    </div>`;
+}
+
+// ---- Library
+async function libraryPage(el) {
+  toolbar([{ id: 'refresh', icon: 'refresh', label: 'Refresh', run: () => show() }, '|', { id: 'pass', icon: 'play', label: 'Run pass', title: 'Look at the library’s tracks now', run: () => runTask('library-pass') }]);
+  const lib = await api('/library');
+  const freed = lib.trimmed.reduce((n, f) => n + (f.freed || 0), 0);
+  const groups = new Map();
+  for (const f of lib.trimmed) {
+    const g = groups.get(f.title) ?? { title: f.title, kind: f.kind, files: [], freed: 0, audio: new Set(), subs: new Set(), keptA: new Set(), keptS: new Set(), at: '' };
+    g.files.push(f);
+    g.freed += f.freed || 0;
+    f.dropped.audio.forEach((x) => g.audio.add(x));
+    f.dropped.subtitle.forEach((x) => g.subs.add(x));
+    f.kept?.audio?.forEach((x) => g.keptA.add(x));
+    f.kept?.subtitle?.forEach((x) => g.keptS.add(x));
+    if (f.at > g.at) g.at = f.at;
+    groups.set(f.title, g);
+  }
+  const labels = (set, cls) => [...set].map((x) => `<span class="label ${cls}">${esc(x)}</span>`).join('');
+  const rows = [...groups.values()].sort((a, b) => (a.at < b.at ? 1 : -1)).map((g) => `
+    <tr><td><b>${esc(g.title)}</b> <span class="label ghost">${g.kind === 'movie' ? 'Movie' : 'Series'}</span>
+      <details class="small muted"><summary>${plural(g.files.length, 'file')}</summary>${g.files.map((f) => `<div>${esc(f.path.split('/').pop())}: ${size(f.freed)}</div>`).join('')}</details></td>
+      <td class="hide-phone">${g.audio.size ? `<div>Audio ${labels(g.audio, 'danger')}</div>` : ''}${g.subs.size ? `<div>Subtitles ${labels(g.subs, 'warning')}</div>` : ''}</td>
+      <td class="hide-phone">${g.keptA.size ? `<div>Audio ${labels(g.keptA, 'success')}</div>` : ''}${g.keptS.size ? `<div>Subtitles ${labels(g.keptS, 'success')}</div>` : ''}</td>
+      <td class="num">${size(g.freed)}</td><td class="nowrap small muted hide-phone">${esc(ago(g.at))}</td></tr>`).join('');
+  const failed = lib.failed.map((f) => `<tr><td><b>${esc(f.title ?? '')}</b><div class="small muted">${esc(f.path.split('/').pop())}</div></td><td>${esc(f.why)}</td><td class="nowrap small muted">${esc(ago(f.at))}</td></tr>`).join('');
+  el.innerHTML = `
+    <div class="stats">
+      <div class="stat"><div class="n">${lib.pass?.trimmed ?? lib.trimmed.length}</div><div class="t">Files trimmed</div></div>
+      <div class="stat"><div class="n">${size(lib.pass?.freed ?? freed)}</div><div class="t">Space freed</div></div>
+      <div class="stat" style="border-left-color:${lib.failed.length ? 'var(--warning)' : 'var(--accent)'}"><div class="n">${lib.failed.length}</div><div class="t">Couldn’t be trimmed</div></div>
+      <div class="stat"><div class="n">${lib.pass ? `${lib.pass.pass?.at ?? 0}/${lib.pass.pass?.of ?? 0}` : 'off'}</div><div class="t">Library pass</div></div>
+    </div>
+    <div class="section"><div class="legend">Library pass</div>${passBlock(lib.pass?.pass, lib.on, lib.pass?.waiting)}</div>
+    <div class="section"><div class="legend">Trimmed</div>
+      <p class="small muted">Each file keeps the subtitles in its Bazarr profile’s languages and the audio in the original language plus those. Red: audio dropped; orange: subtitles dropped; green: kept.${(lib.pass?.trimmed ?? 0) > lib.trimmed.length ? ` ${lib.pass.trimmed - lib.trimmed.length} trimmed before this list began (Courierr 2.3) are counted above, not listed.` : ''}</p>
+      ${rows ? `<table><thead><tr><th>Title</th><th class="hide-phone">Dropped</th><th class="hide-phone">Kept</th><th class="num">Freed</th><th class="hide-phone">When</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="empty">Nothing trimmed yet.</div>'}
+    </div>
+    ${failed ? `<div class="section"><div class="legend">Couldn’t be trimmed</div><p class="small muted">Left exactly as they were. Each is tried again once the file changes (an upgrade).</p><table><thead><tr><th>File</th><th>Why</th><th>When</th></tr></thead><tbody>${failed}</tbody></table></div>` : ''}`;
+}
+
+// ---- Downloads
+const STATES = { 0: 'Stopped', 1: 'Queued', 2: 'Checking', 3: 'Queued', 4: 'Downloading', 5: 'Queued', 6: 'Seeding' };
+const DECISION = { removed: ['success', 'Removed after import'], remove: ['success', 'Removing'], report: ['warning', 'Never imported'], keep: ['ghost', 'Left alone'] };
+async function downloadsPage(el) {
+  toolbar([{ id: 'refresh', icon: 'refresh', label: 'Refresh', run: () => show() }, '|', { id: 'check', icon: 'play', label: 'Check now', title: 'Check the downloads now', run: () => runTask('downloads') }]);
+  const d = await api('/downloads');
+  const rows = d.torrents.map((t) => {
+    const [cls, label] = DECISION[t.action] ?? ['ghost', t.action];
+    const st = t.percent < 1 ? `${Math.round(t.percent * 100)}%` : t.status === 0 ? 'Finished' : STATES[t.status] ?? '';
+    return `<tr><td><b>${esc(t.name)}</b><div class="small muted">${esc(t.folder)}${t.outside ? ' · added by hand' : ''}</div></td><td class="num hide-phone">${size(t.size)}</td><td class="hide-phone">${esc(st)}</td><td><span class="label ${cls}">${label}</span>${t.why && t.why.toLowerCase() !== label.toLowerCase() ? `<div class="small muted">${esc(t.why)}</div>` : ''}</td></tr>`;
+  }).join('');
+  const hist = d.history.map((e) => `<tr><td style="width:36px">${kindCell(e)}</td><td>${esc(e.text)}</td><td class="nowrap small muted">${esc(ago(e.at))}</td></tr>`).join('');
+  el.innerHTML = `
+    ${d.on ? '' : '<div class="section"><span class="status-icon warning">' + icon('warning') + '</span> Clean up finished downloads is off (Settings → Features).</div>'}
+    <div class="stats">
+      <div class="stat"><div class="n">${d.torrents.length}</div><div class="t">Torrents in Transmission</div></div>
+      <div class="stat"><div class="n">${d.status?.removed ?? 0}</div><div class="t">Removed after import</div></div>
+      <div class="stat" style="border-left-color:${d.status?.notImported ? 'var(--warning)' : 'var(--accent)'}"><div class="n">${d.status?.notImported ?? 0}</div><div class="t">Never imported</div></div>
+    </div>
+    <div class="section"><div class="legend">Torrents</div>
+      <p class="small muted">A stopped or finished torrent in Radarr’s or Sonarr’s folder whose every video is in the library is removed with its data; one never imported after 2 days is reported, never removed.${d.at ? ` Checked ${ago(d.at)}.` : ''}</p>
+      ${rows ? `<table><thead><tr><th>Name</th><th class="num hide-phone">Size</th><th class="hide-phone">State</th><th>Courierr</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="empty">Transmission has no torrents.</div>'}
+    </div>
+    <div class="section"><div class="legend">History</div>${hist ? `<table><tbody>${hist}</tbody></table>` : '<div class="empty">Nothing yet.</div>'}</div>`;
+}
+
+// ---- Settings
+function themeName() {
+  try {
+    return localStorage.getItem('courierr-theme') || 'dark';
+  } catch {
+    return 'dark';
+  }
+}
+function setTheme(t) {
+  try {
+    localStorage.setItem('courierr-theme', t);
+  } catch {
+    // This browser keeps nothing
+  }
+  document.documentElement.dataset.theme = t === 'auto' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : t;
+}
+async function generalPage(el) {
+  toolbar([]);
+  const s = await api('/settings');
+  const g = s.general;
+  const row = (label, value, help = '') => `<div class="form-group"><label>${label}</label><div><div style="padding-top:6px;color:var(--text-strong)">${value || '<span class="muted">none</span>'}</div>${help ? `<div class="help">${help}</div>` : ''}</div></div>`;
+  el.innerHTML = `
+    <div class="section"><div class="legend">UI</div>
+      <div class="form-group"><label for="theme">Theme</label><div><select id="theme"><option value="dark">Dark</option><option value="light">Light</option><option value="auto">Same as the system</option></select><div class="help">Kept in this browser.</div></div></div>
+    </div>
+    <div class="section"><div class="legend">Host</div>
+      ${row('Page', `port ${esc(g.port)}`, 'Courierr’s page and its API (/api/v1). Only a Jellyfin administrator can sign in.')}
+      ${row('Time zone', esc(g.timeZone), 'TZ in the environment: times in messages and logs.')}
+      ${row('State folder', esc(g.dataDir), 'Settings, the activity list, what each job remembers.')}
+    </div>
+    <div class="section"><div class="legend">Links in messages</div>
+      ${row('Seerr', esc(g.seerrPublicUrl), 'Where a message’s “View” button points (SEERR_PUBLIC_URL, else Seerr’s Application URL).')}
+      ${row('Jellyfin', esc(g.jellyfinPublicUrl), 'Where posters load from (JELLYFIN_PUBLIC_URL, else Jellyfin’s external URL in Seerr).')}
+    </div>`;
+  const sel = document.getElementById('theme');
+  sel.value = themeName();
+  sel.onchange = () => setTheme(sel.value);
+}
+
+async function connectionsPage(el) {
+  toolbar([{ id: 'refresh', icon: 'refresh', label: 'Refresh', run: () => show() }]);
+  const [status, s] = await Promise.all([api('/status'), api('/settings')]);
+  const FROM = { Seerr: 'SEERR_URL, SEERR_API_KEY', Jellyfin: 'Seerr’s settings', Sonarr: 'Seerr’s settings', Radarr: 'Seerr’s settings', Bazarr: 'BAZARR_URL (key from its config.yaml)', Transmission: 'TRANSMISSION_URL', MQTT: 'MQTT_URL' };
+  const rows = status.connections.map((c) => `<tr><td style="width:30px"><span class="status-icon ${c.configured ? (c.ok ? 'ok' : 'error') : ''}">${icon(c.configured ? (c.ok ? 'ok' : 'error') : 'info')}</span></td><td><b>${esc(c.name)}</b>${c.version ? ` <span class="muted small">${esc(c.version)}</span>` : ''}<div class="small muted">${c.configured ? esc(c.where ?? '') : 'not set up'}</div></td><td class="hide-phone small">${esc(FROM[c.name] ?? '')}</td><td class="small">${c.configured ? (c.ok ? '<span class="label success">Connected</span>' : `<span class="label danger">Failing</span> ${esc(c.detail)}`) : '<span class="label ghost">Not set up</span>'}</td></tr>`).join('');
+  el.innerHTML = `
+    <div class="section"><div class="legend">Apps</div>
+      <p class="small muted">Where Courierr finds each app. Radarr, Sonarr and Jellyfin (addresses and API keys) are read from Seerr’s own settings; the others are set in Courierr’s environment (README, “Settings”). No key is ever shown here.</p>
+      <table><thead><tr><th></th><th>App</th><th class="hide-phone">Set by</th><th>State</th></tr></thead><tbody>${rows}</tbody></table>
+    </div>
+    ${s.general.mqtt ? `<div class="section"><div class="legend">MQTT</div><p class="small muted">Broker ${esc(s.general.mqtt)}: readable messages on arr/notify, events on arr/event/…, and the Home Assistant sensors (Settings → Features).</p></div>` : ''}`;
+}
+
+let draft = null;
+async function featuresPage(el) {
+  const s = await api('/settings');
+  draft = { ...s.features };
+  state.dirty = false;
+  const save = async () => {
+    try {
+      await api('/settings', { method: 'PUT', body: { features: draft } });
+      state.dirty = false;
+      toast('Settings saved: applied now');
+      show();
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  };
+  const bar = () => toolbar([{ id: 'save', icon: 'save', label: state.dirty ? 'Save Changes' : 'No Changes', disabled: !state.dirty, run: save }]);
+  bar();
+  const groups = [
+    ['Notifications', ['notifications', 'haSensors']],
+    ['Keep the apps in step', ['cleanupOnDelete', 'cleanupDryRun', 'trimTracks', 'setSubtitles', 'cleanupDownloads']],
+  ];
+  el.innerHTML = groups.map(([title, keys]) => `<div class="section"><div class="legend">${title}</div>${keys.map((k) => {
+    const f = s.featureInfo[k];
+    const off = !f.available;
+    return `<div class="form-group"><label for="f-${k}">${esc(f.label)}</label><div><label class="check ${off ? 'disabled' : ''}"><input type="checkbox" id="f-${k}" data-k="${k}" ${draft[k] ? 'checked' : ''} ${off ? 'disabled' : ''}> ${draft[k] ? 'On' : 'Off'}</label>${f.destructive ? ' <span class="label warning">changes files</span>' : ''}<div class="help">${esc(f.help)}</div>${off ? `<div class="help warn">Needs ${f.needs === 'bazarr' ? 'BAZARR_URL' : 'TRANSMISSION_URL'} in Courierr’s environment.</div>` : ''}</div></div>`;
+  }).join('')}</div>`).join('');
+  el.querySelectorAll('input[data-k]').forEach((cb) => {
+    cb.onchange = () => {
+      draft[cb.dataset.k] = cb.checked;
+      cb.parentElement.lastChild.textContent = ` ${cb.checked ? 'On' : 'Off'}`;
+      state.dirty = Object.keys(draft).some((k) => draft[k] !== s.features[k]);
+      bar();
+    };
+  });
+}
+
+async function notificationsPage(el) {
+  toolbar([]);
+  const s = await api('/settings');
+  const tiles = s.notifications.map((c, i) => `<div class="tile" data-i="${i}" tabindex="0" role="button"><div class="name">${esc(c.name)}</div><span class="label ${c.enabled ? 'success' : 'ghost'}">${c.enabled ? 'Enabled' : 'Disabled'}</span> <span class="label info">${esc(s.notifierTypes[c.type]?.label ?? c.type)}</span></div>`).join('');
+  const mqtt = s.general.mqtt ? `<div class="tile" style="cursor:default"><div class="name">MQTT · Home Assistant</div><span class="label ${s.features.notifications ? 'success' : 'ghost'}">arr/notify</span> <span class="label ${s.features.haSensors ? 'success' : 'ghost'}">sensors</span> <div class="small muted" style="margin-top:6px">Set by MQTT_URL</div></div>` : '';
+  el.innerHTML = `
+    <div class="section"><div class="legend">Connections</div>
+      <p class="small muted">Every readable message goes to each enabled connection${s.general.mqtt ? ' and to MQTT' : ''}${s.features.notifications ? '' : ' <b>once Readable notifications is on (Settings → Features)</b>'}. Everything also shows in Activity, with or without notifications.</p>
+      <div class="tiles">${mqtt}${tiles}<div class="tile add" id="add" tabindex="0" role="button" aria-label="Add a connection">${icon('plus')}</div></div>
+    </div>`;
+  el.querySelectorAll('.tile[data-i]').forEach((t) => (t.onclick = () => editConnection(s, Number(t.dataset.i))));
+  document.getElementById('add').onclick = () => chooseType(s);
+}
+
+function modal(title, body, footer) {
+  const o = document.createElement('div');
+  o.className = 'overlay';
+  o.innerHTML = `<div class="modal" role="dialog" aria-label="${esc(title)}"><header><span>${esc(title)}</span><button aria-label="Close">×</button></header><div class="body">${body}</div>${footer ? `<footer>${footer}</footer>` : ''}</div>`;
+  const close = () => o.remove();
+  o.querySelector('header button').onclick = close;
+  o.onclick = (e) => e.target === o && close();
+  document.body.append(o);
+  return { el: o, close };
+}
+
+function chooseType(s) {
+  const m = modal('Add Connection', `<div class="tiles">${Object.entries(s.notifierTypes).map(([k, t]) => `<div class="tile" data-t="${k}" tabindex="0" role="button" style="width:200px;min-height:60px"><div class="name">${esc(t.label)}</div></div>`).join('')}</div><p class="small muted">Apprise’s API server reaches e-mail and many more services through one connection.</p>`);
+  m.el.querySelectorAll('.tile[data-t]').forEach((t) => (t.onclick = () => (m.close(), editConnection(s, -1, t.dataset.t))));
+}
+
+function editConnection(s, index, type) {
+  const c = index >= 0 ? s.notifications[index] : { type, name: s.notifierTypes[type].label, enabled: true, fields: {} };
+  const t = s.notifierTypes[c.type];
+  const body = `
+    <div class="form-group"><label for="c-name">Name</label><div><input type="text" id="c-name" value="${esc(c.name)}"></div></div>
+    <div class="form-group"><label>Enable</label><div><label class="check"><input type="checkbox" id="c-on" ${c.enabled ? 'checked' : ''}> Send messages here</label></div></div>
+    ${t.fields.map((f) => `<div class="form-group"><label for="c-${f.name}">${esc(f.label)}</label><div><input type="${f.secret ? 'password' : 'text'}" id="c-${f.name}" value="${esc(c.fields[f.name] ?? '')}" placeholder="${esc(f.placeholder ?? (f.required ? '' : 'optional'))}" autocomplete="off">${f.secret ? '<div class="help">Kept in Courierr’s settings, never shown again.</div>' : ''}</div></div>`).join('')}`;
+  const footer = `<div class="left">${index >= 0 ? '<button class="btn danger" id="c-del">Delete</button>' : ''}</div><button class="btn" id="c-test">Test</button><button class="btn" id="c-cancel">Cancel</button><button class="btn primary" id="c-save">Save</button>`;
+  const m = modal(`${index >= 0 ? 'Edit' : 'Add'} Connection - ${t.label}`, body, footer);
+  const read = () => ({ id: c.id, type: c.type, name: m.el.querySelector('#c-name').value, enabled: m.el.querySelector('#c-on').checked, fields: Object.fromEntries(t.fields.map((f) => [f.name, m.el.querySelector(`#c-${f.name}`).value])) });
+  const saveAll = async (list) => {
+    await api('/settings', { method: 'PUT', body: { notifications: list } });
+    m.close();
+    show();
+  };
+  m.el.querySelector('#c-cancel').onclick = m.close;
+  m.el.querySelector('#c-test').onclick = async () => {
+    try {
+      toast((await api('/notifications/test', { method: 'POST', body: { connection: read() } })).message);
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  };
+  m.el.querySelector('#c-save').onclick = async () => {
+    const list = [...s.notifications];
+    if (index >= 0) list[index] = read();
+    else list.push(read());
+    try {
+      await saveAll(list);
+      toast('Connection saved');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  };
+  const del = m.el.querySelector('#c-del');
+  if (del) del.onclick = async () => confirm(`Delete ${c.name}?`) && saveAll(s.notifications.filter((_, i) => i !== index)).catch((e) => toast(e.message, 'error'));
+}
+
+// ---- System
+async function statusPage(el) {
+  toolbar([{ id: 'refresh', icon: 'refresh', label: 'Refresh', run: () => show() }]);
+  const s = await api('/status');
+  state.status = s;
+  const health = s.health.map((h) => `<tr><td style="width:30px"><span class="status-icon ${h.level}">${icon(h.level === 'notice' ? 'info' : h.level === 'error' ? 'error' : 'warning')}</span></td><td>${esc(h.message)}</td><td class="small muted hide-phone">${esc(h.source)}</td></tr>`).join('');
+  const conns = s.connections.filter((c) => c.configured).map((c) => `<tr><td style="width:30px"><span class="status-icon ${c.ok ? 'ok' : 'error'}">${icon(c.ok ? 'ok' : 'error')}</span></td><td><b>${esc(c.name)}</b></td><td class="small">${esc(c.version ?? '')}</td><td class="small muted">${c.ok ? 'Connected' : esc(c.detail)}</td></tr>`).join('');
+  const f = s.status?.features ?? s.features;
+  el.innerHTML = `
+    <div class="section"><div class="legend">Health</div>${health ? `<table><tbody>${health}</tbody></table>` : `<p><span class="status-icon ok">${icon('ok')}</span> No issues with your configuration.</p>`}</div>
+    <div class="section"><div class="legend">Connections</div><table><tbody>${conns}</tbody></table></div>
+    <div class="section"><div class="legend">About</div><dl class="info-grid">
+      <dt>Version</dt><dd>${esc(s.version)}${s.latest && s.latest !== s.version ? ` <span class="muted">(latest ${esc(s.latest)})</span>` : ''}</dd>
+      <dt>Features on</dt><dd>${Object.entries(f).filter(([, v]) => v).map(([k]) => `<span class="label accent">${esc(k)}</span>`).join('') || 'none'}</dd>
+      <dt>Jellyfin socket</dt><dd>${esc(s.status?.jellyfinSocket ?? '')}</dd>
+      <dt>Library read</dt><dd>${esc(ago(s.status?.libraryOk ? new Date(s.status.libraryOk).toISOString() : ''))}</dd>
+      <dt>Seerr polled</dt><dd>${esc(ago(s.status?.seerrOk ? new Date(s.status.seerrOk).toISOString() : ''))}</dd>
+      <dt>Source</dt><dd><a href="https://github.com/mindtricksdev/courierr" target="_blank" rel="noopener">github.com/mindtricksdev/courierr</a></dd>
+    </dl></div>`;
+}
+
+async function runTask(id) {
+  try {
+    const r = await api(`/tasks/${id}`, { method: 'POST', body: {} });
+    toast(`Done: ${r.result}`);
+    show();
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function tasksPage(el) {
+  toolbar([{ id: 'refresh', icon: 'refresh', label: 'Refresh', run: () => show() }]);
+  const tasks = await api('/tasks');
+  el.innerHTML = `<div class="section"><div class="legend">Tasks</div><table><thead><tr><th>Name</th><th class="hide-phone">Last run</th><th>Result</th><th></th></tr></thead><tbody>${tasks.map((t) => `<tr><td>${esc(t.name)}${t.available ? '' : ' <span class="label ghost">feature off</span>'}</td><td class="small muted hide-phone">${esc(t.last ? ago(t.last.at) : 'not since Courierr started')}</td><td class="small">${esc(t.last?.result ?? '')}</td><td class="num"><button class="btn icon-only" data-run="${t.id}" ${t.available ? '' : 'disabled'} title="Run now" aria-label="Run ${esc(t.name)}">${icon('play')}</button></td></tr>`).join('')}</tbody></table></div>`;
+  el.querySelectorAll('button[data-run]').forEach((b) => (b.onclick = () => ((b.disabled = true), runTask(b.dataset.run))));
+}
+
+let logFilter = '';
+async function logsPage(el) {
+  toolbar([{ id: 'refresh', icon: 'refresh', label: 'Refresh', run: () => show() }]);
+  const lines = await api(`/logs?filter=${encodeURIComponent(logFilter)}`);
+  const focused = document.activeElement?.id === 'log-filter';
+  el.innerHTML = `<div class="section"><div class="filter"><input type="text" id="log-filter" placeholder="Filter (e.g. tracks, downloads, failed)" value="${esc(logFilter)}" aria-label="Filter the log"></div>
+    ${lines.length ? `<table><thead><tr><th style="width:30px"></th><th class="hide-phone">Time</th><th>Message</th></tr></thead><tbody>${lines.map((l) => `<tr><td><span class="status-icon ${l.level === 'warn' ? 'warning' : 'notice'}">${icon(l.level === 'warn' ? 'warning' : 'info')}</span></td><td class="nowrap small muted hide-phone">${esc(new Date(l.at).toLocaleTimeString())}</td><td style="font-family:var(--mono);font-size:13px;word-break:break-word">${esc(l.text)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No log lines match.</div>'}</div>`;
+  const input = document.getElementById('log-filter');
+  if (focused) (input.focus(), input.setSelectionRange(input.value.length, input.value.length));
+  let t = null;
+  input.oninput = () => {
+    clearTimeout(t);
+    t = setTimeout(() => ((logFilter = input.value), logsPage(el)), 300);
+  };
+}
+
+// ---- start
+async function start() {
+  await refreshStatus();
+  await show();
+  setInterval(refreshStatus, 15000);
+}
+
+(async () => {
+  try {
+    const a = await (await fetch('/api/v1/auth', { credentials: 'same-origin' })).json();
+    if (!a.signedIn) return renderLogin();
+    state.user = a.user;
+    start();
+  } catch {
+    renderLogin('Courierr doesn’t answer.');
+  }
+})();

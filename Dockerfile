@@ -12,6 +12,7 @@ ENV NODE_ENV=production
 # in the container (README.md, "State"). No VOLUME line on purpose: an anonymous volume would outlive a recreate unseen.
 RUN mkdir -p /config && chown node:node /config
 USER node
-# No port: the healthcheck reads the status file Courierr writes every 30 s
+# Its page and API (sign in with a Jellyfin administrator). The healthcheck reads the status file Courierr writes every 30 s
+EXPOSE 8099
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 CMD ["node", "/app/src/health.mjs"]
 CMD ["node", "src/main.mjs"]

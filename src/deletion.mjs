@@ -52,6 +52,9 @@ const folderName = (name, year) => (year ? `${name} (${year})` : name);
  * No file (no state directory): a check cut short is dropped, nothing removed.
  */
 export function deletions({ radarr, sonarr, seerr, library, notify, event, log, cleanup = false, dryRun = false, settleMs = 30000, recentMs = 10 * 60000, changed = () => {}, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), commandMs = 180000, commandPollMs = 1000, file = null }) {
+  // Read when they're used: the page can turn them on or off at any time
+  const on = () => (typeof cleanup === 'function' ? cleanup() : cleanup);
+  const dry = () => (typeof dryRun === 'function' ? dryRun() : dryRun);
   const told = (it, outcome, extra = {}, test = false) => event('jellyfin', 'item_deleted', { item: eventItem(it, { ids: true }), outcome, ...extra }, { test });
 
   // The checks in hand (id → { id, kind, key, items, at }): what a stop leaves for the next start
@@ -87,7 +90,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
 
   /** What the library saw go, kept before library.json forgets it (cleanup on; not a Leaving Soon copy). */
   function hold(removed) {
-    if (!cleanup || !file) return;
+    if (!on() || !file) return;
     const real = removed.filter((r) => !r.leaving);
     if (!real.length) return;
     for (const r of real) queued.set(r.id, { ...r, at: r.at ?? now() });
@@ -122,7 +125,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     // The same check already in hand (resumed, then seen again): once
     if (running.has(id)) return Promise.resolve(null);
     running.add(id);
-    const keep = cleanup && !test && !entry.items.every((i) => i.leaving);
+    const keep = on() && !test && !entry.items.every((i) => i.leaving);
     if (keep) {
       pending.set(id, { id, ...entry });
       save();
@@ -197,7 +200,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
       told(subject, 'copy', { detail: 'a Leaving Soon copy' }, test);
       return true;
     }
-    if (!cleanup && !test) {
+    if (!on() && !test) {
       log(`${what}: removed from Jellyfin (CLEANUP_ON_JELLYFIN_DELETE is off: nothing else done)`);
       told(subject, 'cleanup_off', {}, test);
       return true;
@@ -268,7 +271,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
       else if (!why) (removed = true), (by = 'radarr'), (line = 'Already removed from Radarr.');
       else line = 'Radarr had no record of it.';
     } else if (again.gone) (removed = true), (by = janitorr ? 'janitorr' : 'radarr'), (line = janitorr ? null : 'Already removed from Radarr.');
-    else if (test || dryRun) line = `Radarr would remove it (${test ? 'test' : 'dry run'}).`;
+    else if (test || dry()) line = `Radarr would remove it (${test ? 'test' : 'dry run'}).`;
     else {
       try {
         await radarr.del(`/api/v3/movie/${m.id}?deleteFiles=true&addImportExclusion=false`);
@@ -368,7 +371,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
       else if (!why) (removed = true), (by = 'sonarr'), (line = 'Already removed from Sonarr.');
       else line = 'Sonarr had no record of it.';
     } else if (again.gone) (removed = true), (by = janitorr ? 'janitorr' : 'sonarr'), (line = janitorr ? null : 'Already removed from Sonarr.');
-    else if (test || dryRun) line = `Sonarr would remove it (${test ? 'test' : 'dry run'}).`;
+    else if (test || dry()) line = `Sonarr would remove it (${test ? 'test' : 'dry run'}).`;
     else {
       try {
         await sonarr.del(`/api/v3/series/${series.id}?deleteFiles=true&addImportListExclusion=false`);
@@ -447,7 +450,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     const label = [gs.length ? `season${gs.length > 1 ? 's' : ''} ${gs.join(', ')}` : null, ge.length === 1 ? `S${pad(ge[0].season)}E${pad(ge[0].episode)}` : ge.length ? `${ge.length} episodes` : null].filter(Boolean).join(' and ');
     let line;
     let done = false;
-    if (test || dryRun) line = `Sonarr would stop monitoring ${label} (${test ? 'test' : 'dry run'}).`;
+    if (test || dry()) line = `Sonarr would stop monitoring ${label} (${test ? 'test' : 'dry run'}).`;
     else {
       try {
         const ids = ge.map((e) => e.id);
@@ -606,7 +609,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
     if (!info) return { line: 'Seerr had no request for it.' };
     const by = info.requests?.[0]?.requestedBy;
     const requester = by?.displayName || by?.username || by?.email || '';
-    if (test || dryRun) return { line: `Its Seerr entry would be removed (${test ? 'test' : 'dry run'}).`, requester };
+    if (test || dry()) return { line: `Its Seerr entry would be removed (${test ? 'test' : 'dry run'}).`, requester };
     try {
       await seerr.del(`/api/v1/media/${info.id}`);
       return { line: 'Its Seerr entry was removed, so it can be requested again.', requester };

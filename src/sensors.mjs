@@ -43,7 +43,7 @@ export function discovery(key) {
 
 /**
  * { radarr, sonarr, seerr (api.mjs), publish, log, everyMs, stateFile,
- *   discoveryPrefix (null: no discovery configs) }
+ *   discoveryPrefix (null: no discovery configs; a function: read at each announce, so the page can turn it off) }
  * Returns { start(), stop(), refresh(), soon(), setStatus(text), announce(), values }.
  */
 export function arrSensors({ radarr, sonarr, seerr, publish, log, everyMs = 300000, soonMs = 15000, stateFile = null, discoveryPrefix = 'homeassistant' }) {
@@ -66,10 +66,14 @@ export function arrSensors({ radarr, sonarr, seerr, publish, log, everyMs = 3000
 
   /** What a fresh broker (or Home Assistant) needs: every sensor's config, and every value known. */
   function announce() {
-    if (discoveryPrefix) for (const key of Object.keys(SENSORS)) publish(`${discoveryPrefix}/sensor/arr/${key}/config`, discovery(key), { qos: 1, retain: true });
+    const prefix = typeof discoveryPrefix === 'function' ? discoveryPrefix() : discoveryPrefix;
+    // Turned off: the configs are cleared (an empty config removes the entity from Home Assistant)
+    const off = typeof discoveryPrefix === 'function' && !prefix ? discoveryPrefix.base : null;
+    if (prefix) for (const key of Object.keys(SENSORS)) publish(`${prefix}/sensor/arr/${key}/config`, discovery(key), { qos: 1, retain: true });
+    if (off) for (const key of Object.keys(SENSORS)) publish(`${off}/sensor/arr/${key}/config`, '', { qos: 1, retain: true });
     for (const key of RETIRED) {
       // An empty retained message clears the topic (and an empty config removes the entity)
-      if (discoveryPrefix) publish(`${discoveryPrefix}/sensor/arr/${key}/config`, '', { qos: 1, retain: true });
+      if (prefix) publish(`${prefix}/sensor/arr/${key}/config`, '', { qos: 1, retain: true });
       publish(`arr/state/${key}`, '', { qos: 1, retain: true });
     }
     publish(AVAILABILITY, 'online', { qos: 1, retain: true });

@@ -1,0 +1,101 @@
+// What Courierr does is chosen on its page (Settings → Features, Settings → Notifications) and kept in
+// /config/settings.json; the environment only says where things are (config.mjs). A change applies at once, no
+// restart: every part reads the feature it depends on when it acts.
+//
+// New installs: readable notifications and the Home Assistant sensors on; everything that deletes or rewrites files
+// off until someone ticks it.
+import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { NOTIFIERS } from './notifiers.mjs';
+
+/** Each feature: its default and the one sentence the page shows under its checkbox. */
+export const FEATURES = {
+  notifications: { label: 'Readable notifications', default: true, help: 'Send what happened as ready-to-read messages: on MQTT (arr/notify) and to every notification connection.' },
+  haSensors: { label: 'Home Assistant sensors', default: true, help: 'Publish the arr sensors (shows, movies, queues, requests) to Home Assistant through MQTT discovery.' },
+  cleanupOnDelete: { label: 'Clean up after deletions in Jellyfin', default: false, destructive: true, help: 'When something is really deleted in Jellyfin, remove it from Radarr/Sonarr and clear its Seerr request so it can be requested again.' },
+  cleanupDryRun: { label: 'Rehearse that cleanup (dry run)', default: false, help: 'Check every deletion as above, but remove nothing: the messages say what would have been removed.' },
+  trimTracks: { label: 'Tracks follow Bazarr’s languages', default: false, destructive: true, needs: 'bazarr', help: 'Keep only the subtitles in Bazarr’s languages and the audio in the original language plus those, with a lossless remux checked before it replaces the file.' },
+  setSubtitles: { label: 'Jellyfin subtitles follow Bazarr', default: false, needs: 'bazarr', help: 'Set every Jellyfin user’s preferred subtitle language to the first language of Bazarr’s default profile.' },
+  cleanupDownloads: { label: 'Clean up finished downloads', default: false, destructive: true, needs: 'transmission', help: 'Remove stopped or finished torrents (with their data) once every video in them is in the library; report the ones never imported.' },
+};
+
+export const MASK = '********';
+
+const defaults = () => ({ features: Object.fromEntries(Object.entries(FEATURES).map(([k, f]) => [k, f.default])), notifications: [] });
+
+/** Checks and cleans a notification connection; `old`: the saved one, whose secrets a masked field keeps. Throws on a bad one. */
+export function cleanConnection(c, old = null) {
+  const kind = NOTIFIERS[c?.type];
+  if (!kind) throw new Error(`unknown connection type "${c?.type}"`);
+  const fields = {};
+  for (const f of kind.fields) {
+    let v = c.fields?.[f.name];
+    if (f.secret && v === MASK) v = old?.type === c.type ? old.fields?.[f.name] : '';
+    v = v === undefined || v === null ? '' : String(v).trim();
+    if (f.required && !v) throw new Error(`${kind.label}: ${f.label} is needed`);
+    if (v && f.url) {
+      try {
+        const u = new URL(v);
+        if (!/^https?:$/.test(u.protocol)) throw new Error();
+      } catch {
+        throw new Error(`${kind.label}: ${f.label} must be an http(s) address`);
+      }
+    }
+    fields[f.name] = v;
+  }
+  return { id: c.id || randomUUID(), type: c.type, name: String(c.name || kind.label).slice(0, 60), enabled: c.enabled !== false, fields };
+}
+
+/** A connection as the page sees it: secrets masked. */
+export const masked = (c) => ({ ...c, fields: Object.fromEntries(Object.entries(c.fields).map(([k, v]) => [k, v && NOTIFIERS[c.type]?.fields.find((f) => f.name === k)?.secret ? MASK : v])) });
+
+/** { file (settings.json or null), log }. Returns { get(), feature(name), save(next) → saved, view(), onChange(fn) }. */
+export function settingsStore({ file = null, log = () => {}, initial = null }) {
+  let current = defaults();
+  try {
+    if (initial) current = merge(initial);
+    else if (file) current = merge(JSON.parse(readFileSync(file, 'utf8')));
+  } catch (error) {
+    if (error.code !== 'ENOENT') log(`settings: ${file} can't be read (${error.message}): the defaults until it's saved again`);
+  }
+  const listeners = [];
+
+  function merge(saved) {
+    const d = defaults();
+    const features = { ...d.features };
+    for (const k of Object.keys(features)) if (typeof saved?.features?.[k] === 'boolean') features[k] = saved.features[k];
+    const notifications = [];
+    for (const c of saved?.notifications ?? []) {
+      try {
+        notifications.push(cleanConnection(c, c));
+      } catch (error) {
+        log(`settings: a notification connection was left out (${error.message})`);
+      }
+    }
+    return { features, notifications };
+  }
+
+  return {
+    get: () => current,
+    feature: (name) => !!current.features[name],
+    /** The settings as the page may see them (secrets masked). */
+    view: () => ({ features: current.features, notifications: current.notifications.map(masked) }),
+    /** Saves { features?, notifications? } (a masked secret keeps its value); throws on a bad connection. */
+    save(next) {
+      const features = { ...current.features };
+      for (const k of Object.keys(features)) if (typeof next?.features?.[k] === 'boolean') features[k] = next.features[k];
+      const notifications = next?.notifications ? next.notifications.map((c) => cleanConnection(c, current.notifications.find((o) => o.id === c.id))) : current.notifications;
+      const before = current;
+      current = { features, notifications };
+      if (file) {
+        writeFileSync(`${file}.tmp`, `${JSON.stringify(current, undefined, 1)}\n`, { mode: 0o600 });
+        renameSync(`${file}.tmp`, file);
+      }
+      const changed = Object.keys(features).filter((k) => features[k] !== before.features[k]);
+      if (changed.length) log(`settings: ${changed.map((k) => `${FEATURES[k].label} ${features[k] ? 'on' : 'off'}`).join('; ')}`);
+      for (const fn of listeners) fn(current, before);
+      return current;
+    },
+    onChange: (fn) => listeners.push(fn),
+  };
+}

@@ -8,7 +8,10 @@
 //             whatsapp_to? (the requester's Seerr email or name), whatsapp_message?, logbook?: { name, message, entity_id? } } }
 // Nothing else at the top level. The companion app ignores the keys it doesn't know (whatsapp_*, logbook): they're for
 // an automation that does more than the push.
-// A test (check.mjs, test: true) or MQTT_SEND_READABLE_NOTIFICATIONS=false only logs the message instead of publishing it.
+// A test (check.mjs, test: true) or readable notifications turned off on the page only logs the message instead of
+// publishing it. Each message also goes to the notification connections (notifiers.mjs) and the page's activity list.
+
+import { sendTo } from './notifiers.mjs';
 
 export const TOPIC = 'arr';
 
@@ -23,17 +26,36 @@ export function notifyCall(note) {
   return clean({ title: note.title, message: note.message, data });
 }
 
-/** `publish(topic, payload, { qos, retain })`: the MQTT client's (tests give a recorder). */
-export function outbox({ publish, log, notify: enabled = true, now = () => Date.now() }) {
+/**
+ * `publish(topic, payload, { qos, retain })`: the MQTT client's (tests give a recorder; null: no MQTT); `notify`: whether
+ * readable messages go out (a function: the page's setting, read each time); `connections()`: the notification
+ * connections (notifiers.mjs) each message also goes to; `journal`: the page's recent activity (journal.mjs).
+ */
+export function outbox({ publish, log, notify: enabled = true, now = () => Date.now(), connections = () => [], send = null, journal = null }) {
+  const isOn = () => (typeof enabled === 'function' ? enabled() : enabled);
+  // Each connection's last failure, for the page's health (cleared when it works again)
+  const failing = new Map();
   async function notify(note, { test = false } = {}) {
     const call = notifyCall(note);
     const who = call.data?.whatsapp_to ? ' (and WhatsApp to the requester)' : '';
-    if (test || !enabled) {
-      log(`${test ? 'test: would notify' : 'MQTT_SEND_READABLE_NOTIFICATIONS is off, not sent'}: "${call.title}"${who}: ${String(call.message ?? '').replaceAll('\n', ' / ')}`);
+    // What happened, on the page whatever is sent (not playback: that's what the activity log of Jellyfin is for)
+    if (!test && call.data?.group !== 'jellyfin_playback') journal?.add({ kind: call.data?.group ?? 'courierr', subject: call.title, text: call.message, level: /^#(f44336|f05050|e53935|d32f2f)$/i.test(call.data?.color ?? '') ? 'error' : 'info' });
+    if (test || !isOn()) {
+      log(`${test ? 'test: would notify' : 'readable notifications are off, not sent'}: "${call.title}"${who}: ${String(call.message ?? '').replaceAll('\n', ' / ')}`);
       return { sent: false, test, note: call };
     }
-    publish(`${TOPIC}/notify`, call, { qos: 1 });
-    log(`notified "${call.title}"${who}`);
+    if (publish) publish(`${TOPIC}/notify`, call, { qos: 1 });
+    const targets = connections().filter((c) => c.enabled);
+    for (const c of targets) {
+      (send ?? sendTo)(c, call).then(
+        () => failing.delete(c.id),
+        (error) => {
+          if (failing.get(c.id) !== error.message) log(`notify: ${error.message}`);
+          failing.set(c.id, error.message);
+        },
+      );
+    }
+    log(`notified "${call.title}"${who}${targets.length ? ` (and ${targets.map((c) => c.name).join(', ')})` : ''}`);
     return { sent: true, note: call };
   }
 
@@ -41,11 +63,11 @@ export function outbox({ publish, log, notify: enabled = true, now = () => Date.
   function event(source, type, body, { test = false } = {}) {
     const payload = clean({ source, type, at: new Date(now()).toISOString(), ...body });
     if (test) log(`test: would tell ${TOPIC}/event/${source}/${type}`);
-    else publish(`${TOPIC}/event/${source}/${type}`, payload, { qos: 1 });
+    else publish?.(`${TOPIC}/event/${source}/${type}`, payload, { qos: 1 });
     return payload;
   }
 
-  return { notify, event };
+  return { notify, event, failing: () => failing };
 }
 
 /** Without the fields that say nothing (undefined, null, ''), so the receiver can test for presence. */
