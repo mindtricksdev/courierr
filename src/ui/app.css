@@ -145,6 +145,7 @@ td.num, th.num { text-align: right; white-space: nowrap; }
 .form-group .help { color: var(--muted); font-size: 13px; margin-top: 6px; }
 .form-group .help.warn { color: var(--warning); }
 input[type='text'], input[type='password'], input[type='url'], select { width: 100%; max-width: 520px; padding: 6px 12px; height: 35px; border: 1px solid var(--input-border); border-radius: 4px; background: var(--input-bg); color: var(--text-strong); font: inherit; }
+input:disabled, select:disabled { opacity: 0.6; cursor: not-allowed; }
 input:focus, select:focus { outline: none; border-color: #66afe9; box-shadow: 0 0 0 2px rgba(102, 175, 233, 0.35); }
 .check { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; padding-top: 6px; color: var(--text-strong); }
 .check input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
@@ -186,6 +187,10 @@ input:focus, select:focus { outline: none; border-color: #66afe9; box-shadow: 0 
 .login input { max-width: none; }
 .login .btn { justify-content: center; height: 38px; }
 .login .why { font-size: 13px; color: var(--muted); text-align: center; }
+.login .panel.wide { max-width: 900px; }
+.login .steps { padding: 24px; }
+.login .steps .actions { display: flex; justify-content: flex-end; gap: 10px; }
+.login .steps input { max-width: 520px; }
 .login .err { color: var(--danger); font-size: 13px; text-align: center; min-height: 18px; }
 
 /* ---- phones: the sidebar slides in */

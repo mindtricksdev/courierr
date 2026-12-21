@@ -63,7 +63,7 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 async function api(path, { method = 'GET', body } = {}) {
   const r = await fetch(`/api/v1${path}`, { method, credentials: 'same-origin', headers: body !== undefined ? { 'Content-Type': 'application/json' } : {}, body: body !== undefined ? JSON.stringify(body) : undefined });
-  if (r.status === 401 && path !== '/login') {
+  if (r.status === 401 && path !== '/login' && !path.startsWith('/setup')) {
     state.user = null;
     renderLogin();
     throw new Error('Authentication required');
@@ -202,7 +202,7 @@ async function refreshStatus() {
 }
 
 // ---- sign-in
-function renderLogin(message = '') {
+function renderLogin(message = '', note = '') {
   clearInterval(state.timer);
   document.title = 'Sign in - Courierr';
   $app.innerHTML = `
@@ -214,7 +214,7 @@ function renderLogin(message = '') {
           <input type="password" name="password" placeholder="Password" autocomplete="current-password" aria-label="Password">
           <button class="btn primary" type="submit">Sign in</button>
           <div class="err" id="err">${esc(message)}</div>
-          <div class="why">Sign in with a Jellyfin administrator account.</div>
+          <div class="why">${esc(note || 'Sign in with a Jellyfin administrator account.')}</div>
         </form>
       </div>
     </div>`;
@@ -373,10 +373,14 @@ async function generalPage(el) {
   let auth = g.authRequired;
   let checkUpdates = g.checkUpdates;
   let frameFrom = (g.frameFrom ?? []).join(', ');
+  const links = { seerrPublicUrl: g.seerrPublicUrl ?? '', jellyfinPublicUrl: g.jellyfinPublicUrl ?? '' };
+  const linkLocked = (f) => s.locked.includes(`general.${f}`);
   state.dirty = false;
   const save = async () => {
     try {
-      await api('/settings', { method: 'PUT', body: { general: { authRequired: auth, checkUpdates, frameFrom } } });
+      const general = { authRequired: auth, checkUpdates, frameFrom };
+      for (const f of Object.keys(links)) if (!linkLocked(f)) general[f] = links[f];
+      await api('/settings', { method: 'PUT', body: { general } });
       state.dirty = false;
       toast('Settings saved');
       show();
@@ -386,6 +390,7 @@ async function generalPage(el) {
   };
   const bar = () => toolbar([{ id: 'save', icon: 'save', label: state.dirty ? 'Save Changes' : 'No Changes', disabled: !state.dirty, run: save }]);
   bar();
+  const linkRow = (f, label, found, help) => `<div class="form-group"><label for="g-${f}">${label}</label><div><input type="text" id="g-${f}" value="${esc(links[f])}" placeholder="${esc(found || 'https://…')}" ${linkLocked(f) ? 'disabled' : ''}><div class="help">${linkLocked(f) ? `Set by the environment (${envName('general', f)}).` : help}</div></div></div>`;
   const row = (label, value, help = '') => `<div class="form-group"><label>${label}</label><div><div style="padding-top:6px;color:var(--text-strong)">${value || '<span class="muted">none</span>'}</div>${help ? `<div class="help">${help}</div>` : ''}</div></div>`;
   el.innerHTML = `
     <div class="section"><div class="legend">Security</div>
@@ -407,15 +412,16 @@ async function generalPage(el) {
       ${row('Log files', esc(g.logs), 'courierr.txt, rotated at 1 MB (five kept).')}
     </div>
     <div class="section"><div class="legend">Links in messages</div>
-      ${row('Seerr', esc(g.seerrPublicUrl), 'Where a message’s “View” button points (SEERR_PUBLIC_URL, else Seerr’s Application URL).')}
-      ${row('Jellyfin', esc(g.jellyfinPublicUrl), 'Where posters load from (JELLYFIN_PUBLIC_URL, else Jellyfin’s external URL in Seerr).')}
+      ${linkRow('seerrPublicUrl', 'Seerr', g.seerrFoundUrl, 'Where a message’s “View” button points. Empty: Seerr’s Application URL.')}
+      ${linkRow('jellyfinPublicUrl', 'Jellyfin', g.jellyfinFoundUrl, 'Where posters load from. Empty: Jellyfin’s external URL in Seerr.')}
     </div>`;
   const sel = document.getElementById('theme');
   sel.value = themeName();
   sel.onchange = () => setTheme(sel.value);
   const a = document.getElementById('auth');
   a.value = auth;
-  const dirty = () => ((state.dirty = auth !== g.authRequired || checkUpdates !== g.checkUpdates || frameFrom !== (g.frameFrom ?? []).join(', ')), bar());
+  const dirty = () => ((state.dirty = auth !== g.authRequired || checkUpdates !== g.checkUpdates || frameFrom !== (g.frameFrom ?? []).join(', ') || Object.keys(links).some((f) => links[f] !== (g[f] ?? ''))), bar());
+  for (const f of Object.keys(links)) document.getElementById(`g-${f}`).oninput = (e) => ((links[f] = e.target.value), dirty());
   a.onchange = () => ((auth = a.value), dirty());
   document.getElementById('updates').onchange = (e) => ((checkUpdates = e.target.checked), dirty());
   document.getElementById('frames').oninput = (e) => ((frameFrom = e.target.value), dirty());
@@ -434,54 +440,170 @@ async function generalPage(el) {
   };
 }
 
+// ---- connections (Settings → Connections, and the first start's setup): one form per app
+const CONN = {
+  seerr: { title: 'Seerr', help: 'Everything else is found through Seerr: Radarr, Sonarr and Jellyfin (their addresses and API keys) come from its own settings, and you sign in with Jellyfin.', fields: [
+    { name: 'url', label: 'URL', placeholder: 'http://seerr:5055', help: 'As Courierr reaches it (on the same Docker network: the container’s name).' },
+    { name: 'apiKey', label: 'API Key', secret: true, help: 'Seerr → Settings → General → API Key.' },
+  ] },
+  bazarr: { title: 'Bazarr', help: 'Its language profiles decide which tracks a file keeps and which subtitles Jellyfin prefers.', fields: [
+    { name: 'url', label: 'URL', placeholder: 'http://bazarr:6767' },
+    { name: 'apiKey', label: 'API Key', secret: true, help: 'Empty: read from Bazarr’s config.yaml (mount its folder at /bazarr, read-only), so a new key is followed.' },
+  ] },
+  downloadClient: { title: 'Download Client', help: 'The client Radarr and Sonarr download with: for cleaning up finished downloads, and so a file still seeding isn’t trimmed. Transmission and qBittorrent work today. Radarr’s and Sonarr’s own settings can’t be reused: they hide the password.', fields: [
+    { name: 'type', label: 'Client', select: true },
+    { name: 'url', label: 'URL', placeholder: 'http://transmission:9091 or http://qbittorrent:8080' },
+    { name: 'username', label: 'Username' },
+    { name: 'password', label: 'Password', secret: true },
+  ] },
+  mqtt: { title: 'MQTT', help: 'For Home Assistant: readable messages on arr/notify, events on arr/event/…, and the arr sensors (Settings → Features).', fields: [
+    { name: 'url', label: 'URL', placeholder: 'mqtt://192.168.1.10:1883' },
+    { name: 'username', label: 'Username' },
+    { name: 'password', label: 'Password', secret: true },
+  ] },
+};
+const WHOLE = ['mqtt', 'downloadClient'];
+const envName = (section, field) => `COURIERR__${section.toUpperCase()}__${(WHOLE.includes(section) ? 'url' : field).toUpperCase()}`;
+const isLocked = (s, section, field) => s.locked.includes(section) || s.locked.includes(`${section}.${field}`);
+const allLocked = (s, section) => CONN[section].fields.every((f) => isLocked(s, section, f.name));
+
+/** One app's form: what the environment sets is shown locked, a secret masked. */
+function connForm(s, section, { optional = false } = {}) {
+  const c = CONN[section];
+  const v = s[section] ?? {};
+  const rows = c.fields.map((f) => {
+    const lock = isLocked(s, section, f.name);
+    const id = `${section}-${f.name}`;
+    const input = f.select
+      ? `<select id="${id}" ${lock ? 'disabled' : ''}><option value="">None</option>${Object.entries(s.clientTypes).map(([k, n]) => `<option value="${k}" ${v.type === k ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`
+      : `<input type="${f.secret ? 'password' : 'text'}" id="${id}" value="${esc(v[f.name] ?? '')}" placeholder="${esc(f.placeholder ?? '')}" autocomplete="${f.secret ? 'new-password' : 'off'}" ${lock ? 'disabled' : ''}>`;
+    const help = lock ? `Set by the environment (${envName(section, f.name)}).` : esc(f.help ?? '');
+    return `<div class="form-group"><label for="${id}">${f.label}</label><div>${input}${help ? `<div class="help">${help}</div>` : ''}</div></div>`;
+  }).join('');
+  const buttons = `<div class="form-group"><label></label><div style="display:flex;gap:10px"><button class="btn" data-test="${section}">Test</button>${allLocked(s, section) ? '' : `<button class="btn primary" data-save="${section}">Save</button>`}</div></div>`;
+  return `<div class="section"><div class="legend">${c.title}${optional ? ' <span class="label ghost">optional</span>' : ''}</div><p class="small muted">${esc(c.help)}</p>${rows}${buttons}</div>`;
+}
+
+/** What a form says (the environment's fields left out: they stay as it sets them); null for an optional app left empty. */
+function readConn(s, section) {
+  const out = {};
+  for (const f of CONN[section].fields) if (!isLocked(s, section, f.name)) out[f.name] = document.getElementById(`${section}-${f.name}`).value;
+  if (section === 'downloadClient' && !isLocked(s, section, 'type') && !out.type) return null;
+  if (['bazarr', 'mqtt'].includes(section) && !isLocked(s, section, 'url') && !out.url.trim()) return null;
+  return out;
+}
+
 async function connectionsPage(el) {
   toolbar([{ id: 'refresh', icon: 'refresh', label: 'Refresh', run: () => show() }]);
   const [status, s] = await Promise.all([api('/status'), api('/settings')]);
-  const FROM = { Seerr: 'SEERR_URL, SEERR_API_KEY', Jellyfin: 'Seerr’s settings', Sonarr: 'Seerr’s settings', Radarr: 'Seerr’s settings', Bazarr: 'BAZARR_URL (key from its config.yaml)', MQTT: 'MQTT_URL' };
-  const dcFrom = s.downloadClientFromEnv ? 'DOWNLOAD_CLIENT_URL' : 'below';
-  const rows = status.connections.map((c) => `<tr><td style="width:30px"><span class="status-icon ${c.configured ? (c.ok ? 'ok' : 'error') : ''}">${icon(c.configured ? (c.ok ? 'ok' : 'error') : 'info')}</span></td><td><b>${esc(c.name)}</b>${c.version ? ` <span class="muted small">${esc(c.version)}</span>` : ''}<div class="small muted">${c.configured ? esc(c.where ?? '') : 'not set up'}</div></td><td class="hide-phone small">${esc(FROM[c.name] ?? dcFrom)}</td><td class="small">${c.configured ? (c.ok ? '<span class="label success">Connected</span>' : `<span class="label danger">Failing</span> ${esc(c.detail)}`) : '<span class="label ghost">Not set up</span>'}</td></tr>`).join('');
+  const FROM = { Seerr: 'Below', Jellyfin: 'Seerr’s settings', Sonarr: 'Seerr’s settings', Radarr: 'Seerr’s settings', Bazarr: 'Below', MQTT: 'Below' };
+  const rows = status.connections.map((c) => `<tr><td style="width:30px"><span class="status-icon ${c.configured ? (c.ok ? 'ok' : 'error') : ''}">${icon(c.configured ? (c.ok ? 'ok' : 'error') : 'info')}</span></td><td><b>${esc(c.name)}</b>${c.version ? ` <span class="muted small">${esc(c.version)}</span>` : ''}<div class="small muted">${c.configured ? esc(c.where ?? '') : 'not set up'}</div></td><td class="hide-phone small">${esc(FROM[c.name] ?? 'Below')}</td><td class="small">${c.configured ? (c.ok ? '<span class="label success">Connected</span>' : `<span class="label danger">Failing</span> ${esc(c.detail)}`) : '<span class="label ghost">Not set up</span>'}</td></tr>`).join('');
   el.innerHTML = `
     <div class="section"><div class="legend">Apps</div>
-      <p class="small muted">Where Courierr finds each app. Radarr, Sonarr and Jellyfin (addresses and API keys) are read from Seerr’s own settings; the others are set in Courierr’s environment (README, “Settings”). No key is ever shown here.</p>
-      <table><thead><tr><th></th><th>App</th><th class="hide-phone">Set by</th><th>State</th></tr></thead><tbody>${rows}</tbody></table>
+      <p class="small muted">Where Courierr finds each app. Radarr, Sonarr and Jellyfin are read from Seerr’s own settings; the others are set below, or in Courierr’s environment (README, “Settings”), which then locks them here. No key is ever shown.</p>
+      <table><thead><tr><th></th><th>App</th><th class="hide-phone">Set in</th><th>State</th></tr></thead><tbody>${rows}</tbody></table>
     </div>
-    ${s.general.mqtt ? `<div class="section"><div class="legend">MQTT</div><p class="small muted">Broker ${esc(s.general.mqtt)}: readable messages on arr/notify, events on arr/event/…, and the Home Assistant sensors (Settings → Features).</p></div>` : ''}
-    <div class="section"><div class="legend">Download Client</div>
-      <p class="small muted">The client Radarr and Sonarr download with: for cleaning up finished downloads, and so a file still seeding isn’t trimmed. Transmission and qBittorrent work today (Deluge, SABnzbd and NZBGet not yet). Radarr’s and Sonarr’s own settings can’t be reused: they hide the password.</p>
-      ${s.downloadClientFromEnv ? `<p>Set by <b>DOWNLOAD_CLIENT_URL</b> in Courierr’s environment: ${esc(s.clientTypes[s.downloadClientFromEnv.type])} at ${esc(s.downloadClientFromEnv.url)}${s.downloadClientFromEnv.username ? ` as ${esc(s.downloadClientFromEnv.username)}` : ''}.</p>` : `
-      <div class="form-group"><label for="dc-type">Client</label><div><select id="dc-type"><option value="">None</option>${Object.entries(s.clientTypes).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></div></div>
-      <div class="form-group"><label for="dc-url">URL</label><div><input type="text" id="dc-url" placeholder="http://transmission:9091 or http://qbittorrent:8080" autocomplete="off"><div class="help">As Courierr reaches it (the same Docker network: the container’s name).</div></div></div>
-      <div class="form-group"><label for="dc-user">Username</label><div><input type="text" id="dc-user" autocomplete="off"></div></div>
-      <div class="form-group"><label for="dc-pass">Password</label><div><input type="password" id="dc-pass" autocomplete="new-password"><div class="help">Kept in Courierr’s settings, never shown again.</div></div></div>
-      <div class="form-group"><label></label><div style="display:flex;gap:10px"><button class="btn" id="dc-test">Test</button><button class="btn primary" id="dc-save">Save</button></div></div>`}
+    ${connForm(s, 'seerr')}${connForm(s, 'bazarr', { optional: true })}${connForm(s, 'downloadClient', { optional: true })}${connForm(s, 'mqtt', { optional: true })}`;
+  el.querySelectorAll('[data-test]').forEach((b) => (b.onclick = async () => {
+    try {
+      toast((await api('/connections/test', { method: 'POST', body: { kind: b.dataset.test, value: readConn(s, b.dataset.test) } })).message);
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }));
+  el.querySelectorAll('[data-save]').forEach((b) => (b.onclick = async () => {
+    const section = b.dataset.save;
+    try {
+      await api('/settings', { method: 'PUT', body: { [section]: readConn(s, section) } });
+      toast(`${CONN[section].title} saved: applied now`);
+      show();
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }));
+}
+
+// ---- the first start: Seerr isn't set up, so nobody can sign in yet. The token from Courierr's log opens the setup
+function renderSetup(message = '') {
+  clearInterval(state.timer);
+  document.title = 'Set up - Courierr';
+  $app.innerHTML = `
+    <div class="login">
+      <div class="panel">
+        <div class="top"><img src="/logo.svg" alt="Courierr logo"><span>Courierr</span></div>
+        <form id="token">
+          <div class="why" style="text-align:left">Welcome. Courierr isn’t set up yet. To show it’s you, enter the setup token from Courierr’s log: <code>docker logs courierr</code>.</div>
+          <input type="text" name="token" placeholder="Setup token" autocomplete="off" required autofocus aria-label="Setup token">
+          <button class="btn primary" type="submit">Continue</button>
+          <div class="err" id="err">${esc(message)}</div>
+        </form>
+      </div>
     </div>`;
-  if (!s.downloadClientFromEnv) {
-    const dc = s.downloadClient ?? {};
-    document.getElementById('dc-type').value = dc.type ?? '';
-    document.getElementById('dc-url').value = dc.url ?? '';
-    document.getElementById('dc-user').value = dc.username ?? '';
-    document.getElementById('dc-pass').value = dc.password ?? '';
-    const read = () => {
-      const type = document.getElementById('dc-type').value;
-      return type ? { type, url: document.getElementById('dc-url').value, username: document.getElementById('dc-user').value, password: document.getElementById('dc-pass').value } : null;
-    };
-    document.getElementById('dc-test').onclick = async () => {
+  document.getElementById('token').onsubmit = async (e) => {
+    e.preventDefault();
+    const token = new FormData(e.target).get('token').trim();
+    try {
+      setupSteps(token, await api('/setup/check', { method: 'POST', body: { token } }));
+    } catch (error) {
+      document.getElementById('err').textContent = error.message;
+    }
+  };
+}
+
+function setupSteps(token, s) {
+  const page = (title, body, buttons) => {
+    $app.innerHTML = `<div class="login"><div class="panel wide"><div class="top"><img src="/logo.svg" alt="Courierr logo"><span>${title}</span></div><div class="steps">${body}<div class="actions">${buttons}</div></div></div></div>`;
+    $app.querySelectorAll('[data-test]').forEach((b) => (b.onclick = async () => {
       try {
-        toast((await api('/downloadclient/test', { method: 'POST', body: { downloadClient: read() } })).message);
+        toast((await api('/setup/test', { method: 'POST', body: { token, kind: b.dataset.test, value: readConn(s, b.dataset.test) } })).message);
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    }));
+    // No Save buttons in the setup: everything is saved at the end
+    $app.querySelectorAll('[data-save]').forEach((b) => b.remove());
+  };
+  const values = {};
+  const keep = (sections) => sections.forEach((k) => ((values[k] = readConn(s, k)), (s[k] = values[k] ? { ...s[k], ...values[k] } : s[k])));
+  const seerrStep = () => {
+    page('1 of 2: Seerr', connForm(s, 'seerr'), '<button class="btn primary" id="next">Next</button>');
+    document.getElementById('next').onclick = async () => {
+      try {
+        const r = await api('/setup/test', { method: 'POST', body: { token, kind: 'seerr', value: readConn(s, 'seerr') } });
+        toast(r.message);
+        keep(['seerr']);
+        restStep();
       } catch (error) {
         toast(error.message, 'error');
       }
     };
-    document.getElementById('dc-save').onclick = async () => {
+  };
+  const restStep = () => {
+    const g = s.general;
+    const link = (f, label, help) => `<div class="form-group"><label for="g-${f}">${label}</label><div><input type="text" id="g-${f}" value="${esc(g[f] ?? '')}" placeholder="https://…" ${s.locked.includes(`general.${f}`) ? 'disabled' : ''}><div class="help">${s.locked.includes(`general.${f}`) ? `Set by the environment (${envName('general', f)}).` : help}</div></div></div>`;
+    page('2 of 2: The rest, if you use them',
+      `${connForm(s, 'bazarr', { optional: true })}${connForm(s, 'downloadClient', { optional: true })}${connForm(s, 'mqtt', { optional: true })}
+      <div class="section"><div class="legend">Links in messages <span class="label ghost">optional</span></div>
+        ${link('seerrPublicUrl', 'Seerr', 'Where a message’s “View” button points. Empty: Seerr’s Application URL.')}
+        ${link('jellyfinPublicUrl', 'Jellyfin', 'Where posters load from. Empty: Jellyfin’s external URL in Seerr.')}
+      </div>`,
+      '<button class="btn" id="back">Back</button><button class="btn primary" id="finish">Finish</button>');
+    document.getElementById('back').onclick = () => (keep(['bazarr', 'downloadClient', 'mqtt']), seerrStep());
+    document.getElementById('finish').onclick = async () => {
+      keep(['bazarr', 'downloadClient', 'mqtt']);
+      const general = {};
+      for (const f of ['seerrPublicUrl', 'jellyfinPublicUrl']) if (!s.locked.includes(`general.${f}`)) general[f] = document.getElementById(`g-${f}`).value;
       try {
-        await api('/settings', { method: 'PUT', body: { downloadClient: read() } });
-        toast('Download client saved');
-        show();
+        const body = { token, general };
+        for (const k of ['seerr', 'bazarr', 'downloadClient', 'mqtt']) if (!allLocked(s, k)) body[k] = values[k];
+        await api('/setup', { method: 'POST', body });
+        renderLogin('', 'Courierr is set up. Sign in with a Jellyfin administrator account.');
       } catch (error) {
         toast(error.message, 'error');
       }
     };
-  }
+  };
+  seerrStep();
 }
 
 let draft = null;
@@ -508,7 +630,7 @@ async function featuresPage(el) {
   el.innerHTML = groups.map(([title, keys]) => `<div class="section"><div class="legend">${title}</div>${keys.map((k) => {
     const f = s.featureInfo[k];
     const off = !f.available;
-    return `<div class="form-group"><label for="f-${k}">${esc(f.label)}</label><div><label class="check ${off ? 'disabled' : ''}"><input type="checkbox" id="f-${k}" data-k="${k}" ${draft[k] ? 'checked' : ''} ${off ? 'disabled' : ''}> ${draft[k] ? 'On' : 'Off'}</label>${f.destructive ? ' <span class="label warning">changes files</span>' : ''}<div class="help">${esc(f.help)}</div>${off ? `<div class="help warn">Needs ${f.needs === 'bazarr' ? 'BAZARR_URL in Courierr’s environment' : 'a download client (Settings → Connections)'}.</div>` : ''}</div></div>`;
+    return `<div class="form-group"><label for="f-${k}">${esc(f.label)}</label><div><label class="check ${off ? 'disabled' : ''}"><input type="checkbox" id="f-${k}" data-k="${k}" ${draft[k] ? 'checked' : ''} ${off ? 'disabled' : ''}> ${draft[k] ? 'On' : 'Off'}</label>${f.destructive ? ' <span class="label warning">changes files</span>' : ''}<div class="help">${esc(f.help)}</div>${off ? `<div class="help warn">Needs ${f.needs === 'bazarr' ? 'Bazarr' : 'a download client'} (Settings → Connections).</div>` : ''}</div></div>`;
   }).join('')}</div>`).join('');
   el.querySelectorAll('input[data-k]').forEach((cb) => {
     cb.onchange = () => {
@@ -524,7 +646,7 @@ async function notificationsPage(el) {
   toolbar([]);
   const s = await api('/settings');
   const tiles = s.notifications.map((c, i) => `<div class="tile" data-i="${i}" tabindex="0" role="button"><div class="name">${esc(c.name)}</div><span class="label ${c.enabled ? 'success' : 'ghost'}">${c.enabled ? 'Enabled' : 'Disabled'}</span> <span class="label info">${esc(s.notifierTypes[c.type]?.label ?? c.type)}</span></div>`).join('');
-  const mqtt = s.general.mqtt ? `<div class="tile" style="cursor:default"><div class="name">MQTT · Home Assistant</div><span class="label ${s.features.notifications ? 'success' : 'ghost'}">arr/notify</span> <span class="label ${s.features.haSensors ? 'success' : 'ghost'}">sensors</span> <div class="small muted" style="margin-top:6px">Set by MQTT_URL</div></div>` : '';
+  const mqtt = s.general.mqtt ? `<div class="tile" style="cursor:default"><div class="name">MQTT · Home Assistant</div><span class="label ${s.features.notifications ? 'success' : 'ghost'}">arr/notify</span> <span class="label ${s.features.haSensors ? 'success' : 'ghost'}">sensors</span> <div class="small muted" style="margin-top:6px">Settings → Connections</div></div>` : '';
   el.innerHTML = `
     <div class="section"><div class="legend">Connections</div>
       <p class="small muted">Every readable message goes to each enabled connection${s.general.mqtt ? ' and to MQTT' : ''}${s.features.notifications ? '' : ' <b>once Readable notifications is on (Settings → Features)</b>'}. Everything also shows in Activity, with or without notifications.</p>
@@ -652,7 +774,7 @@ async function start() {
 (async () => {
   try {
     const a = await (await fetch('/api/v1/auth', { credentials: 'same-origin' })).json();
-    if (!a.signedIn) return renderLogin();
+    if (!a.signedIn) return a.setup ? renderSetup() : renderLogin();
     state.user = a.user;
     start();
   } catch {

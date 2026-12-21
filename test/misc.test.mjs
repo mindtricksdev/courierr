@@ -6,26 +6,53 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readConfig, parseMqttUrl, ConfigError } from '../src/config.mjs';
+import { readConfig, parseMqttUrl, mqttTarget, ConfigError } from '../src/config.mjs';
 import { mqttClient } from '../src/mqtt.mjs';
 import { AVAILABILITY, discovery } from '../src/sensors.mjs';
 import { fromSettings } from '../src/services.mjs';
 import { setup, fakeBroker, until } from './fakes.mjs';
 
-test('settings: only connections; Seerr needed, MQTT optional; URLs with logins parsed (encoded passwords too)', () => {
-  assert.throws(() => readConfig({ SEERR_URL: 'http://seerr:5055', MQTT_URL: 'mqtt://a:b@h' }), /SEERR_API_KEY isn't set/);
-  const c = readConfig({ SEERR_URL: 'http://seerr:5055/', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://courierr:p%40ss@192.168.4.103' });
-  assert.deepEqual([c.seerr.url, c.discoveryPrefix, c.dataDir, c.port, c.seerrPollMs, c.settleMs], ['http://seerr:5055', 'homeassistant', '/config', 8484, 60000, 30000]);
-  assert.deepEqual(c.mqtt, { host: '192.168.4.103', port: 1883, username: 'courierr', password: 'p@ss' });
-  assert.equal(readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k' }).mqtt, null);
-  assert.throws(() => parseMqttUrl('mqtts://h'), ConfigError);
-  assert.throws(() => readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k', BAZARR_URL: 'bazarr' }), /BAZARR_URL is not a URL/);
+test('the environment: COURIERR__SECTION__KEY overrides, any case; a wrong value stops it; old and unknown names only noted', () => {
+  const c = readConfig({ COURIERR__SEERR__URL: 'http://seerr:5055/', courierr__seerr__apikey: 'k', COURIERR__MQTT__URL: 'mqtt://courierr:p%40ss@192.168.4.103', COURIERR__DOWNLOADCLIENT__URL: 'qbittorrent://admin:pw@qb:8080', COURIERR__GENERAL__JELLYFINPUBLICURL: 'https://watch.example/', COURIERR__BAZARR__URL: '' });
+  assert.deepEqual(c.overrides.seerr, { url: 'http://seerr:5055', apiKey: 'k' });
+  assert.deepEqual(c.overrides.mqtt, { url: 'mqtt://192.168.4.103', username: 'courierr', password: 'p@ss' });
+  assert.deepEqual(c.overrides.downloadClient, { type: 'qbittorrent', url: 'http://qb:8080', username: 'admin', password: 'pw' });
+  assert.deepEqual(c.overrides.general, { jellyfinPublicUrl: 'https://watch.example' });
+  assert.deepEqual(c.overrides.bazarr, {}, 'an empty value sets nothing');
+  assert.deepEqual([c.discoveryPrefix, c.dataDir, c.port, c.seerrPollMs, c.settleMs], ['homeassistant', '/config', 8484, 60000, 30000]);
+  assert.deepEqual(mqttTarget(c.overrides.mqtt), { host: '192.168.4.103', port: 1883, username: 'courierr', password: 'p@ss' });
+  assert.throws(() => readConfig({ COURIERR__MQTT__URL: 'mqtts://h' }), ConfigError);
+  assert.throws(() => readConfig({ COURIERR__BAZARR__URL: 'bazarr' }), /COURIERR__BAZARR__URL must be an http\(s\) address/);
+  assert.throws(() => readConfig({ COURIERR__DOWNLOADCLIENT__URL: 'deluge://h' }), /unknown download client/);
+  // The names before 3.2.0 aren't read: the log says what replaced them
+  const old = readConfig({ SEERR_URL: 'http://seerr:5055', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://h', DOWNLOAD_CLIENT_URL: 'transmission://h:9091', COURIERR__SEER__URL: 'x' });
+  assert.deepEqual(old.overrides, { seerr: {}, bazarr: {}, general: {} });
+  assert.ok(old.notes.some((n) => n.startsWith('SEERR_URL isn\'t read any more') && n.includes('COURIERR__SEERR__URL')));
+  assert.ok(old.notes.some((n) => n.includes('MQTT_URL') && n.includes('COURIERR__MQTT__URL')));
+  assert.ok(old.notes.some((n) => n.startsWith("COURIERR__SEER__URL isn't a Courierr setting")));
+  assert.equal(parseMqttUrl('mqtt://[::1]:1884').url, 'mqtt://[::1]:1884');
 });
 
 test('settings that are gone (feature switches now on the page, 1.x names, the timings, the paths) are simply ignored', () => {
-  const base = { SEERR_URL: 'x', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://h' };
   const gone = { CLEANUP_ON_JELLYFIN_DELETE: 'true', CLEANUP_DRY_RUN: 'maybe', MQTT_SEND_READABLE_NOTIFICATIONS: 'false', MQTT_SYNC_HA_SENSORS: 'false', TRIM_TRACKS: 'true', SET_JELLYFIN_SUBTITLES: 'true', CLEANUP_DOWNLOADS: 'true', NOTIFY: 'false', SEND_NOTIFICATIONS: 'false', MQTT_DISCOVERY: 'false', CREATE_HOME_ASSISTANT_SENSORS: 'false', HOME_ASSISTANT_DISCOVERY_PREFIX: 'ha', DRY_RUN: 'true', SETTLE_SECONDS: '1', JELLYFIN_DELETE_SETTLE_SECONDS: '1', SENSORS_REFRESH_SECONDS: '1', SEERR_POLL_SECONDS: 'x', LIBRARY_POLL_SECONDS: '1', SEERR_WEBHOOK_PORT: '8080', SEERR_WEBHOOK_TOKEN: 't', CONFIG_DIR: '/tmp' };
-  assert.deepEqual(readConfig({ ...base, ...gone }), readConfig(base));
+  assert.deepEqual(readConfig(gone), readConfig({}));
+});
+
+test('UMASK: the entrypoint applies it (octal), and falls back to 022 for anything else', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-umask-'));
+  try {
+    // An `id` that says 1000: the entrypoint's path for a container started as another user (no chown, no su-exec)
+    writeFileSync(join(dir, 'id'), '#!/bin/sh\necho 1000\n', { mode: 0o755 });
+    const run = (umask) => execFileSync('sh', [new URL('../docker-entrypoint.sh', import.meta.url).pathname, 'sh', '-c', 'umask'], { env: { PATH: `${dir}:${process.env.PATH}`, ...(umask === undefined ? {} : { UMASK: umask }) } }).toString().trim().split('\n');
+    assert.equal(run('027').at(-1).padStart(4, '0'), '0027');
+    assert.equal(run('0002').at(-1).padStart(4, '0'), '0002');
+    assert.equal(run(undefined).at(-1).padStart(4, '0'), '0022');
+    const bad = run('rwx');
+    assert.match(bad[0], /UMASK=rwx isn't an octal mask/);
+    assert.equal(bad.at(-1).padStart(4, '0'), '0022');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("Seerr's settings → where Radarr, Sonarr and Jellyfin are (the default non-4K server)", () => {

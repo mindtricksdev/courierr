@@ -1,6 +1,6 @@
 // The download client, behind one small interface, so the downloads cleanup (downloads.mjs) and the "still seeding"
 // check (tracks.mjs) don't care which client it is. Supported: Transmission and qBittorrent (not yet: Deluge, SABnzbd,
-// NZBGet). Where it is and its login: Settings → Connections (settings.json), or DOWNLOAD_CLIENT_URL in the
+// NZBGet). Where it is and its login: Settings → Connections (settings.json), or COURIERR__DOWNLOADCLIENT__URL in the
 // environment (transmission://user:password@host:9091, qbittorrent://user:password@host:8080) for a login kept with
 // your other secrets. Radarr's and Sonarr's own download client settings can't be used: their APIs hide the password.
 //
@@ -16,7 +16,7 @@ export const CLIENTS = { transmission: 'Transmission', qbittorrent: 'qBittorrent
 // The name Radarr and Sonarr give each in their download client settings (implementation)
 export const ARR_NAME = { transmission: 'Transmission', qbittorrent: 'QBittorrent' };
 
-/** DOWNLOAD_CLIENT_URL → { type, url, username, password }; null when unset. */
+/** transmission://user:password@host:9091 (COURIERR__DOWNLOADCLIENT__URL) → { type, url, username, password }; null when unset. */
 export function fromUrl(text) {
   if (!text) return null;
   const u = new URL(text);

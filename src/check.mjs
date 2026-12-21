@@ -11,6 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readConfig } from './config.mjs';
+import { settingsStore } from './settings.mjs';
 import { services } from './services.mjs';
 import { outbox } from './outbox.mjs';
 import { libraryIndex } from './library.mjs';
@@ -21,7 +22,9 @@ import { seerrPoller } from './seerr-poll.mjs';
 const [command, ...args] = process.argv.slice(2);
 const cfg = readConfig();
 const log = (line) => console.log(line);
-const svc = services({ seerr: cfg.seerr, log });
+// The connections as Courierr uses them (settings.json and the environment); never written from here
+const conn = settingsStore({ file: join(cfg.dataDir, 'settings.json'), overrides: cfg.overrides, readOnly: true, log }).connections();
+const svc = services({ seerr: conn.seerr, log });
 const { notify, event } = outbox({ publish: () => {}, log, notify: false });
 
 if (command === 'status') {
@@ -30,7 +33,7 @@ if (command === 'status') {
   await svc.refresh();
   for (const [name, app, path] of [['Radarr', svc.radarr, '/api/v3/system/status'], ['Sonarr', svc.sonarr, '/api/v3/system/status'], ['Jellyfin', svc.jellyfin, '/System/Info'], ['Seerr', svc.seerr, '/api/v1/status']]) {
     const r = await app.get(path).then((b) => `answers (version ${b.version ?? b.Version})`, (e) => e.message);
-    console.log(`${name}: ${name === 'Seerr' ? cfg.seerr.url : (svc.current()[name.toLowerCase()]?.base ?? 'not set up in Seerr')}: ${r}`);
+    console.log(`${name}: ${name === 'Seerr' ? (conn.seerr?.url ?? 'not set up') : (svc.current()[name.toLowerCase()]?.base ?? 'not set up in Seerr')}: ${r}`);
   }
 } else if (command === 'deletion' && args[0]) {
   await svc.refresh();
@@ -49,10 +52,10 @@ if (command === 'status') {
   const poller = seerrPoller({ seerr: svc.seerr, log, handle: (p) => (payload = p) });
   payload = await poller.payloadFor(args[1] ?? 'MEDIA_AVAILABLE', request);
   console.log(JSON.stringify(payload, undefined, 1));
-  const s = seerrEvents({ seerr: svc.seerr, radarr: svc.radarr, sonarr: svc.sonarr, notify, event, log, publicUrl: () => cfg.seerrPublicUrl || svc.current().main?.applicationUrl || '' });
+  const s = seerrEvents({ seerr: svc.seerr, radarr: svc.radarr, sonarr: svc.sonarr, notify, event, log, publicUrl: () => conn.seerrPublicUrl || svc.current().main?.applicationUrl || '' });
   await s.handle(payload, { test: true });
 } else if (command === 'tracks' && args[0]) {
-  if (!cfg.bazarr) throw new Error('BAZARR_URL isn\'t set');
+  if (!conn.bazarr) throw new Error("Bazarr isn't set up (Settings → Connections)");
   await svc.refresh();
   const { bazarrApi } = await import('./bazarr.mjs');
   const { arrFiles } = await import('./media.mjs');
@@ -60,7 +63,7 @@ if (command === 'status') {
   const f = (await arrFiles({ radarr: svc.radarr, sonarr: svc.sonarr })).find((x) => x.path === args[0]);
   if (!f) throw new Error(`${args[0]} isn't a file Radarr or Sonarr has`);
   // The trimmer's own choice, nothing written
-  const t = trimmer({ radarr: svc.radarr, sonarr: svc.sonarr, jellyfin: svc.jellyfin, bazarr: bazarrApi(cfg.bazarr), notify, log });
+  const t = trimmer({ radarr: svc.radarr, sonarr: svc.sonarr, jellyfin: svc.jellyfin, bazarr: bazarrApi({ ...conn.bazarr, configFile: cfg.bazarrConfig }), notify, log });
   await t.refresh();
   const p = await t.plan(f);
   if (!p.profile) throw new Error(`${f.title} has no Bazarr language profile: nothing would be done`);

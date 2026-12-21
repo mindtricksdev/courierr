@@ -18,8 +18,11 @@ export function statusFile({ file, parts, log = () => {}, now = () => Date.now()
     const p = parts();
     const t = now();
     const problems = [];
-    if (p.seerrPolling && t - (p.seerrOk || 0) > FRESH) problems.push('Seerr not polled lately');
-    if (t - (p.libraryOk || 0) > FRESH) problems.push("Jellyfin's library not read lately");
+    if (p.seerrSetUp === false) problems.push("Seerr isn't set up (Settings → Connections)");
+    else {
+      if (p.seerrPolling && t - (p.seerrOk || 0) > FRESH) problems.push('Seerr not polled lately');
+      if (t - (p.libraryOk || 0) > FRESH) problems.push("Jellyfin's library not read lately");
+    }
     if (p.mqttDownSince !== null && t - p.mqttDownSince > MQTT_GRACE) problems.push('not connected to the MQTT broker');
     // The jobs (tracks, subtitles, downloads): what stops one, said until it works again
     for (const job of [p.tracks, p.subtitles, p.downloads]) if (job?.problem) problems.push(job.problem);

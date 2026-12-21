@@ -286,7 +286,7 @@ export function flat(call) {
   return { title: call.title, message: call.message, ...call.data, icon: call.data?.notification_icon };
 }
 
-export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, features = {}, notifications = [], cfg: override = {}, dataDir, mqtt, start = true, now, sleep, itemBatchMs = 0, port = null, notifySend = null } = {}) {
+export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, settings: pageSettings = {}, features = {}, notifications = [], cfg: override = {}, dataDir, mqtt, start = true, now, sleep, itemBatchMs = 0, port = null, notifySend = null } = {}) {
   const apps = { radarr: await fakeApp(radarr), sonarr: await fakeApp(sonarr) };
   const jelly = await fakeJellyfin(jellyfin);
   // Its log's dates on the test's clock
@@ -299,21 +299,22 @@ export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, fe
     '/api/v1/settings/main': { applicationUrl: '' },
   };
   const seerrRoute = seerr ?? (() => undefined);
-  apps.seerr = await fakeApp((method, path, body) => (method === 'GET' && settings[path] ? [200, settings[path]] : seerrRoute(method, path, body)));
+  apps.seerr = await fakeApp((method, path, body, headers) => (method === 'GET' && settings[path] ? (headers['x-api-key'] === 'seerr-key' ? [200, settings[path]] : [401, { message: 'Unauthorized' }]) : seerrRoute(method, path, body)));
   apps.seerr.settings = settings;
   apps.seerr.userRoute = seerrRoute;
   const dir = dataDir ?? mkdtempSync(join(tmpdir(), 'courierr-'));
   const logs = [];
   const client = mqtt ?? fakeMqtt();
   const cfg = {
-    ...readConfig({ SEERR_URL: apps.seerr.url, SEERR_API_KEY: 'seerr-key', MQTT_URL: 'mqtt://courierr:secret@127.0.0.1:1', SEERR_PUBLIC_URL: 'https://seerr.example', JELLYFIN_PUBLIC_URL: 'https://watch.example', ...env }),
+    ...readConfig(env),
     // The internal values a test sets: its own state directory, no settle time
     dataDir: dir,
     settleMs: 0,
     ...override,
   };
   // The page's settings: the cleanup on (most tests are about it), the rest as a new install has them
-  const store = settingsStore({ initial: { features: { cleanupOnDelete: true, ...features }, notifications } });
+  // Seerr and the links set as on the page (`env`: the environment's COURIERR__… overrides, `settings`: more of the page's)
+  const store = settingsStore({ initial: { features: { cleanupOnDelete: true, ...features }, notifications, seerr: { url: apps.seerr.url, apiKey: 'seerr-key' }, general: { seerrPublicUrl: 'https://seerr.example', jellyfinPublicUrl: 'https://watch.example' }, ...pageSettings }, overrides: cfg.overrides });
   const app = courierr(cfg, { mqtt: client, settings: store, port, notifySend, log: (l) => logs.push(l), commandPollMs: 5, sensorsSoonMs: 3600000, socketBackoff: [0.05], stopDelayMs: 0, itemBatchMs, ...(now ? { now } : {}), ...(sleep ? { sleep } : {}) });
   if (start) await app.start();
   const t = {

@@ -3,6 +3,40 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.2.0] - 2026-12-21
+
+Settings work like the \*arr apps': on the page first, with the environment as an optional override.
+
+### Breaking
+- The old environment names are gone and no longer read (the log says what replaced each one). Set the connections on
+  the page, or use the new names:
+
+  | Before | Now |
+  |---|---|
+  | `SEERR_URL` | `COURIERR__SEERR__URL` |
+  | `SEERR_API_KEY` | `COURIERR__SEERR__APIKEY` |
+  | `BAZARR_URL` | `COURIERR__BAZARR__URL` |
+  | `BAZARR_API_KEY` | `COURIERR__BAZARR__APIKEY` |
+  | `DOWNLOAD_CLIENT_URL` | `COURIERR__DOWNLOADCLIENT__URL` |
+  | `MQTT_URL` | `COURIERR__MQTT__URL` |
+  | `SEERR_PUBLIC_URL` | `COURIERR__GENERAL__SEERRPUBLICURL` |
+  | `JELLYFIN_PUBLIC_URL` | `COURIERR__GENERAL__JELLYFINPUBLICURL` |
+
+  Without them, Courierr opens its first-start setup (below), so nothing is lost: enter Seerr there.
+
+### Added
+- Settings → Connections holds Seerr, Bazarr, the download client and MQTT, each with a Test button. Settings → General
+  holds the links in messages. Changes apply right away: a new Seerr is read, a new broker connected to.
+- A first-start setup when Seerr isn't set up: Seerr first, then the rest if you use them. It asks for a one-time token
+  from `docker logs courierr`, and closes once Seerr answers with a Jellyfin server.
+- Environment overrides named `COURIERR__SECTION__KEY`. A value set there wins and shows locked on the page; its secrets
+  are never written to `settings.json`.
+- `UMASK`, next to `PUID` and `PGID`.
+
+### Changed
+- A saved key or password only goes to the address it was saved for, for Seerr, Bazarr and MQTT too.
+- A new Seerr is saved only once it answers with its API key.
+
 ## [3.1.2] - 2026-12-21
 
 No change in what Courierr does. Only how it's released:
@@ -149,6 +183,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.2.0]: https://github.com/mindtricksdev/courierr/compare/v3.1.2...v3.2.0
 [3.1.2]: https://github.com/mindtricksdev/courierr/compare/v3.1.1...v3.1.2
 [3.1.1]: https://github.com/mindtricksdev/courierr/compare/v3.1.0...v3.1.1
 [3.1.0]: https://github.com/mindtricksdev/courierr/compare/v3.0.0...v3.1.0

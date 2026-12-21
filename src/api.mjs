@@ -7,12 +7,12 @@
  * `target()` → { base, key } (or null while it isn't known); `auth`: 'x-api-key' or 'jellyfin'.
  * Returns { name, get, post, put, del } (each resolves to the parsed JSON, or null for an empty body).
  */
-export function api(name, target, { auth = 'x-api-key', timeout = 20000, onRefused = null } = {}) {
+export function api(name, target, { auth = 'x-api-key', timeout = 20000, onRefused = null, unknown = "where it is isn't known yet (Seerr's settings)" } = {}) {
   const headers = (key) => (auth === 'jellyfin' ? { Authorization: `MediaBrowser Client="Courierr", Device="Courierr", DeviceId="courierr", Version="1", Token="${key}"` } : { 'X-Api-Key': key });
 
   async function once(method, path, body) {
     const t = typeof target === 'function' ? target() : target;
-    if (!t?.base) throw Object.assign(new Error(`${name}: where it is isn't known yet (Seerr's settings)`), { status: 0 });
+    if (!t?.base) throw Object.assign(new Error(`${name}: ${unknown}`), { status: 0 });
     let response;
     try {
       response = await fetch(t.base + path, {

@@ -1,5 +1,5 @@
 // Radarr, Sonarr and Jellyfin, as Seerr knows them: their addresses and API keys are read from Seerr's settings
-// (/api/v1/settings/radarr, /sonarr, /jellyfin), so Courierr needs only Seerr's. Read at start, every 10 minutes, and
+// (/api/v1/settings/radarr, /sonarr, /jellyfin), so Courierr needs only Seerr's (Settings → Connections). Read at start, every 10 minutes, and
 // again when one of them refuses its key or doesn't answer (at most once a minute): a key rotated in Seerr is followed.
 // More than one Radarr or Sonarr: the default one that isn't 4K (else the first).
 import { api } from './api.mjs';
@@ -20,9 +20,13 @@ export function fromSettings({ radarr, sonarr, jellyfin }) {
   };
 }
 
-/** { seerr (api), radarr, sonarr, jellyfin (api), refresh(), current(), start(), stop() }. */
+/**
+ * `seerr()` → { url, key } (or null while it isn't set up). Returns { seerr (api), radarr, sonarr, jellyfin (api),
+ * refresh(), current(), start(), stop() }.
+ */
 export function services({ seerr: seerrCfg, log, now = () => Date.now(), timeout = 20000 }) {
-  const seerr = api('Seerr', { base: seerrCfg.url, key: seerrCfg.key }, { timeout });
+  const seerrAt = typeof seerrCfg === 'function' ? seerrCfg : () => seerrCfg;
+  const seerr = api('Seerr', () => (seerrAt() ? { base: seerrAt().url, key: seerrAt().key } : null), { timeout, unknown: 'not set up yet (Settings → Connections)' });
   let current = { radarr: null, sonarr: null, jellyfin: null, main: null };
   let lastAsked = -Infinity;
   let reading = null;
@@ -37,9 +41,18 @@ export function services({ seerr: seerrCfg, log, now = () => Date.now(), timeout
       if (now() - lastAsked < AT_MOST) return Promise.resolve(false);
       lastAsked = now();
     }
-    reading = (async () => {
+    if (!seerrAt()) {
+      if (said.get('seerr') !== null) log("services: Seerr isn't set up yet (Settings → Connections)");
+      said.set('seerr', null);
+      return Promise.resolve(false);
+    }
+    said.set('seerr', seerrAt().url);
+    const asked = JSON.stringify(seerrAt());
+    const mine = (async () => {
       try {
         const [radarr, sonarr, jellyfin, main] = await Promise.all(['radarr', 'sonarr', 'jellyfin', 'main'].map((s) => seerr.get(`/api/v1/settings/${s}`)));
+        // Seerr changed meanwhile (Settings → Connections): its answer is read again from the new one
+        if (JSON.stringify(seerrAt()) !== asked) return ((reading = null), refresh());
         const next = { ...fromSettings({ radarr, sonarr, jellyfin }), main: { applicationUrl: main?.applicationUrl ?? '' } };
         const changed = JSON.stringify(next) !== JSON.stringify(current);
         for (const name of ['radarr', 'sonarr', 'jellyfin']) {
@@ -50,13 +63,15 @@ export function services({ seerr: seerrCfg, log, now = () => Date.now(), timeout
         current = next;
         return changed;
       } catch (error) {
+        if (JSON.stringify(seerrAt()) !== asked) return ((reading = null), refresh());
         log(`services: couldn't read Seerr's settings (${error.message})`);
         return false;
       } finally {
-        reading = null;
+        if (reading === mine) reading = null;
       }
     })();
-    return reading;
+    reading = mine;
+    return mine;
   }
 
   // A refusal or no answer: Seerr's settings read again (at most once a minute); retried when they changed
