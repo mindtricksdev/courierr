@@ -3,6 +3,45 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.3.0] - 2026-12-22
+
+Every Radarr and Sonarr, a faster first start, shorter messages, and a new logo.
+
+### Added
+- Every Radarr and Sonarr instance Seerr knows is used, 4K ones too (before, only the default non-4K one):
+  - Unused languages: every instance's files; the original language and the rescan from the instance that has the
+    file; Bazarr's profile by IMDb or TVDB id for an instance Bazarr doesn't follow.
+  - Cleanup after a deletion in Jellyfin: the item is looked for in every instance. It's removed from each that no
+    longer has a file and kept in each that still has one; the Seerr request is cleared only when none still has it.
+    The limit of 5 removals an hour counts every instance together. An instance that doesn't answer: nothing removed.
+  - Downloads: a torrent in any instance's download folder is the arrs', and imported means in any instance's library.
+    If an instance doesn't answer, nothing is reported that round; a torrent fully imported is still removed.
+  - The page names the instance in Library and Downloads when there's more than one, and System → Status shows each
+    one's health. One instance failing never stops the others.
+- The first start finds your apps: it tries the usual container names (Seerr, Jellyseerr, Overseerr, Bazarr,
+  Transmission, qBittorrent, Mosquitto) on private addresses only, sends them no key or password, and shows what
+  answered in one **Looks good** step that asks only for what's missing.
+- Seerr's API key with no typing: mount Seerr's config folder at `/seerr` (read-only) and its key is read from its
+  `settings.json` each time, so a new key is followed. The README's quick start is one compose block.
+- `docs/screenshots/`: the README's screenshots and the social preview, remade from made-up data only.
+
+### Changed
+- The limit of 5 deletions an hour survives a restart: when the last hour's removals happened is kept in `/config`.
+- Shorter, plainer messages everywhere: notifications, the page and the log. The title says what happened, the body
+  only what it doesn't ("Removed from Radarr, 12 GB freed. You can request it again."), languages by name, no
+  "docker logs". Many deletions at once: "Did you delete all of these?", with how many are held. MQTT topics, tags,
+  groups and channels are unchanged.
+- "Tracks follow Bazarr's languages" is now **Remove unused languages**, the same words on the page and in messages.
+  The first run ends with "Library cleaned up: 48 GB freed" and names a skipped file, with its reason in plain words in
+  Library. The log's count and the message's no longer disagree after a restart during the first run.
+- A new logo: two links locked together.
+- The README, the changelog, the tests and the screenshots use made-up titles only.
+
+### Fixed
+- A file whose longest track was a dub it removed was refused ("its duration changed"). The copy is now compared with
+  where the kept tracks really end in the original, read from its last packets; a copy really cut short is still
+  refused, and so is one whose end can't be measured.
+
 ## [3.2.0] - 2026-12-21
 
 Settings work like the \*arr apps': on the page first, with the environment as an optional override.
@@ -183,6 +222,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.3.0]: https://github.com/mindtricksdev/courierr/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/mindtricksdev/courierr/compare/v3.1.2...v3.2.0
 [3.1.2]: https://github.com/mindtricksdev/courierr/compare/v3.1.1...v3.1.2
 [3.1.1]: https://github.com/mindtricksdev/courierr/compare/v3.1.0...v3.1.1

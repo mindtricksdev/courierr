@@ -4,14 +4,17 @@
 // `onRefused()` to read them again, then tries once more.
 
 /**
+ * `name`: the app's name, or a function giving it (an instance's name can change in Seerr's settings);
  * `target()` → { base, key } (or null while it isn't known); `auth`: 'x-api-key' or 'jellyfin'.
  * Returns { name, get, post, put, del } (each resolves to the parsed JSON, or null for an empty body).
  */
-export function api(name, target, { auth = 'x-api-key', timeout = 20000, onRefused = null, unknown = "where it is isn't known yet (Seerr's settings)" } = {}) {
+export function api(called, target, { auth = 'x-api-key', timeout = 20000, onRefused = null, unknown = "where it is isn't known yet (Seerr's settings)" } = {}) {
+  const nameOf = () => (typeof called === 'function' ? called() : called);
   const headers = (key) => (auth === 'jellyfin' ? { Authorization: `MediaBrowser Client="Courierr", Device="Courierr", DeviceId="courierr", Version="1", Token="${key}"` } : { 'X-Api-Key': key });
 
   async function once(method, path, body) {
     const t = typeof target === 'function' ? target() : target;
+    const name = nameOf();
     if (!t?.base) throw Object.assign(new Error(`${name}: ${unknown}`), { status: 0 });
     let response;
     try {
@@ -43,7 +46,9 @@ export function api(name, target, { auth = 'x-api-key', timeout = 20000, onRefus
   }
 
   return {
-    name,
+    get name() {
+      return nameOf();
+    },
     get: (path) => call('GET', path),
     post: (path, body) => call('POST', path, body ?? {}),
     put: (path, body) => call('PUT', path, body),

@@ -13,7 +13,7 @@
 // the language and the users done.
 import { readFileSync } from 'node:fs';
 import { saveJson } from './files.mjs';
-import { languages } from './languages.mjs';
+import { languages, languageName } from './languages.mjs';
 
 const EVERY = 10 * 60000;
 
@@ -72,7 +72,7 @@ export function subtitlePreference({ jellyfin, bazarr, log, journal = null, file
     for (const c of changes) {
       await jellyfin.post(`/Users/Configuration?userId=${c.id}`, c.config);
       log(`subtitles: ${c.name}: ${c.config.SubtitleLanguagePreference || 'no'} subtitles, mode Smart (Bazarr's profile ${profile.name})`);
-      journal?.add({ kind: 'subtitles', subject: c.name, text: `${c.name} now gets ${c.config.SubtitleLanguagePreference || 'no'} subtitles in Jellyfin when the audio is in another language (Smart; Bazarr's profile ${profile.name})` });
+      journal?.add({ kind: 'subtitles', subject: c.name, text: `${c.name}: ${c.config.SubtitleLanguagePreference ? `${languageName(c.config.SubtitleLanguagePreference)} subtitles` : 'no subtitles'} when the audio is in another language` });
     }
     done = { lang: code, profile: profile.name, users: users.map((u) => u.Id) };
     if (file) saveJson(file, done);

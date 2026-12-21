@@ -7,13 +7,17 @@
 //              unknown: all of it stays
 //   the rest   video, cover art, fonts (attachments), chapters, metadata: all of it
 // A file with something to drop is remuxed losslessly (ffmpeg, -c copy) next to itself under a name Radarr, Sonarr and
-// Jellyfin ignore (.<name>.courierr.partial~), checked (ffprobe: the same duration within 1 s, exactly the streams
-// kept, the video untouched), and swapped in atomically with the original's owner, group and mode. Then Radarr/Sonarr
+// Jellyfin ignore (.<name>.courierr.partial~), checked (ffprobe: the same duration within 1 s, or, when a dropped track
+// was the longest, the copy as long as the kept tracks really are in the original, measured from its last packets;
+// exactly the streams kept, the video untouched), and swapped in atomically with the original's owner, group and mode. Then Radarr/Sonarr
 // rescan that movie or show and Jellyfin refreshes the item.
 //
 // A file still hardlinked elsewhere (a torrent being seeded: the download client still has it) is left for later: replacing
 // it would only double the space. One file at a time, ffmpeg at the lowest CPU and disk priority, a pause after each.
 // Every file looked at is remembered in /config/tracks.json by its path, size and mtime, so nothing is probed twice.
+// Every Radarr and Sonarr instance's files (a 4K one too): the original language from the instance that has the file,
+// its rescan there; Bazarr's profile by the movie's or show's id in the instance Bazarr follows (the first), else by
+// its IMDb (movie) or TVDB (show) id. An instance that doesn't answer is left out of that pass.
 // New imports (Jellyfin's library diff) go first; a pass over the whole library runs at start and every 6 hours.
 import { spawn } from 'node:child_process';
 import { readdirSync, openSync, fsyncSync, closeSync, existsSync, readFileSync, writeFileSync, renameSync, statSync, lstatSync, statfsSync, unlinkSync, chmodSync, chownSync } from 'node:fs';
@@ -87,13 +91,15 @@ export function chooseStreams(probe, { wanted, original, code, externalWanted = 
 }
 
 /**
- * Whether a remux kept what it should: `before` and `after` ffprobe's JSON, `keep` the indexes kept. Returns null when
+ * Whether a remux kept what it should: `before` and `after` ffprobe's JSON, `keep` the indexes kept. A file's duration
+ * is its longest track's: when the copy is shorter than the original, it's still right if it's as long as the kept
+ * tracks are in the original (`keptEnd`, in seconds from the file's start: keptEnd()), within 1 s. Returns null when
  * it's right, else what's wrong.
  */
-export function verifyRemux(before, after, keep, { code = (x) => x } = {}) {
+export function verifyRemux(before, after, keep, { code = (x) => x, keptEnd = null } = {}) {
   const d0 = Number(before.format?.duration);
   const d1 = Number(after.format?.duration);
-  if (!(Math.abs(d0 - d1) <= 1)) return `its duration changed (${d0} s → ${d1} s)`;
+  if (!(Math.abs(d0 - d1) <= 1) && !(Number.isFinite(keptEnd) && Math.abs(keptEnd - d1) <= 1)) return `its duration changed (${d0} s → ${d1} s${Number.isFinite(keptEnd) ? `; its kept tracks end at ${keptEnd} s` : ''})`;
   const out = after.streams ?? [];
   if (out.length !== keep.length) return `${out.length} streams instead of ${keep.length}`;
   for (let i = 0; i < keep.length; i++) {
@@ -109,6 +115,39 @@ export function verifyRemux(before, after, keep, { code = (x) => x } = {}) {
     }
   }
   return null;
+}
+
+/**
+ * Where the kept tracks end in the original: ffprobe's packets (JSON, -show_entries packet=stream_index,pts_time,
+ * duration_time) read near the end; `start`: the file's start time. The latest end of a kept stream's packet, in
+ * seconds from the start, or null when no kept stream has a packet there (it can't be told).
+ */
+export function keptEndFrom(packets, keep, start = 0) {
+  let end = null;
+  for (const p of packets?.packets ?? []) {
+    if (!keep.includes(Number(p.stream_index))) continue;
+    const t = Number(p.pts_time) + (Number(p.duration_time) || 0);
+    if (Number.isFinite(t) && (end === null || t > end)) end = t;
+  }
+  return end === null ? null : Math.round((end - (Number(start) || 0)) * 1000) / 1000;
+}
+
+/** What was removed, in plain words: "40 subtitles, 1 audio track". */
+export function removedSummary(drop) {
+  const n = (type) => drop.filter((d) => d.type === type).length;
+  const a = n('audio');
+  const s = n('subtitle');
+  return [s ? `${s} subtitle${s > 1 ? 's' : ''}` : null, a ? `${a} audio track${a > 1 ? 's' : ''}` : null].filter(Boolean).join(', ');
+}
+
+/** A file as people say it: a movie's title, an episode's file name (the show's title is in it). */
+const named = (f) => (f.kind === 'movie' ? f.title : basename(f.path, extname(f.path)));
+
+/** Why a file was skipped, in plain words (the page's Library), from what went wrong. */
+export function plainReason(why) {
+  if (/didn't check out|can't be read/.test(why)) return "The new copy didn't match the original, so the file was left as it was.";
+  if (/couldn't be replaced/.test(why)) return "The file couldn't be replaced, so it was left as it was.";
+  return "The file couldn't be copied, so it was left as it was.";
 }
 
 /** What was dropped, for the log: "2 audio (rus, ukr), 30 subtitles (ara, …)". */
@@ -144,11 +183,11 @@ const low = (cmd, args) => (LOW.length ? [LOW[0], [...LOW.slice(1), cmd, ...args
 const statKey = (st) => `${st.size}:${Math.round(st.mtimeMs)}`;
 
 /**
- * { radarr, sonarr, jellyfin, bazarr (bazarr.mjs), client() (the download client, downloadclient.mjs, or null), library (library.mjs: all()), notify, log,
+ * { radarrs(), sonarrs() (every instance; or radarr, sonarr: one each), jellyfin, bazarr (bazarr.mjs), client() (the download client, downloadclient.mjs, or null), library (library.mjs: all()), notify, log,
  *   file (tracks.json, or null), now, sleep, run (exec, for the tests) }.
  * Returns { start(), stop(), nudge(payload), handle(file) (one file, for the tests), status(), pass() }.
  */
-export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null, library = null, notify, log, journal = null, file = null, now = () => Date.now(), sleep = (ms) => new Promise((d) => setTimeout(d, ms)), run = exec, pauseMs = 5000, uid = process.getuid?.() ?? 0 }) {
+export function trimmer({ radarr, sonarr, radarrs = () => (radarr ? [radarr] : []), sonarrs = () => (sonarr ? [sonarr] : []), jellyfin, bazarr, client = () => null, library = null, notify, log, journal = null, file = null, now = () => Date.now(), sleep = (ms) => new Promise((d) => setTimeout(d, ms)), run = exec, pauseMs = 5000, uid = process.getuid?.() ?? 0 }) {
   // files: what was trimmed in each file (the page's Library), by path
   let state = { done: {}, failed: {}, files: {}, firstPass: null, trimmed: 0, freed: 0, passes: 0 };
   try {
@@ -170,7 +209,7 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
     try {
       saveJson(file, state);
     } catch (error) {
-      log(`tracks: couldn't keep ${file} (${error.message})`);
+      log(`languages: couldn't keep ${file} (${error.message})`);
     }
   };
 
@@ -181,6 +220,7 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
   const urgent = [];
   let progress = { at: 0, of: 0, started: 0, waiting: 0 };
   let lastError = null;
+  let partial = null;
   let lastOk = 0;
   let intent = null;
   let seeding = new Set();
@@ -242,19 +282,19 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
       if (!existsSync(f.path)) return 'missing';
       if (stopped) return 'stopped';
       if (!permanent || PASSING.test(why)) {
-        log(`tracks: "${basename(f.path)}" left as it is for now: ${why}; tried again at the next pass`);
+        log(`${named(f)}: skipped for now (${why}), tried again at the next run`);
         return 'retry';
       }
-      state.failed[f.path] = { key, why, title: f.title, kind: f.kind, at: new Date(now()).toISOString() };
+      state.failed[f.path] = { key, why, reason: plainReason(why), title: f.title, kind: f.kind, ...(f.instance ? { instance: f.instance } : {}), at: new Date(now()).toISOString() };
       save();
-      log(`tracks: "${basename(f.path)}" left as it is: ${why}`);
-      journal?.add({ kind: 'tracks', level: 'warn', subject: f.title, text: `${basename(f.path)} left as it is: ${why}` });
+      log(`${named(f)}: skipped, left as it was (${why})`);
+      journal?.add({ kind: 'tracks', level: 'warn', subject: f.title, text: `${named(f)}: skipped. ${plainReason(why)}` });
       return 'failed';
     };
     try {
       const fs = statfsSync(dirname(f.path));
       if (fs.bavail * fs.bsize < st.size + 2 ** 30) {
-        log(`tracks: "${basename(f.path)}" waits: not enough free space for its copy`);
+        log(`${named(f)}: waits, not enough free space for its copy`);
         return 'no space';
       }
     } catch {
@@ -283,7 +323,14 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
       return cleanup(), fail(`its copy can't be read (${error.message})`);
     }
     if (stopped) return cleanup(), 'stopped';
-    const wrong = verifyRemux(probe, after, keep, { code });
+    let wrong = verifyRemux(probe, after, keep, { code });
+    // Shorter than the original: right only if a dropped track was the longest (the kept ones end where the copy does)
+    if (wrong?.startsWith('its duration changed')) {
+      const end = await keptEnd(f.path, probe, keep);
+      if (stopped) return cleanup(), 'stopped';
+      wrong = verifyRemux(probe, after, keep, { code, keptEnd: end });
+      if (!wrong) log(`${named(f)}: the copy is ${after.format?.duration} s, the original ${probe.format?.duration} s: its longest track was a dropped one (the kept ones end at ${end} s)`);
+    }
     if (wrong) return cleanup(), fail(`the copy didn't check out: ${wrong}`, { permanent: true });
     // Changed meanwhile (an upgrade, a rename): the copy is of an old file
     let now_;
@@ -310,20 +357,24 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
     delete state.failed[f.path];
     const langs = (type) => [...new Set(drop.filter((d) => d.type === type).map((d) => d.language))];
     const keptLangs = (type) => [...new Set(probe.streams.filter((x) => x.codec_type === type && keep.includes(x.index)).map((x) => code(lang(x)) || 'untagged'))];
-    state.files[f.path] = { title: f.title, kind: f.kind, at: new Date(now()).toISOString(), freed, dropped: { audio: langs('audio'), subtitle: langs('subtitle'), count: drop.length }, kept: { audio: keptLangs('audio'), subtitle: keptLangs('subtitle') } };
-    journal?.add({ kind: 'tracks', subject: f.title, text: `${basename(f.path)}: dropped ${dropped(drop)} · ${sayBytes(freed)}` });
+    state.files[f.path] = { title: f.title, kind: f.kind, ...(f.instance ? { instance: f.instance } : {}), at: new Date(now()).toISOString(), freed, dropped: { audio: langs('audio'), subtitle: langs('subtitle'), count: drop.length }, kept: { audio: keptLangs('audio'), subtitle: keptLangs('subtitle') } };
+    journal?.add({ kind: 'tracks', subject: f.title, text: `${named(f)}: removed ${removedSummary(drop)} (${sayBytes(freed)})` });
     state.trimmed++;
     state.freed += freed;
     if (state.firstPass && !state.firstPass.done) (state.firstPass.trimmed++, (state.firstPass.freed += freed));
     save();
-    log(`tracks: "${basename(f.path)}": dropped ${dropped(drop)}; ${sayBytes(freed)} freed`);
-    await afterwards(f).catch((error) => log(`tracks: "${basename(f.path)}" trimmed, but ${error.message}`));
+    log(`${named(f)}: removed ${removedSummary(drop)} (${sayBytes(freed)}): ${dropped(drop)}`);
+    await afterwards(f).catch((error) => log(`${named(f)}: done, but ${error.message}`));
     return 'trimmed';
   }
 
   /** The Bazarr profile a file's movie or show has, and its languages (639-2/T); none: no intent. */
   function profileOf(f) {
-    const pid = f.kind === 'movie' ? intent.assigned.movies.get(f.id) : intent.assigned.series.get(f.id);
+    const a = intent.assigned;
+    // By its id in the instance Bazarr follows (the first of its kind), else by IMDb (movie) or TVDB (show) id: another
+    // instance's ids mean nothing to Bazarr
+    let pid = f.primary === false ? undefined : f.kind === 'movie' ? a.movies.get(f.id) : a.series.get(f.id);
+    if (pid == null) pid = f.kind === 'movie' ? (f.imdb ? a.byImdb?.get(String(f.imdb)) : undefined) : f.tvdb ? a.byTvdb?.get(Number(f.tvdb)) : undefined;
     const profile = pid != null ? intent.profiles.get(pid) : null;
     const wanted = profile ? [...new Set((profile.items ?? []).map((i) => intent.lang.code(i.language)).filter(Boolean))] : [];
     return { profile, wanted };
@@ -348,6 +399,27 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
     }
   }
 
+  /** Where the kept tracks end in the original, from its last packets only (never the whole file); null: can't tell. */
+  async function keptEnd(path, probe, keep) {
+    const d = Number(probe.format?.duration);
+    if (!Number.isFinite(d)) return null;
+    for (const back of [120, 900]) {
+      const from = Math.max(0, d - back);
+      const [cmd, args] = low('ffprobe', ['-v', 'error', '-read_intervals', `${from}%`, '-show_entries', 'packet=stream_index,pts_time,duration_time', '-of', 'json', path]);
+      const r = await run(cmd, args, { signal: abort.signal });
+      if (r.status !== 0) return null;
+      let end;
+      try {
+        end = keptEndFrom(JSON.parse(r.stdout), keep, probe.format?.start_time);
+      } catch {
+        return null;
+      }
+      if (end !== null) return end;
+      if (from === 0) return null;
+    }
+    return null;
+  }
+
   async function ffprobe(path) {
     const [cmd, args] = low('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', path]);
     const r = await run(cmd, args, { signal: abort.signal });
@@ -355,13 +427,14 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
     return JSON.parse(r.stdout);
   }
 
-  /** Radarr/Sonarr rescan it, Jellyfin re-reads the item (its streams). */
+  /** The instance that has it (Radarr/Sonarr) rescans it, Jellyfin re-reads the item (its streams). */
   async function afterwards(f) {
-    if (f.kind === 'movie') await radarr.post('/api/v3/command', { name: 'RescanMovie', movieIds: [f.id] });
-    else await sonarr.post('/api/v3/command', { name: 'RescanSeries', seriesId: f.id });
+    const app = f.app ?? (f.kind === 'movie' ? radarrs() : sonarrs())[0];
+    if (f.kind === 'movie') await app.post('/api/v3/command', { name: 'RescanMovie', movieIds: [f.id] });
+    else await app.post('/api/v3/command', { name: 'RescanSeries', seriesId: f.id });
     const item = jellyfinItem(f.path);
     if (item) await jellyfin.post(`/Items/${item.id}/Refresh?MetadataRefreshMode=Default&ImageRefreshMode=None&ReplaceAllMetadata=false&ReplaceAllImages=false`);
-    else log(`tracks: "${basename(f.path)}" isn't in Jellyfin's library index: not refreshed there`);
+    else log(`${named(f)}: not in Jellyfin's library index, not refreshed there`);
   }
 
   /** Jellyfin's item for a file: its folders are mounted elsewhere (/media/movies vs /data/movies), so by the folder and name. */
@@ -380,7 +453,7 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
         what = await handle(f);
       } catch (error) {
         what = 'error';
-        log(`tracks: "${basename(f.path)}": ${error.message}`);
+        log(`languages: "${basename(f.path)}": ${error.message}`);
       }
       counts[what] = (counts[what] ?? 0) + 1;
       progress.at++;
@@ -396,46 +469,59 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
     const ids = urgent.shift();
     try {
       await refresh();
-      for (const f of await arrFilesOf({ radarr, sonarr }, ids)) {
+      for (const f of await arrFilesOf({ radarrs: radarrs(), sonarrs: sonarrs() }, ids)) {
         if (stopped) return;
-        await handle(f).catch((error) => log(`tracks: "${basename(f.path)}": ${error.message}`));
+        await handle(f).catch((error) => log(`languages: "${basename(f.path)}": ${error.message}`));
       }
     } catch (error) {
-      log(`tracks: a new import couldn't be looked at (${error.message}); the next pass will`);
+      log(`languages: a new import couldn't be looked at (${error.message}); the next pass will`);
     }
   }
 
   /** The whole library, once. */
   async function pass() {
     await refresh();
-    const files = await arrFiles({ radarr, sonarr });
+    const apps = { radarrs: radarrs(), sonarrs: sonarrs() };
+    const { files, failed } = await arrFiles(apps);
+    // Every instance failing: the pass fails (tried again in 10 minutes); some: the others' files are looked at
+    if (failed.length && failed.length === apps.radarrs.length + apps.sonarrs.length) throw new Error(failed.map((x) => x.error).join('; '));
+    partial = failed.length ? `${failed.map((x) => x.name).join(', ')} couldn't be read (${failed.map((x) => x.error).join('; ')}): ${failed.length > 1 ? 'their' : 'its'} files wait for the next pass` : null;
+    if (partial) log(`languages: ${partial}`);
     if (!state.firstPass) state.firstPass = { started: now(), done: false, trimmed: 0, freed: 0, files: files.length };
     progress = { at: 0, of: files.length, started: now(), bytesDone: 0, bytes: files.reduce((n, f) => n + (f.size ?? 0), 0), waiting: 0 };
-    log(`tracks: looking at ${files.length} files${state.passes ? '' : ' (the first pass: each one is probed once, then remembered)'}`);
+    log(`languages: looking at ${files.length} files${state.passes ? '' : ' (the first run: each one is read once, then remembered)'}`);
     const counts = {};
     await each(files, counts);
     if (stopped) return;
-    // Forget what isn't in the library any more
-    const paths = new Set(files.map((f) => f.path));
-    for (const p of Object.keys(state.done)) if (!paths.has(p)) delete state.done[p];
-    for (const p of Object.keys(state.failed)) if (!paths.has(p)) delete state.failed[p];
-    for (const p of Object.keys(state.files)) if (!paths.has(p)) delete state.files[p];
+    // Forget what isn't in the library any more (only from a whole list: an instance that didn't answer still has its files)
+    if (!failed.length) {
+      const paths = new Set(files.map((f) => f.path));
+      for (const p of Object.keys(state.done)) if (!paths.has(p)) delete state.done[p];
+      for (const p of Object.keys(state.failed)) if (!paths.has(p)) delete state.failed[p];
+      for (const p of Object.keys(state.files)) if (!paths.has(p)) delete state.files[p];
+    }
     state.passes++;
     progress.done = now();
     const said = Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ');
-    log(`tracks: pass done (${said || 'nothing'})`);
+    // The first run's count covers every file cleaned up since it began (before a restart too): said alongside this
+    // run's own, so the log and the message never disagree
+    const since = state.firstPass && !state.firstPass.done && state.firstPass.trimmed !== (counts.trimmed ?? 0) ? `; ${state.firstPass.trimmed} cleaned up since the first run began, before a restart too` : '';
+    log(`languages: run done (${said || 'nothing'}${since})`);
     if (!state.firstPass.done) {
-      state.firstPass = { ...state.firstPass, done: true, finished: now(), waiting: counts.seeding ?? 0, failed: counts.failed ?? 0 };
+      const skipped = Object.values(state.failed);
+      state.firstPass = { ...state.firstPass, done: true, finished: now(), waiting: counts.seeding ?? 0, failed: skipped.length };
       const fp = state.firstPass;
+      const skip = skipped.length === 1 ? `1 file was skipped: ${skipped[0].title}.` : skipped.length ? `${skipped.length} files were skipped, see Library.` : '';
+      const wait = fp.waiting ? `${fp.waiting} still seeding will follow.` : '';
       await notify({
-        title: fp.trimmed ? `Trimmed ${fp.trimmed} file${fp.trimmed > 1 ? 's' : ''}, ${sayBytes(fp.freed)} freed` : 'No tracks to trim',
-        message: `Courierr looked at all ${fp.files} files in the library. ${fp.trimmed ? `${fp.trimmed} had audio or subtitles in languages nobody uses (not the original, not in Bazarr's profile): those tracks are gone, ${sayBytes(fp.freed)} freed.` : 'Every file already has only the languages Bazarr asks for.'}${fp.waiting ? ` ${fp.waiting} still seeding wait until their torrent is gone.` : ''}${fp.failed ? ` ${fp.failed} couldn't be trimmed (docker logs courierr).` : ''}`,
+        title: fp.trimmed ? `Library cleaned up: ${sayBytes(fp.freed)} freed` : skipped.length ? 'Library checked: nothing removed' : 'Library checked: nothing to remove',
+        message: [fp.trimmed ? `Removed unused languages from ${fp.trimmed} file${fp.trimmed > 1 ? 's' : ''}.` : skipped.length ? '' : 'Every file already has only the languages you use.', skip, wait].filter(Boolean).join(' '),
         tag: 'library_tracks',
         group: 'library_upkeep',
         channel: 'Media library',
         icon: 'mdi:content-cut',
         color: '#4caf50',
-      }).catch((error) => log(`tracks: ${error.message}`));
+      }).catch((error) => log(`languages: ${error.message}`));
     }
     save();
   }
@@ -453,7 +539,7 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
           lastOk = now();
           next = now() + PASS_EVERY;
         } catch (error) {
-          if (lastError !== error.message) log(`tracks: ${error.message}; trying again in 10 minutes`);
+          if (lastError !== error.message) log(`languages: ${error.message}; trying again in 10 minutes`);
           lastError = error.message;
           next = now() + RETRY_FAILED_PASS;
         } finally {
@@ -476,7 +562,7 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
     pass,
     refresh,
     start() {
-      loop().catch((error) => log(`tracks: stopped (${error.stack ?? error.message})`));
+      loop().catch((error) => log(`languages: stopped (${error.stack ?? error.message})`));
     },
     stop() {
       stopped = true;
@@ -491,7 +577,7 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
       return true;
     },
     /** What was trimmed, file by file, and what couldn't be (the page's Library). */
-    files: () => ({ trimmed: Object.entries(state.files).map(([path, x]) => ({ path, ...x })), failed: Object.entries(state.failed).map(([path, x]) => ({ path, title: x.title, kind: x.kind, at: x.at, why: x.why })) }),
+    files: () => ({ trimmed: Object.entries(state.files).map(([path, x]) => ({ path, ...x })), failed: Object.entries(state.failed).map(([path, x]) => ({ path, title: x.title, kind: x.kind, instance: x.instance, at: x.at, why: x.why, reason: x.reason ?? plainReason(x.why ?? '') })) }),
     /** A new import (Jellyfin's ItemAdded payload): its movie's or show's files go first. */
     nudge(p) {
       if (p.ItemType === 'Movie' && p.Provider_tmdb) urgent.push({ tmdb: p.Provider_tmdb });
@@ -511,7 +597,7 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
       waiting: progress.waiting ?? 0,
       next: !passing && next ? new Date(next).toISOString() : null,
       lastOk,
-      problem: lastError ? `tracks: ${lastError}` : null,
+      problem: lastError ? `Unused languages: ${lastError}` : partial ? `Unused languages: ${partial}` : null,
     }),
   };
 }

@@ -112,7 +112,7 @@ export function webServer({ port, gate, api, open = {}, authInfo = () => ({}), f
   const server = createServer((req, res) =>
     handle(req, res).catch((error) => {
       if (!(error instanceof AuthError)) log(`page: ${req.method} ${req.url.split('?')[0]}: ${error.message}`);
-      if (!res.headersSent) send(res, error.status ?? 500, { error: error.status ? error.message : 'Something went wrong (docker logs courierr)' });
+      if (!res.headersSent) send(res, error.status ?? 500, { error: error.status ? error.message : 'Something went wrong (System → Logs)' });
     }),
   );
   return {

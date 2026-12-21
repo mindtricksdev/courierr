@@ -25,18 +25,19 @@ import { downloadCleanup } from './downloads.mjs';
 import { settingsStore } from './settings.mjs';
 import { journal as makeJournal } from './journal.mjs';
 import { pageApi } from './page.mjs';
+import { seerrKeyFrom } from './discover.mjs';
 
 /**
  * `cfg`: readConfig()'s overrides and timings; `mqttConnect(opts)`: makes an MQTT client for the broker set up (main.mjs;
  * `mqtt` instead: one fixed client, for the tests); `settings`: settings.mjs's store (by default /config/settings.json);
  * the rest for the tests (a clock, sleep, the WebSocket class, shorter timings, the page's port).
  */
-export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, settings = null, log: print = (l) => console.log(l), now = () => Date.now(), sleep, WebSocketImpl, commandPollMs, sensorsSoonMs = 15000, socketBackoff, statusEveryMs = 30000, stopDelayMs, itemBatchMs, port = cfg.port, notifySend = null } = {}) {
+export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, settings = null, log: print = (l) => console.log(l), now = () => Date.now(), sleep, WebSocketImpl, commandPollMs, sensorsSoonMs = 15000, socketBackoff, statusEveryMs = 30000, stopDelayMs, itemBatchMs, port = cfg.port, notifySend = null, discover: find } = {}) {
   const file = (name) => (cfg.dataDir ? join(cfg.dataDir, name) : null);
   // Every log line is also kept for the page (System → Logs)
   const journal = makeJournal({ file: file('journal.json'), logDir: file('logs'), now });
   const log = (line) => (journal.log(line), print(line));
-  const store = settings ?? settingsStore({ file: file('settings.json'), log, overrides: cfg.overrides });
+  const store = settings ?? settingsStore({ file: file('settings.json'), log, overrides: cfg.overrides, seerrKey: () => (cfg.seerrSettings ? seerrKeyFrom(cfg.seerrSettings) : null) });
   const feature = (name) => store.feature(name);
   const conn = () => store.connections();
   const svc = services({ seerr: () => conn().seerr, log, now });
@@ -87,7 +88,7 @@ export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, sett
     onRemoved: (records) => removedItems.hold(records),
   });
   const announce = announcer({ library, notify, event, log, publicUrl: jellyfinPublic, changed: () => sensors.soon() });
-  removedItems = deletions({ radarr: svc.radarr, sonarr: svc.sonarr, seerr: svc.seerr, library, notify, event, log, cleanup: () => feature('cleanupOnDelete'), dryRun: () => feature('cleanupDryRun'), settleMs: cfg.settleMs, changed: () => sensors.soon(), now, ...(sleep ? { sleep } : {}), ...(commandPollMs ? { commandPollMs } : {}), file: file('deletions.json') });
+  removedItems = deletions({ radarrs: svc.radarrs, sonarrs: svc.sonarrs, seerr: svc.seerr, library, notify, event, log, cleanup: () => feature('cleanupOnDelete'), dryRun: () => feature('cleanupDryRun'), settleMs: cfg.settleMs, changed: () => sensors.soon(), now, ...(sleep ? { sleep } : {}), ...(commandPollMs ? { commandPollMs } : {}), file: file('deletions.json') });
   libraryItems = libraryEvents({ library, announce, deletions: removedItems, log, now, ...(itemBatchMs !== undefined ? { batchMs: itemBatchMs } : {}) });
   const activity = activityLog({ jellyfin: svc.jellyfin, library, notify, event, log, file: file('activity.json'), publicUrl: jellyfinPublic, now, ...(sleep ? { sleep } : {}), ...(stopDelayMs !== undefined ? { stopDelayMs } : {}) });
   const seerr = seerrEvents({ seerr: svc.seerr, radarr: svc.radarr, sonarr: svc.sonarr, notify, event, setStatus: sensors.setStatus, changed: () => sensors.soon(), log, publicUrl: seerrPublic, now });
@@ -106,9 +107,9 @@ export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, sett
     return dc;
   };
   const makers = {
-    tracks: { feature: 'trimTracks', needs: hasBazarr, make: () => trimmer({ radarr: svc.radarr, sonarr: svc.sonarr, jellyfin: svc.jellyfin, bazarr, client, library, notify, log, journal, file: file('tracks.json'), now }) },
+    tracks: { feature: 'trimTracks', needs: hasBazarr, make: () => trimmer({ radarrs: svc.radarrs, sonarrs: svc.sonarrs, jellyfin: svc.jellyfin, bazarr, client, library, notify, log, journal, file: file('tracks.json'), now }) },
     subtitles: { feature: 'setSubtitles', needs: hasBazarr, make: () => subtitlePreference({ jellyfin: svc.jellyfin, bazarr, log, journal, file: file('subtitles.json'), now }) },
-    downloads: { feature: 'cleanupDownloads', needs: client, make: () => downloadCleanup({ client, radarr: svc.radarr, sonarr: svc.sonarr, notify, log, journal, file: file('downloads.json'), now }) },
+    downloads: { feature: 'cleanupDownloads', needs: client, make: () => downloadCleanup({ client, radarrs: svc.radarrs, sonarrs: svc.sonarrs, notify, log, journal, file: file('downloads.json'), now }) },
   };
   let started = false;
   /** Each job running exactly while its feature is on (and its app is set up). */
@@ -177,7 +178,7 @@ export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, sett
     timers.push(t);
   };
 
-  const page = pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr, client, deletions: removedItems, jobs, journal, box, status: () => status?.body() ?? null, library, port, log, now });
+  const page = pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr, client, deletions: removedItems, jobs, journal, box, status: () => status?.body() ?? null, library, port, log, now, ...(find ? { find } : {}) });
 
   return {
     page,

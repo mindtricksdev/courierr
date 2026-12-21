@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, linkSync, statSync, readFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chooseStreams, verifyRemux, dropped, trimmer, externalLanguages } from '../src/tracks.mjs';
+import { chooseStreams, verifyRemux, keptEndFrom, dropped, trimmer, externalLanguages } from '../src/tracks.mjs';
 import { languages } from '../src/languages.mjs';
 import { jellyfinCode, preferenceChanges, subtitlePreference } from '../src/subtitles.mjs';
 import { decide, reportNote } from '../src/downloads.mjs';
@@ -86,7 +86,7 @@ test('tracks: the copy is checked: duration, exactly the streams kept, the video
 });
 
 /** A fake Bazarr, Radarr, Sonarr, Jellyfin; a fake ffmpeg/ffprobe that "remuxes" by writing a smaller file. */
-function trimSetup({ streams, torrents = [], ffmpeg = null }) {
+function trimSetup({ streams, torrents = [], ffmpeg = null, duration = '5400.0', copyDuration = duration, packets = undefined }) {
   const dir = mkdtempSync(join(tmpdir(), 'courierr-tracks-'));
   const movieDir = join(dir, 'movies', 'Stone Orchard (2003)');
   const path = join(movieDir, 'Stone Orchard (2003).mkv');
@@ -108,16 +108,19 @@ function trimSetup({ streams, torrents = [], ffmpeg = null }) {
   };
   const client = () => ({ torrents: async () => torrents });
   const ran = [];
-  const before = probe(streams);
+  const before = probe(streams, duration);
+  const logs = [];
   const run = async (cmd, args) => {
     const all = [cmd, ...args];
     const tool = all.find((a) => a === 'ffmpeg' || a === 'ffprobe');
     ran.push(tool);
     const target = all[all.length - 1];
     if (tool === 'ffprobe') {
+      // Where each track ends, read near the end (`packets`: ffprobe's JSON; null: it fails)
+      if (all.includes('-read_intervals')) return packets === null ? { status: 1, stdout: '', stderr: 'Invalid data' } : { status: 0, stdout: JSON.stringify(packets ?? { packets: [] }), stderr: '' };
       if (target === path && !ran.includes('ffmpeg')) return { status: 0, stdout: JSON.stringify(before), stderr: '' };
       const kept = all.length && JSON.parse(readFileSync(`${target}.keep`, 'utf8'));
-      return { status: 0, stdout: JSON.stringify(probe(kept.map((i, n) => ({ ...before.streams.find((s) => s.index === i), index: n })))), stderr: '' };
+      return { status: 0, stdout: JSON.stringify(probe(kept.map((i, n) => ({ ...before.streams.find((s) => s.index === i), index: n })), copyDuration)), stderr: '' };
     }
     if (ffmpeg) return ffmpeg(target);
     const keep = [];
@@ -130,8 +133,8 @@ function trimSetup({ streams, torrents = [], ffmpeg = null }) {
   };
   const library = { all: () => [{ id: 'abc', type: 'Movie', path: '/media/movies/Stone Orchard (2003)/Stone Orchard (2003).mkv' }], get: () => null };
   const notes = [];
-  const t = trimmer({ radarr, sonarr, jellyfin, bazarr, client, library, notify: async (n) => notes.push(n), log: () => {}, file: join(dir, 'tracks.json'), run, pauseMs: 0, sleep: async () => {} });
-  return { dir, path, t, calls, ran, notes, file: { kind: 'movie', id: 7, title: 'Stone Orchard (2003)', path, original: 'Korean' } };
+  const t = trimmer({ radarr, sonarr, jellyfin, bazarr, client, library, notify: async (n) => notes.push(n), log: (l) => logs.push(l), file: join(dir, 'tracks.json'), run, pauseMs: 0, sleep: async () => {} });
+  return { dir, path, t, calls, ran, notes, logs, file: { kind: 'movie', id: 7, title: 'Stone Orchard (2003)', path, original: 'Korean' } };
 }
 
 test('tracks: a file is remuxed, checked and swapped in (mode kept); Radarr rescans, Jellyfin refreshes; then it is remembered', async () => {
@@ -150,6 +153,27 @@ test('tracks: a file is remuxed, checked and swapped in (mode kept); Radarr resc
   assert.equal(await s.t.handle(s.file), 'done');
   assert.equal(s.ran.length, probes, 'not probed again');
   rmSync(s.dir, { recursive: true, force: true });
+});
+
+test('tracks: a copy shorter than the original is right when a dropped track was the longest; a copy really cut short, or an end that can’t be measured, is refused', async () => {
+  // Where each track of the original ends (s): video 10545.6, kept audio 10546.4, the dropped dub 10551.5
+  const ends = { packets: [{ stream_index: 0, pts_time: '10545.558', duration_time: '0.042' }, { stream_index: 1, pts_time: '10546.368', duration_time: '0.032' }, { stream_index: 2, pts_time: '10551.456', duration_time: '0.032' }] };
+  assert.equal(keptEndFrom(ends, [0, 1]), 10546.4);
+  assert.equal(keptEndFrom(ends, [0, 1], '0.4'), 10546);
+  assert.equal(keptEndFrom({ packets: [{ stream_index: 2, pts_time: '1' }] }, [0, 1]), null, 'no kept packet: can’t tell');
+  const streams = [video(0), audio(1, 'kor'), audio(2, 'rus')];
+  const longer = trimSetup({ streams, duration: '10551.488', copyDuration: '10546.368', packets: ends });
+  await longer.t.refresh();
+  assert.equal(await longer.t.handle(longer.file), 'trimmed', 'the dropped dub was the longest track');
+  assert.match(longer.logs.join('\n'), /its longest track was a dropped one \(the kept ones end at 10546\.4 s\)/);
+  const cut = trimSetup({ streams, duration: '10551.488', copyDuration: '9000.0', packets: ends });
+  await cut.t.refresh();
+  assert.equal(await cut.t.handle(cut.file), 'failed', 'really cut short');
+  assert.match(cut.t.files().failed[0].why, /duration changed .*kept tracks end at 10546\.4 s/);
+  const unknown = trimSetup({ streams, duration: '10551.488', copyDuration: '10546.368', packets: null });
+  await unknown.t.refresh();
+  assert.equal(await unknown.t.handle(unknown.file), 'failed', 'the end can’t be measured: refused as before');
+  for (const x of [longer, cut, unknown]) rmSync(x.dir, { recursive: true, force: true });
 });
 
 test('tracks: a file still seeding (hardlinked, or a file the download client has) is left for later, not even probed', async () => {
@@ -181,15 +205,24 @@ test('tracks: no profile in Bazarr → nothing done; nothing to drop → remembe
   rmSync(s.dir, { recursive: true, force: true });
 });
 
-test('tracks: the first pass ends with one message: files trimmed and the space freed, in human numbers', async () => {
+test('tracks: the first run ends with one short message: the space freed, the files, what was skipped; the log says the same count', async () => {
   const s = trimSetup({ streams: [video(0), audio(1, 'kor'), audio(2, 'rus')] });
   await s.t.pass();
   assert.equal(s.notes.length, 1);
-  assert.equal(s.notes[0].title, 'Trimmed 1 file, under 1 MB freed');
-  assert.match(s.notes[0].message, /looked at all 1 files/);
+  assert.equal(s.notes[0].title, 'Library cleaned up: under 1 MB freed');
+  assert.equal(s.notes[0].message, 'Removed unused languages from 1 file.');
+  assert.match(s.logs.join('\n'), /Stone Orchard \(2003\): removed 1 audio track \(under 1 MB\)/);
   await s.t.pass();
   assert.equal(s.notes.length, 1, 'once');
   rmSync(s.dir, { recursive: true, force: true });
+  // A file skipped (its copy didn't check out): named, with its reason in plain words on the page; never "docker logs"
+  const bad = trimSetup({ streams: [video(0), audio(1, 'kor'), audio(2, 'rus')], copyDuration: '100' });
+  await bad.t.pass();
+  assert.equal(bad.notes[0].title, 'Library checked: nothing removed');
+  assert.equal(bad.notes[0].message, '1 file was skipped: Stone Orchard (2003).');
+  assert.equal(bad.t.files().failed[0].reason, "The new copy didn't match the original, so the file was left as it was.");
+  assert.ok(!/docker/.test(JSON.stringify(bad.notes)));
+  rmSync(bad.dir, { recursive: true, force: true });
 });
 
 test("subtitles: Bazarr's first language in Jellyfin's own code (spa, not the B form); set for everyone once, then only for new users; everyone kept on Smart", async () => {
@@ -235,7 +268,7 @@ test('downloads: removed only when stopped, complete, in an arr folder, every vi
   const linkedElsewhere = { nlink: 2, dev: 1, ino: 11 };
   let next = 100;
   const alone = () => ({ nlink: 1, dev: 1, ino: next++ });
-  const files = { '/d/complete/sonarr/Show.S01/e1.mkv': lib(20), '/d/complete/sonarr/Show.S01/e2.mkv': lib(21), '/d/complete/sonarr/Show.S01/sample.mkv': alone(), '/d/complete/sonarr/Other/e1.mkv': alone(), '/d/complete/radarr/Film/film.mkv': linkedElsewhere, '/d/complete/Salt Road/i.mp4': alone(), '/d/complete/radarr/Done/d.mkv': lib(22), '/d/complete/radarr/Seed/s.mkv': lib(23), '/d/complete/sonarr/Fresh/e1.mkv': alone(), '/d/complete/sonarr/Small/e1.mkv': lib(24), '/d/complete/sonarr/Small/e2.mkv': alone(), '/d/complete/radarr/X1/x.mkv': { nlink: 3, dev: 1, ino: 14 }, '/d/complete/radarr/X2/x.mkv': { nlink: 3, dev: 1, ino: 14 } };
+  const files = { '/d/complete/sonarr/Show.S01/e1.mkv': lib(20), '/d/complete/sonarr/Show.S01/e2.mkv': lib(21), '/d/complete/sonarr/Show.S01/sample.mkv': alone(), '/d/complete/sonarr/Other/e1.mkv': alone(), '/d/complete/radarr/Film/film.mkv': linkedElsewhere, '/d/complete/Northbound Sky/i.mp4': alone(), '/d/complete/radarr/Done/d.mkv': lib(22), '/d/complete/radarr/Seed/s.mkv': lib(23), '/d/complete/sonarr/Fresh/e1.mkv': alone(), '/d/complete/sonarr/Small/e1.mkv': lib(24), '/d/complete/sonarr/Small/e2.mkv': alone(), '/d/complete/radarr/X1/x.mkv': { nlink: 3, dev: 1, ino: 14 }, '/d/complete/radarr/X2/x.mkv': { nlink: 3, dev: 1, ino: 14 } };
   const stat = (p) => files[p] ?? null;
   const big = 2e9;
   const library = new Set(['1:14', '1:20', '1:21', '1:22', '1:23', '1:24']);
@@ -243,7 +276,7 @@ test('downloads: removed only when stopped, complete, in an arr folder, every vi
     { hashString: 'h1', name: 'Show.S01', status: 0, percentDone: 1, downloadDir: '/d/complete/sonarr', doneDate: days(30), files: [{ name: 'Show.S01/e1.mkv', length: big }, { name: 'Show.S01/e2.mkv', length: big }, { name: 'Show.S01/sample.mkv', length: 50e6 }] },
     { hashString: 'h2', name: 'Other', status: 0, percentDone: 1, downloadDir: '/d/complete/sonarr', doneDate: days(100), sizeWhenDone: 4.4e9, files: [{ name: 'Other/e1.mkv', length: big }] },
     { hashString: 'h3', name: 'Film', status: 0, percentDone: 1, downloadDir: '/d/complete/radarr', doneDate: days(5), sizeWhenDone: 2e9, files: [{ name: 'Film/film.mkv', length: big }] },
-    { hashString: 'h4', name: 'Salt Road', status: 0, percentDone: 1, downloadDir: '/d/complete', doneDate: days(14), sizeWhenDone: 15e9, files: [{ name: 'Salt Road/i.mp4', length: big }] },
+    { hashString: 'h4', name: 'Northbound Sky', status: 0, percentDone: 1, downloadDir: '/d/complete', doneDate: days(14), sizeWhenDone: 15e9, files: [{ name: 'Northbound Sky/i.mp4', length: big }] },
     { hashString: 'h5', name: 'Missing', status: 0, percentDone: 1, downloadDir: '/d/complete/sonarr', doneDate: days(118), sizeWhenDone: 16e9, files: [{ name: 'Missing/e1.mkv', length: big }] },
     { hashString: 'h6', name: 'Seeding', status: 6, percentDone: 1, downloadDir: '/d/complete/radarr', doneDate: days(1), files: [{ name: 'Seed/s.mkv', length: big }] },
     { hashString: 'h7', name: 'Fresh', status: 0, percentDone: 1, downloadDir: '/d/complete/sonarr', doneDate: days(1), files: [{ name: 'Fresh/e1.mkv', length: big }] },
@@ -265,7 +298,7 @@ test('downloads: removed only when stopped, complete, in an arr folder, every vi
     Other: 'report: never imported',
     // Hardlinked, but not into the library: not imported
     Film: 'report: never imported',
-    'Salt Road': 'report: never imported',
+    'Northbound Sky': 'report: never imported',
     Missing: 'report: files missing',
     Seeding: 'keep: imported, still seeding',
     Fresh: 'keep: not imported yet',
@@ -276,18 +309,21 @@ test('downloads: removed only when stopped, complete, in an arr folder, every vi
     X1: 'keep: imported, but another torrent shares its files (a cross-seed)',
     X2: 'keep: imported, but another torrent shares its files (a cross-seed)',
   });
-  assert.equal(out.find((d) => d.torrent.name === 'Salt Road').outside, true);
+  assert.equal(out.find((d) => d.torrent.name === 'Northbound Sky').outside, true);
   // Imported, but somewhere the arrs don't download to: never removed
   const manual = decide([generic({ ...torrents[0], downloadDir: '/d/complete', files: [{ name: 'sonarr/Show.S01/e1.mkv', length: big }] })], { folders: ['/d/complete/sonarr'], stat, library, now: NOW });
   assert.equal(manual[0].action, 'keep');
 
   const note = reportNote(out.filter((d) => d.action === 'report'), NOW, 'Transmission');
   assert.equal(note.title, '5 downloads were never imported');
-  assert.match(note.message, /• Salt Road \(14 GB, finished 2 weeks ago, added by hand\)/);
-  assert.match(note.message, /• Missing \(14\.9 GB, finished 4 months ago, its files are missing\)/);
+  assert.match(note.message, /• Northbound Sky \(14 GB\): added by hand, finished 2 weeks ago/);
+  assert.match(note.message, /• Missing \(14\.9 GB\): its files are missing/);
+  assert.match(note.message, /\nImport them in Radarr or Sonarr, or remove them from Transmission\.$/);
   const one = reportNote(out.filter((d) => d.torrent.name === 'Other'), NOW, 'qBittorrent');
-  assert.equal(one.title, 'A download was never imported');
-  assert.match(one.message, /^Other \(4\.1 GB, finished 3 months ago\)\nIt is still in qBittorrent: .* or remove it in qBittorrent\.$/);
+  assert.equal(one.title, 'Other was never imported');
+  assert.equal(one.message, 'Not in the library, finished 3 months ago. Import it in Radarr or Sonarr, or remove it from qBittorrent.');
+  const fromRadarr = reportNote([{ ...out.find((d) => d.torrent.name === 'Film'), app: 'Radarr' }], NOW, 'Transmission');
+  assert.equal(fromRadarr.message, 'Not in the library, finished 5 days ago. Import it in Radarr, or remove it from Transmission.');
 });
 
 test("Bazarr's key is read from its config.yaml's auth section", () => {

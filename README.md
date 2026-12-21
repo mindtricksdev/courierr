@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo.svg" width="96" height="96" alt="Courierr logo: a teal circle with a white arrow carrying an envelope"></p>
+<p align="center"><img src="docs/logo.svg" width="96" height="96" alt="Courierr logo: two chain links locked together on a teal circle"></p>
 <p align="center">
 <a href="https://github.com/mindtricksdev/courierr/actions/workflows/ci.yml"><img src="https://github.com/mindtricksdev/courierr/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
 <a href="https://github.com/mindtricksdev/courierr/releases/latest"><img src="https://img.shields.io/github/v/release/mindtricksdev/courierr" alt="Latest release"></a>
@@ -32,19 +32,19 @@ You've probably seen some of these:
 | The problem | What Courierr does |
 |---|---|
 | Deleted in Jellyfin, still in Radarr, Sonarr and Seerr | Removes it from Radarr or Sonarr and clears the Seerr request, so it can be requested again. Only after careful checks: never for a copy, an upgrade or a rename. |
-| Too many subtitle and audio tracks | Keeps the subtitles in your Bazarr languages, and the audio in the original language plus those. The rest is removed with a lossless remux (no re-encoding), checked before it replaces the file. |
+| Too many subtitle and audio tracks | Removes the languages you don't use: subtitles stay in your Bazarr languages, audio in the original language plus those. A lossless copy (no re-encoding), checked before it replaces the file. |
 | Jellyfin shows the wrong subtitles | Sets every Jellyfin user's subtitle language to Bazarr's first language, in Smart mode: subtitles come on when the audio is in another language. |
 | Finished downloads pile up | Removes stopped or finished torrents once every video in them is in your library. Tells you about the ones that were never imported. |
 | You don't know what happened | Tells you in plain words: on its own page, as phone notifications (ntfy, Discord, Telegram, Gotify, Apprise, a webhook), and in Home Assistant over MQTT. |
 
 Each job that changes files is a checkbox, and it's off until you tick it.
 
-![Courierr's Activity page in the dark theme: the library pass at 67 % with its time left, and a list of what Courierr did, like tracks removed from an episode, a torrent removed after import, and a deletion cleaned up](docs/activity-dark.png)
+![Courierr's Activity page in the dark theme: the library run at 67 % with its time left, and a list of what Courierr did, like unused languages removed from an episode, a torrent removed after import, and a deletion cleaned up](docs/activity-dark.png)
 
 ## Start in two minutes
 
-Add Courierr to the Docker Compose file that already runs Seerr. Put it on the same network, so it can reach your
-apps the same way Seerr does.
+Add this to the Docker Compose file that already runs Seerr, next to it (same network). Change the three paths on the
+left to your own: they're the folders Seerr, Bazarr and your media already use.
 
 ```yaml
 services:
@@ -57,31 +57,27 @@ services:
       - 8484:8484
     volumes:
       - ./courierr:/config
+      - ./seerr/config:/seerr:ro       # Seerr's config folder: its API key, no typing
+      - ./bazarr/config:/bazarr:ro     # Bazarr's config folder (config.yaml): its API key, no typing
+      - /path/to/media:/data           # your library and downloads, at the same path Radarr and Sonarr use
     restart: unless-stopped
 ```
 
-Then:
+Then run `docker compose up -d courierr` and open **http://your-server:8484**:
 
-1. Run `docker compose up -d courierr`.
-2. Open **http://your-server:8484**. It asks for a **setup token**: run `docker logs courierr` and copy it from there.
-3. Enter **Seerr**'s address and API key (Seerr → Settings → General → API Key), and press **Next**. Then, if you use
-   them: Bazarr, your download client, and your MQTT broker. Each has a **Test** button.
-4. Sign in with your **Jellyfin administrator** account. There's no new password to remember.
-5. Go to **Settings → Features** and tick what you want.
+1. Paste the **setup token** from `docker logs courierr` (only someone who runs the container can set it up).
+2. Courierr shows what it found on your network: Seerr, Bazarr, your download client, your MQTT broker. Fill in
+   what's missing (a download client's password, say) and press **Looks good**.
+3. Sign in with your **Jellyfin administrator** account, and tick what you want in **Settings → Features**.
 
-That's it. Courierr finds Radarr, Sonarr and Jellyfin (and their API keys) in Seerr's own settings. Everything you
-entered can be changed later in **Settings → Connections**.
+That's it. Radarr, Sonarr and Jellyfin (every Radarr and Sonarr, 4K ones too) and their API keys come from Seerr's
+own settings. Nothing found? **Set up by hand** asks for each address instead. Everything can be changed later in
+**Settings → Connections**.
 
-### Turning on more
+![The first start's setup: Seerr, Bazarr, qBittorrent and an MQTT broker found on the network, only qBittorrent's login asked for, and a Looks good button](docs/setup-dark.png)
 
-Some jobs need your files. Mount only what you use:
-
-```yaml
-    volumes:
-      - ./courierr:/config
-      - /path/to/media:/data          # your library and downloads, at the same path Radarr and Sonarr use
-      - ./bazarr/config:/bazarr:ro    # the folder with Bazarr's config.yaml, so Courierr can read its API key
-```
+The mounts are optional: without `/seerr` you type Seerr's API key (Seerr → Settings → General), without `/bazarr`
+Bazarr's, and without `/data` the jobs that change files stay off.
 
 ## How it fits
 
@@ -122,7 +118,7 @@ packages and no frontend framework, in one small image for amd64 and arm64.
 | Home Assistant sensors | on | Adds an **arr** device to Home Assistant (needs MQTT). |
 | Clean up after deletions in Jellyfin | off | Removes a deleted movie or show from Radarr or Sonarr, and clears its Seerr request. |
 | Rehearse that cleanup (dry run) | off | Does every check, removes nothing, and says what it would have done. |
-| Tracks follow Bazarr's languages | off | Removes subtitle and audio tracks in languages you don't use (needs Bazarr and your media). |
+| Remove unused languages | off | Removes subtitles and audio in languages you don't use (needs Bazarr and your media). |
 | Jellyfin subtitles follow Bazarr | off | Sets everyone's subtitle language in Jellyfin, in Smart mode (needs Bazarr). |
 | Clean up finished downloads | off | Removes imported torrents from your download client (needs the client and your downloads). |
 
@@ -136,7 +132,7 @@ Names are `COURIERR__SECTION__KEY`:
 | Variable | What it is |
 |---|---|
 | `COURIERR__SEERR__URL` | Seerr's address, like `http://seerr:5055`. |
-| `COURIERR__SEERR__APIKEY` | Seerr → Settings → General → API Key. |
+| `COURIERR__SEERR__APIKEY` | Seerr → Settings → General → API Key. Not needed with Seerr's config folder mounted at `/seerr` (read-only): its key is read from its `settings.json` each time. |
 | `COURIERR__BAZARR__URL` | Bazarr's address, like `http://bazarr:6767`. |
 | `COURIERR__BAZARR__APIKEY` | Bazarr's API key. Not needed if Bazarr's config folder is mounted at `/bazarr`: the key is read from its `config.yaml`. |
 | `COURIERR__DOWNLOADCLIENT__URL` | Your download client: `transmission://user:password@transmission:9091` or `qbittorrent://user:password@qbittorrent:8080`. |
@@ -164,21 +160,35 @@ digits, and no other \*arr app uses it. It looks and works like the \*arr apps: 
 (and a light one), and it works on a phone.
 
 - **Activity**: what Courierr is doing now, and what it did lately, in plain sentences.
-- **Library**: every movie and show it trimmed, the languages it removed and kept, and the space it saved.
+- **Library**: every movie and show it cleaned up, the languages it removed and kept, the space it saved, and the
+  Radarr or Sonarr it belongs to when you have more than one.
 - **Downloads**: every torrent in your client, and what Courierr decided about it.
+- **System → Status**: each app's health, each Radarr and Sonarr on its own row.
 - **Settings**: General (theme, sign-in, API key), Connections (your apps and download client), Features (the
   checkboxes), Notifications (where messages go, each with a **Test** button).
 - **System**: Status (health, versions, a newer release), Tasks (run a job now), Logs.
 
 ![Courierr's Library page in the light theme: for each movie and show, the audio and subtitle languages removed and kept, and the space saved](docs/library-light.png)
 
+<details>
+<summary>More screenshots: Downloads, System → Status</summary>
+
+![Courierr's Downloads page in the dark theme: each torrent, its size and state, and what Courierr decided, with the Radarr it belongs to](docs/downloads-dark.png)
+
+![System → Status in the dark theme: each app's connection on its own row, Radarr and Radarr 4K included, and Courierr's version](docs/status-dark.png)
+
+</details>
+
 **Signing in.** Only a Jellyfin administrator can sign in. Jellyfin checks the password, so Courierr keeps no accounts
 of its own. Five wrong passwords make that address wait 15 minutes.
 
 **The first start.** Courierr finds Jellyfin through Seerr, so nobody can sign in before Seerr is set up. Until then,
 the page offers a setup instead, and it asks for a one-time token that only `docker logs courierr` shows. So only
-someone who runs the container can set it up, wherever they open the page from. The setup closes for good once Seerr
-answers with a Jellyfin server.
+someone who runs the container can set it up, wherever they open the page from. Then it shows what answered on the
+usual container names (`seerr`, `jellyseerr`, `overseerr`, `bazarr`, `transmission`, `qbittorrent`, `mosquitto`) and
+asks only for what's missing. It only tries names that point to a private address, with a short timeout, and sends no
+key or password to anything it found until you press **Looks good**. The setup closes for good once Seerr answers
+with a Jellyfin server.
 
 Like the \*arr apps, Settings → General → **Authentication Required** can be set to **Disabled for Local Addresses**.
 Be careful with it:
@@ -224,7 +234,7 @@ Everything also shows on the page, so you see it even with no notifications at a
 
 ## How each job works
 
-### Tracks follow Bazarr's languages
+### Remove unused languages
 
 Bazarr already knows which subtitle languages you want. Courierr uses that. For each movie and episode (mkv and mp4),
 using the language profile that title has in Bazarr, it keeps:
@@ -244,8 +254,9 @@ How it stays safe:
 - **No re-encoding.** It copies the tracks it keeps, bit for bit (`ffmpeg -c copy`), into a new file next to the old
   one.
 - **It checks before it replaces.** Same length, exactly the tracks it meant to keep, and the video untouched
-  (resolution, colours, HDR and Dolby Vision included). If anything is off, the copy is deleted and your file stays as
-  it was.
+  (resolution, colours, HDR and Dolby Vision included). A file is as long as its longest track: when that was a dub it
+  removed, the copy must be as long as the kept tracks really are in the original (read from the end of the file).
+  If anything is off, the copy is deleted and your file stays as it was.
 - **A clean swap.** The new file takes the old one's place in one step, with the same owner and permissions. Then
   Radarr or Sonarr rescan it and Jellyfin refreshes it.
 - **Never a file without sound.** If the rule would remove every audio track, it keeps them all. Same if the original
@@ -255,8 +266,11 @@ How it stays safe:
   the work.
 - **Gentle on your disks.** One file at a time, at the lowest CPU and disk priority. New imports go first. The whole
   library is checked at start and every 6 hours, and each file is only looked at once (until it changes).
+- **Every Radarr and Sonarr.** A 4K instance's files too: the original language comes from the instance that has the
+  file, and Bazarr's profile from the same movie or show (Bazarr follows one Radarr and one Sonarr, so another
+  instance's title is matched by its IMDb or TVDB id).
 
-When the first pass over your library is done, you get one message, like **"Trimmed 37 files, 48 GB freed"**. To see
+When the first run over your library is done, you get one message, like **"Library cleaned up: 48 GB freed"**. To see
 what a file would keep and lose, without changing it:
 
 ```sh
@@ -295,10 +309,14 @@ Every 10 minutes, Courierr looks at your download client's torrents:
 
 ```
 2 downloads were never imported
-• Harbor.Lights.S01.1080p.WEB-DL (11 GB, finished 4 months ago)
-• The Glass Orchard 2160p (14 GB, finished 2 weeks ago, added by hand)
-They are still in qBittorrent: import them in Radarr or Sonarr (Wanted → Manual Import), or remove them in qBittorrent.
+• Harbor.Lights.S01.1080p.WEB-DL (11 GB): not in the library, finished 4 months ago
+• Home.Movies.2009.DVD (4.4 GB): added by hand, finished 2 weeks ago
+Import them in Radarr or Sonarr, or remove them from qBittorrent.
 ```
+
+Every Radarr and Sonarr counts: a torrent in any instance's download folder is theirs, and it's imported when it's in
+any instance's library. If one of them doesn't answer, nothing is reported that round (its torrents would look added
+by hand), but a torrent whose every video is in a library is still removed.
 
 Mount your downloads at the same path your client uses (usually the same `/data` as your library: that's also what
 makes hardlinks work).
@@ -316,10 +334,13 @@ When you delete something in Jellyfin, Courierr removes it from the rest of your
 - **Not right after an import.** Imported, upgraded or renamed in the last 10 minutes? Nothing is removed.
 - **Only an exact match.** A movie is matched by its TMDB id, a show by its TVDB id. Only when Jellyfin has no id for
   it, by title and year, and only if exactly one matches.
-- **Never many at once.** After 5 removals within an hour, the rest are held, not removed. You get one message, and
-  each one waits in Activity → **Needs a look** with a **Confirm** button (it's checked again from the start before
-  anything is removed). Removals are also spaced a few seconds apart. And if a root folder looks empty to Courierr (a
-  disk that isn't mounted), nothing is removed.
+- **Every Radarr and Sonarr.** The movie or show is looked for in each one Seerr knows (4K too). It's removed from
+  each that no longer has a file, and stays in each that still has one; the Seerr request is cleared only when none
+  still has it. If one of them doesn't answer, nothing is removed anywhere.
+- **Never many at once.** After 5 removals within an hour (counted across every Radarr and Sonarr, and across a
+  restart), the rest are held, not removed. You get one message, and each one waits in **Activity** with a
+  **Confirm** button (it's checked again from the start before anything is removed). Removals are also spaced a few
+  seconds apart. And if a root folder looks empty to Courierr (a disk that isn't mounted), nothing is removed.
 - **Then:** the movie or show is removed from Radarr or Sonarr (with no import exclusion, so it can come back), a
   season or episode is unmonitored, and the Seerr request is cleared so it can be requested again.
 - **A restart loses nothing.** A deletion being checked is kept in `/config` and checked again at the next start.
@@ -327,7 +348,8 @@ When you delete something in Jellyfin, Courierr removes it from the rest of your
 Courierr never deletes media itself for this. Radarr and Sonarr do, for something you already deleted in Jellyfin.
 
 **Try it first:** tick **Rehearse that cleanup (dry run)**. Everything is checked, nothing is removed, and the
-messages say what would have happened ("Radarr would remove it (dry run)"). Untick it when you trust it.
+messages say what would have happened ("Dry run: would be removed from Radarr, and its request cleared"). Untick it
+when you trust it.
 
 ## Home Assistant and MQTT
 
@@ -354,19 +376,20 @@ Some examples (made-up titles):
 
 | When | Message on `arr/notify` | Notes | Event |
 |---|---|---|---|
-| A request is auto-approved in Seerr | **The Glass Orchard (2024) was requested**<br>Ana asked for this movie. It was approved automatically. | Seerr's poster, a "View" button to Seerr | `seerr/requested` |
+| A request is auto-approved in Seerr | **The Glass Orchard (2024) was requested**<br>Requested by Ana, approved automatically. | Seerr's poster, a "View" button to Seerr | `seerr/requested` |
 | A request is available | **The Glass Orchard (2024) is now available**<br>Requested by Ana. It took 2 h 5 min. | Seerr's poster, "View" button; WhatsApp-ready text for the requester (`whatsapp_to`: their Seerr email, `whatsapp_message`: `"The Glass Orchard (2024)" is ready to watch`); a logbook entry. The time runs from the request to Radarr's or Sonarr's import | `seerr/available` |
-| A request failed | **The request for The Glass Orchard (2024) failed**<br>Seerr couldn't hand it to Radarr. Try requesting it again, or check Radarr. | Red | `seerr/failed` |
+| A request failed | **The request for The Glass Orchard (2024) failed**<br>Radarr didn't take it. Request it again, or check Radarr. | Red | `seerr/failed` |
 | An issue was reported | **Ana reported an audio problem with The Glass Orchard (2024)**<br>"No sound in the last scene" | The text is the reporter's comment | `seerr/issue` |
 | Something new in Jellyfin | **The Glass Orchard (2024) was added to Jellyfin**<br>*its overview*<br><br>**New episode of Harbor Lights**<br>Season 2, episode 3, "The Tide", is ready to watch. | The poster from Jellyfin, a "View on IMDB" button. A new show once, not once per season and episode | `jellyfin/item_added` |
-| Janitorr put it in Leaving Soon | **Harbor Lights season 2 is leaving soon**<br>It will be deleted in about 2 weeks unless someone watches it. To keep it, tag it janitorr_keep in Sonarr. | One per movie or show season | `jellyfin/leaving_soon` |
+| Janitorr put it in Leaving Soon | **Harbor Lights season 2 is leaving soon**<br>Deleted in about 2 weeks unless someone watches it. To keep it, tag it janitorr_keep in Sonarr. | One per movie or show season | `jellyfin/leaving_soon` |
 | Someone plays something | **sam is watching Harbor Lights S02E03**<br>"The Tide" on Living Room TV (Jellyfin Android TV).<br><br>**sam resumed …** / **sam finished …** | Low importance, the poster; one notification per user (the newest replaces the last). Resumed: within 6 h of stopping the same item. A stop alone sends nothing | `jellyfin/playback_started`, `..._resumed`, `..._stopped`, `..._finished` |
-| A failed login | **Failed Jellyfin sign-in as sam**<br>Someone tried to sign in as sam from 203.0.113.7 with the wrong password. If it wasn't them, check who has access. | High importance, stays until dismissed; a logbook entry | `jellyfin/authentication_failure` |
-| Subtitles that failed | **Subtitles for Harbor Lights S02E03 couldn't be downloaded**<br>Jellyfin couldn't download subtitles for Harbor Lights S02E03 "The Tide" from OpenSubtitles. | | `jellyfin/subtitle_failure` |
-| Something deleted in Jellyfin (cleanup on) | **The Glass Orchard was deleted**<br>Removed from Radarr. 2.1 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it. | Green when removed, grey when nothing was, red when it couldn't be checked (the text says why). A season or episode: "Sonarr stopped monitoring season 2, so it isn't downloaded again." | `jellyfin/item_deleted` |
-| Janitorr deleted it | **Janitorr removed The Glass Orchard**<br>4.2 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it. | When that very item had a copy in a Leaving Soon library; otherwise "The Glass Orchard was deleted" | `jellyfin/item_deleted` |
-| The first pass over the library is done (tracks) | **Trimmed 37 files, 48 GB freed**<br>Courierr looked at all 315 files in the library. 37 had audio or subtitles in languages nobody uses … | Once | |
-| Downloads never imported (downloads cleanup) | **2 downloads were never imported**<br>• … (11 GB, finished 4 months ago) | Once per torrent | |
+| A failed login | **Failed Jellyfin sign-in as sam**<br>Wrong password from 203.0.113.7. If it wasn't sam, check who has access. | High importance, stays until dismissed; a logbook entry | `jellyfin/authentication_failure` |
+| Subtitles that failed | **Subtitles for Harbor Lights S02E03 couldn't be downloaded**<br>OpenSubtitles didn't have them, or didn't answer. | | `jellyfin/subtitle_failure` |
+| Something deleted in Jellyfin (cleanup on) | **The Glass Orchard was deleted**<br>Removed from Radarr, 2.1 GB freed. Ana can request it again. | Green when removed, grey when nothing was, red when it couldn't be checked (the text says why). Already gone from Radarr: just "You can request it again." A season or episode: "Sonarr won't download it again, 1 GB freed." | `jellyfin/item_deleted` |
+| Janitorr deleted it | **Janitorr removed The Glass Orchard**<br>4.2 GB freed. Ana can request it again. | When that very item had a copy in a Leaving Soon library; otherwise "The Glass Orchard was deleted" | `jellyfin/item_deleted` |
+| Many deletions at once | **Did you delete all of these?**<br>Courierr removed the first 5 and is holding 8 more. Confirm or keep them in Activity. | Red, high importance, once per burst | `jellyfin/item_deleted` (`held`) |
+| The first run over the library is done (unused languages) | **Library cleaned up: 48 GB freed**<br>Removed unused languages from 37 files. 1 file was skipped: The Quiet Harbor (2021). | Once. Several skipped: "3 files were skipped, see Library." | |
+| A download never imported (downloads cleanup) | **Paper.Lanterns.S01.COMPLETE.720p was never imported**<br>Not in the library, finished 3 days ago. Import it in Sonarr, or remove it from qBittorrent. | Once per torrent; several at once in one message | |
 
 Every Seerr event also sets the **status** sensor (e.g. "The Glass Orchard (2024) was requested").
 
@@ -413,14 +436,14 @@ Courierr also adds an **arr** device to Home Assistant, with no YAML:
 
 ## File owners
 
-Courierr replaces a file it trimmed with one that has the same owner, group and permissions. Running as `PUID`, it
+Courierr replaces a file it cleaned up with one that has the same owner, group and permissions. Running as `PUID`, it
 can only do that for files that user owns. So run it as the same user as Radarr and Sonarr (usually 1000:1000), the
 user that owns your media. Files owned by someone else are skipped, not changed, and tried again later.
 
 ## What it keeps
 
 Courierr keeps small files in `/config`: its settings, where it is in Seerr's and Jellyfin's news, an index of your
-Jellyfin library, the deletions being checked, the files it has looked at, the recent activity, and its logs
+Jellyfin library, the deletions being checked (and when the last hour's removals happened, for the limit of 5), the files it has looked at, the recent activity, and its logs
 (`/config/logs/courierr.txt`, rotated at 1 MB). Keep `/config` on a volume, so nothing is missed across restarts.
 
 ## Health checks
@@ -434,9 +457,9 @@ To try things without changing anything:
 
 ```sh
 docker exec courierr node src/check.mjs status                # its status
-docker exec courierr node src/check.mjs services              # can it reach Radarr, Sonarr, Jellyfin?
+docker exec courierr node src/check.mjs services              # can it reach every Radarr, Sonarr, Jellyfin?
 docker exec courierr node src/check.mjs deletion <jellyfin id> # what deleting that item would do
-docker exec courierr node src/check.mjs tracks <file>          # what trimming that file would keep
+docker exec courierr node src/check.mjs tracks <file>          # which languages that file would keep
 ```
 
 ## Works well with
@@ -447,8 +470,8 @@ Courierr leaves each app its own job:
   requests and its settings.
 - **[Janitorr](https://github.com/Schaka/janitorr)** deletes what nobody watches. Courierr understands its Leaving Soon
   copies, tells you what's leaving soon, and says when Janitorr removed something.
-- **[Bazarr](https://www.bazarr.media)** downloads subtitles. Courierr uses its language profiles for tracks and for
-  Jellyfin's subtitles.
+- **[Bazarr](https://www.bazarr.media)** downloads subtitles. Courierr uses its language profiles for the languages files keep
+  and for Jellyfin's subtitles.
 - **[Unpackerr](https://github.com/Unpackerr/unpackerr)** and **[Recyclarr](https://github.com/recyclarr/recyclarr)**
   are good neighbours. They solve other problems, and Courierr doesn't replace them.
 
@@ -471,8 +494,8 @@ addresses to keep in sync, and no plugin to update with every Jellyfin release.
 
 **Will it delete my files?** Only the jobs you tick, and only as described above.
 
-**My torrent is still seeding. Will its file be trimmed?** Not yet. Trimming it now would leave the torrent's copy
-behind and use twice the space. Once the torrent is gone, the file is trimmed.
+**My torrent is still seeding. Will its file be cleaned up?** Not yet. Doing it now would leave the torrent's copy
+behind and use twice the space. Once the torrent is gone, the file is cleaned up.
 
 **I don't use Janitorr, Bazarr or a torrent client.** That's fine. The parts that need them simply stay off.
 
@@ -481,8 +504,9 @@ behind and use twice the space. Once the torrent is gone, the file is trimmed.
 **Does Courierr call home?** Only to ask GitHub whether a newer Courierr is out, every 6 hours, to show "update
 available" on System → Status. Turn it off in Settings → General → **Check for updates**.
 
-**I have more than one Radarr or Sonarr (4K, anime).** Courierr uses the default, non-4K Radarr and Sonarr from
-Seerr's settings. The others aren't looked at yet: their files aren't trimmed, and their deletions aren't cleaned up.
+**I have more than one Radarr or Sonarr (4K, anime).** Courierr uses every one Seerr knows: their files, their
+deletions and their downloads, each named on the page. The Home Assistant sensors and the request messages use the
+default, non-4K one.
 
 ## Development
 

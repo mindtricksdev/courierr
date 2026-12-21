@@ -167,7 +167,7 @@ export function activityLog({ jellyfin, library, notify, event, log, file = null
     event('jellyfin', 'authentication_failure', { user, ip: from });
     return notify({
       title: `Failed Jellyfin sign-in as ${user}`,
-      message: `Someone tried to sign in as ${user}${from ? ` from ${from}` : ''} with the wrong password. If it wasn't them, check who has access.`,
+      message: `Wrong password${from ? ` from ${from}` : ''}. If it wasn't ${user}, check who has access.`,
       icon: 'mdi:shield-alert',
       color: '#F44336',
       tag: 'jellyfin_auth_failure',
@@ -189,7 +189,7 @@ export function activityLog({ jellyfin, library, notify, event, log, file = null
     event('jellyfin', 'subtitle_failure', { item: item ? eventItem(item) : undefined, provider });
     return notify({
       title: `Subtitles for ${short} couldn't be downloaded`,
-      message: `Jellyfin couldn't download subtitles for ${what}${provider ? ` from ${provider}` : ''}.`,
+      message: provider ? `${provider} didn't have them, or didn't answer.` : "Jellyfin couldn't find them.",
       icon: 'mdi:subtitles-outline',
       color: '#FF9800',
       tag: 'jellyfin_subtitle_failure',

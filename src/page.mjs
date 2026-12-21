@@ -18,6 +18,8 @@ import { api as appApi } from './api.mjs';
 import { bazarrApi } from './bazarr.mjs';
 import { mqttProbe, REFUSED } from './mqtt.mjs';
 import { CAP } from './deletion.mjs';
+import { discover } from './discover.mjs';
+import { plainReason } from './tracks.mjs';
 
 const CHECK_MS = 30000;
 const UPDATE_MS = 6 * 3600000;
@@ -31,7 +33,7 @@ export const newer = (a, b) => {
   return false;
 };
 
-export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!bazarr, client = () => null, deletions = null, jobs, journal, box, status, library, port, log, now = () => Date.now(), fetchImpl = fetch }) {
+export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!bazarr, client = () => null, deletions = null, jobs, journal, box, status, library, port, log, now = () => Date.now(), fetchImpl = fetch, find = discover }) {
   const gate = authGate({ jellyfin: () => svc.current().jellyfin, apiKey: () => store.apiKey(), localOk: () => store.get().general.authRequired === 'disabledForLocalAddresses', log, now, fetchImpl });
 
   // ---- the apps' health, asked at most every 30 s
@@ -51,11 +53,22 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!baz
     };
     const cur = svc.current();
     const c = store.connections();
+    const arrs = (kind, list) => {
+      let l = [];
+      try {
+        l = list();
+      } catch {
+        // Seerr's settings not read yet: not set up
+      }
+      if (!l.length) return [ask(kind, false)];
+      return l.map((app) => ask(app.name, true, async () => (await app.get('/api/v3/system/status'))?.version, app.base).then((r) => ({ ...r, fromSeerr: true, ...(app.is4k ? { is4k: true } : {}) })));
+    };
     checking = Promise.all([
       ask('Seerr', !!c.seerr, async () => (await svc.seerr.get('/api/v1/status'))?.version, c.seerr?.url),
       ask('Jellyfin', !!cur.jellyfin, async () => (await svc.jellyfin.get('/System/Info'))?.Version, cur.jellyfin?.base),
-      ask('Sonarr', !!cur.sonarr, async () => (await svc.sonarr.get('/api/v3/system/status'))?.version, cur.sonarr?.base),
-      ask('Radarr', !!cur.radarr, async () => (await svc.radarr.get('/api/v3/system/status'))?.version, cur.radarr?.base),
+      // Each Sonarr and Radarr instance Seerr knows (a 4K one too), on its own row
+      ...arrs('Sonarr', svc.sonarrs),
+      ...arrs('Radarr', svc.radarrs),
       ask('Bazarr', hasBazarr(), async () => (await bazarr.get('/api/system/status'))?.data?.bazarr_version, c.bazarr?.url),
       ask(client()?.name ?? 'Download client', !!client(), async () => String(await client().test()), c.downloadClient ? new URL(c.downloadClient.url).host : undefined),
       ask('MQTT', mqtt.configured(), async () => {
@@ -106,14 +119,14 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!baz
       if (f[k] && def.needs === 'bazarr' && !hasBazarr()) out.push({ level: 'warning', source: 'Settings', message: `${def.label} is on, but Bazarr isn't set up (Settings → Connections)` });
       if (f[k] && def.needs === 'downloadClient' && !client()) out.push({ level: 'warning', source: 'Settings', message: `${def.label} is on, but no download client is set up (Settings → Connections)` });
     }
-    if ((f.notifications || f.haSensors) && !mqtt.configured() && !store.get().notifications.some((c) => c.enabled)) out.push({ level: 'warning', source: 'Notifications', message: 'Notifications are on, but there is nowhere to send them: add a connection (Settings → Notifications) or an MQTT broker (Settings → Connections)' });
+    if ((f.notifications || f.haSensors) && !mqtt.configured() && !store.get().notifications.some((c) => c.enabled)) out.push({ level: 'warning', source: 'Notifications', message: 'Notifications have nowhere to go: add one in Settings → Notifications, or an MQTT broker' });
     const failed = (jobs.tracks?.files() ?? { failed: Object.entries(saved('tracks.json')?.failed ?? {}) }).failed.length;
-    if (failed) out.push({ level: 'warning', source: 'Tracks', message: `${failed} file${failed > 1 ? 's' : ''} couldn't be trimmed (Library)` });
+    if (failed) out.push({ level: 'warning', source: 'Unused languages', message: `${failed} file${failed > 1 ? 's were' : ' was'} skipped (Library)` });
     const never = (jobs.downloads?.decisions().torrents ?? []).filter((d) => d.action === 'report');
     if (never.length) out.push({ level: 'warning', source: 'Downloads', message: `${never.length} download${never.length > 1 ? 's were' : ' was'} never imported (Downloads)` });
     const held = deletions?.heldList() ?? [];
     if (!store.connections().seerr) out.unshift({ level: 'error', source: 'Settings', message: "Seerr isn't set up (Settings → Connections)" });
-    if (held.length) out.push({ level: 'error', source: 'Deletions', message: `${held.length} deletion${held.length > 1 ? 's' : ''} held: more than ${CAP} at once (Activity → Needs a look)` });
+    if (held.length) out.push({ level: 'error', source: 'Deletions', message: `${held.length} deletion${held.length > 1 ? 's wait' : ' waits'} for you to confirm (Activity)` });
     const l = await latest();
     if (l && newer(l, VERSION)) out.push({ level: 'notice', source: 'Update', message: `Courierr ${l} is available (this is ${VERSION})` });
     return out;
@@ -122,7 +135,7 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!baz
   // ---- tasks (System → Tasks)
   const ran = {};
   const TASKS = {
-    'library-pass': { name: 'Look at the library’s tracks', job: 'tracks', run: () => (jobs.tracks.runNow() ? 'started' : 'already running') },
+    'library-pass': { name: 'Look for unused languages', job: 'tracks', run: () => (jobs.tracks.runNow() ? 'started' : 'already running') },
     'subtitles': { name: 'Apply Jellyfin’s subtitle language to every user', job: 'subtitles', run: async () => `${(await jobs.subtitles.runNow()).length} user(s) changed` },
     'downloads': { name: 'Check the downloads', job: 'downloads', run: async () => (await jobs.downloads.runNow(), 'done') },
     'jellyfin-library': { name: 'Read Jellyfin’s library', run: async () => (await library.refresh(), 'done') },
@@ -132,7 +145,7 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!baz
   const libraryView = () => {
     const files = jobs.tracks?.files() ?? (() => {
       const t = saved('tracks.json') ?? {};
-      return { trimmed: Object.entries(t.files ?? {}).map(([path, x]) => ({ path, ...x })), failed: Object.entries(t.failed ?? {}).map(([path, x]) => ({ path, title: x.title, kind: x.kind, at: x.at, why: x.why })) };
+      return { trimmed: Object.entries(t.files ?? {}).map(([path, x]) => ({ path, ...x })), failed: Object.entries(t.failed ?? {}).map(([path, x]) => ({ path, title: x.title, kind: x.kind, instance: x.instance, at: x.at, why: x.why, reason: x.reason ?? plainReason(x.why ?? '') })) };
     })();
     return { ...files, pass: jobs.tracks?.status() ?? null, on: !!jobs.tracks };
   };
@@ -209,8 +222,24 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!baz
     }
   }
   const setupApi = {
-    // The token is right: what can be set (the environment's values locked)
-    'POST /api/v1/setup/check': ({ body, ip }) => (setupGate(body, ip), { ...store.view(), clientTypes: CLIENTS }),
+    // The token is right: what can be set (the environment's values locked), and what answered on the usual names
+    // (discover.mjs: private addresses only, no key sent), to be confirmed in one step
+    'POST /api/v1/setup/check': async ({ body, ip }) => {
+      setupGate(body, ip);
+      const view = store.view();
+      let found = {};
+      try {
+        found = await find({ seerrSettings: cfg.seerrSettings, bazarrConfig: cfg.bazarrConfig });
+      } catch (error) {
+        log(`setup: looking for the apps failed (${error.message})`);
+      }
+      // What's set already (the environment, a saved value) isn't replaced by a guess
+      const has = (k) => (k === 'seerr' || k === 'bazarr' ? !!view[k]?.url : !!view[k]);
+      const offer = Object.fromEntries(['seerr', 'bazarr', 'downloadClient', 'mqtt'].map((k) => [k, has(k) ? null : (found?.[k] ?? null)]));
+      const said = Object.entries(offer).filter(([, v]) => v).map(([k, v]) => `${k} at ${v.url}`);
+      log(`setup: ${said.length ? `found ${said.join(', ')} (confirm on the page)` : 'nothing found on the usual names: set it up by hand'}`);
+      return { ...view, clientTypes: CLIENTS, found: offer };
+    },
     'POST /api/v1/setup/test': ({ body, ip }) => (setupGate(body, ip), testConnection(body.kind, body.value)),
     // Saves what was given (Seerr first: it must answer with a Jellyfin server), and the setup closes
     'POST /api/v1/setup': async ({ body, ip }) => {

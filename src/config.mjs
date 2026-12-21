@@ -15,6 +15,8 @@ export class ConfigError extends Error {}
 export const DATA_DIR = '/config';
 /** Where Bazarr's config.yaml is looked for (its folder mounted read-only), when no key is given. */
 export const BAZARR_CONFIG = '/bazarr/config.yaml';
+/** Where Seerr's settings.json is looked for (its config folder mounted read-only at /seerr): its API key, no typing. */
+export const SEERR_SETTINGS = '/seerr/settings.json';
 
 /**
  * The environment's overrides: COURIERR__<SECTION>__<KEY> → [section, field, kind]. A section a single URL describes
@@ -124,6 +126,7 @@ export function readConfig(env = process.env) {
     // its state (cursors, the library index, settings.json, the status file): /config, a volume or not
     dataDir: DATA_DIR,
     bazarrConfig: BAZARR_CONFIG,
+    seerrSettings: SEERR_SETTINGS,
     discoveryPrefix: 'homeassistant',
     seerrPollMs: 60000,
     libraryPollMs: 30000,

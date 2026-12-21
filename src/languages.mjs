@@ -55,5 +55,16 @@ export function languages(list = []) {
   return { code, byName };
 }
 
+const english = new Intl.DisplayNames(['en'], { type: 'language' });
+/** A language's English name from its code ("rus" → "Russian"); "untagged" and unknown codes as they are. */
+export function languageName(code) {
+  if (!code || code === 'untagged') return 'untagged';
+  try {
+    return english.of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
 // Radarr's and Sonarr's names that Bazarr spells differently
 const FALLBACK_NAMES = { greek: 'ell', norwegian: 'nor', persian: 'fas', chinese: 'zho', flemish: 'nld', 'portuguese brazil': 'por', 'spanish latino': 'spa', romansh: 'roh' };

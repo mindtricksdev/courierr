@@ -8,9 +8,9 @@ import { webhookPayload, guid, plainId } from '../src/library.mjs';
 import { fromPayload } from '../src/items.mjs';
 
 const TICKS = 1e7;
-const lost = jf.series('s-meridian', 'Far Meridian', 2004, { tvdb: 73739 });
-const pilot = { ...jf.episode('ep1', lost, 1, 1, 'Pilot'), RunTimeTicks: 50 * 60 * TICKS };
-const ITEMS = [lost, jf.season('s-meridian-1', lost, 1), pilot, jf.movie('m-tide', 'Ember Tide', 2021, 700101, { imdb: 'tt0700101' })];
+const meridian = jf.series('s-meridian', 'Far Meridian', 2004, { tvdb: 900301 });
+const pilot = { ...jf.episode('ep1', meridian, 1, 1, 'Pilot'), RunTimeTicks: 50 * 60 * TICKS };
+const ITEMS = [meridian, jf.season('s-meridian-1', meridian, 1), pilot, jf.movie('m-ember', 'Ember Tide', 2021, 700101, { imdb: 'tt0700101' })];
 const playing = { Type: 'VideoPlayback', Name: 'dan is playing Far Meridian - S01E01 - Pilot on TV', ItemId: 'ep1', UserId: 'u1' };
 const stopped = { Type: 'VideoPlaybackStopped', Name: 'dan has finished playing Far Meridian - S01E01 - Pilot on TV', ItemId: 'ep1', UserId: 'u1' };
 const playback = (t) => t.events().filter((e) => e.topic.includes('playback_')).map((e) => e.payload.text);
@@ -122,14 +122,14 @@ test('failed login, subtitles that failed: their messages', async () => {
   const t = await setup({ jellyfin: { items: ITEMS } });
   try {
     await until(() => t.jellyfin.connectedSockets() === 1);
-    t.jellyfin.log([{ Type: 'AuthenticationFailed', Name: 'Failed login try from mallory', ShortOverview: 'IP address: 10.0.0.9' }, { Type: 'SubtitleDownloadFailure', Name: 'Subtitles failed to download from OpenSubtitles for Ember Tide', ItemId: 'm-tide' }]);
+    t.jellyfin.log([{ Type: 'AuthenticationFailed', Name: 'Failed login try from mallory', ShortOverview: 'IP address: 10.0.0.9' }, { Type: 'SubtitleDownloadFailure', Name: 'Subtitles failed to download from OpenSubtitles for Ember Tide', ItemId: 'm-ember' }]);
     await until(() => t.notes().length === 2);
     const [auth, subs] = t.notes();
     assert.equal(auth.title, 'Failed Jellyfin sign-in as mallory');
-    assert.equal(auth.message, "Someone tried to sign in as mallory from 10.0.0.9 with the wrong password. If it wasn't them, check who has access.");
+    assert.equal(auth.message, "Wrong password from 10.0.0.9. If it wasn't mallory, check who has access.");
     assert.deepEqual([auth.persistent, auth.importance, auth.logbook.name], [true, 'high', 'Jellyfin Security']);
     assert.equal(subs.title, "Subtitles for Ember Tide couldn't be downloaded");
-    assert.equal(subs.message, "Jellyfin couldn't download subtitles for Ember Tide from OpenSubtitles.");
+    assert.equal(subs.message, "OpenSubtitles didn't have them, or didn't answer.");
   } finally {
     await t.stop();
   }
@@ -138,18 +138,18 @@ test('failed login, subtitles that failed: their messages', async () => {
 // ---- added
 
 test('a new movie → added (overview, IMDB link, poster); a Leaving Soon copy → leaving soon', async () => {
-  const t = await setup({ jellyfin: { items: [lost] } });
+  const t = await setup({ jellyfin: { items: [meridian] } });
   try {
-    t.jellyfin.items.push({ ...jf.movie('m-tide', 'Ember Tide', 2021, 700101, { imdb: 'tt0700101' }), RunTimeTicks: (2 * 3600 + 35 * 60) * TICKS, Overview: 'Sand.' });
-    t.jellyfin.items.push(jf.movie('ls-at', 'Second Spring', 2013, 700404, { path: '/data/leaving_soon/movies/media/Second Spring (2013)/Second Spring (2013).mkv' }));
+    t.jellyfin.items.push({ ...jf.movie('m-ember', 'Ember Tide', 2021, 700101, { imdb: 'tt0700101' }), RunTimeTicks: (2 * 3600 + 35 * 60) * TICKS, Overview: 'Sand.' });
+    t.jellyfin.items.push(jf.movie('ls-spring', 'Second Spring', 2013, 700202, { path: '/data/leaving_soon/movies/media/Second Spring (2013)/Second Spring (2013).mkv' }));
     await t.rescan();
-    const [tide, about] = t.notes();
-    assert.equal(tide.title, 'Ember Tide (2021) was added to Jellyfin');
-    assert.equal(tide.message, 'Sand.');
-    assert.deepEqual(tide.actions, [{ action: 'URI', title: 'View on IMDB', uri: 'https://www.imdb.com/title/tt0700101' }]);
-    assert.equal(tide.image, 'https://watch.example/Items/m-tide/Images/Primary?maxHeight=480');
+    const [ember, about] = t.notes();
+    assert.equal(ember.title, 'Ember Tide (2021) was added to Jellyfin');
+    assert.equal(ember.message, 'Sand.');
+    assert.deepEqual(ember.actions, [{ action: 'URI', title: 'View on IMDB', uri: 'https://www.imdb.com/title/tt0700101' }]);
+    assert.equal(ember.image, 'https://watch.example/Items/m-ember/Images/Primary?maxHeight=480');
     assert.equal(about.title, 'Second Spring is leaving soon');
-    assert.equal(about.message, 'It will be deleted in about 2 weeks unless someone watches it. To keep it, tag it janitorr_keep in Radarr.');
+    assert.equal(about.message, 'Deleted in about 2 weeks unless someone watches it. To keep it, tag it janitorr_keep in Radarr.');
     assert.deepEqual([about.tag, about.group], ['jellyfin_leaving Second Spring ', 'jellyfin_leaving']);
     assert.deepEqual(t.events().map((e) => e.topic), ['arr/event/jellyfin/item_added', 'arr/event/jellyfin/leaving_soon']);
   } finally {
@@ -160,12 +160,12 @@ test('a new movie → added (overview, IMDB link, poster); a Leaving Soon copy �
 test('a new show is told once (not each season and episode); a new episode alone is told; a show in Leaving Soon once per season', async () => {
   const t = await setup({ jellyfin: { items: [] } });
   try {
-    const honey = jf.series('s-honey', 'Copper Lane', 2026, { tvdb: 700202 });
-    t.jellyfin.items.push(honey, jf.season('s-honey-1', honey, 1), jf.episode('e1', honey, 1, 1, 'One'), jf.episode('e2', honey, 1, 2, 'Two'));
+    const copper = jf.series('s-copper', 'Copper Lane', 2026, { tvdb: 900201 });
+    t.jellyfin.items.push(copper, jf.season('s-copper-1', copper, 1), jf.episode('e1', copper, 1, 1, 'One'), jf.episode('e2', copper, 1, 2, 'Two'));
     await t.rescan();
-    t.jellyfin.items.push(jf.episode('e3', honey, 1, 3, 'Three'));
+    t.jellyfin.items.push(jf.episode('e3', copper, 1, 3, 'Three'));
     await t.rescan();
-    const ls = jf.series('ls-meridian', 'Far Meridian', 2004, { tvdb: 73739, path: '/data/leaving_soon/tv/media/Far Meridian (2004)' });
+    const ls = jf.series('ls-meridian', 'Far Meridian', 2004, { tvdb: 900301, path: '/data/leaving_soon/tv/media/Far Meridian (2004)' });
     t.jellyfin.items.push(ls, jf.season('ls-meridian-1', ls, 1), jf.season('ls-meridian-2', ls, 2), jf.episode('ls-e1', ls, 1, 1, 'Pilot', { path: '/data/leaving_soon/tv/media/Far Meridian (2004)/Season 01/x.mkv' }));
     await t.rescan();
     assert.deepEqual(t.notes().map((n) => n.title), ['Copper Lane (2026) was added to Jellyfin', 'New episode of Copper Lane', 'Far Meridian season 1 is leaving soon', 'Far Meridian season 2 is leaving soon']);
@@ -214,7 +214,7 @@ test("the library's changes are the Webhook plugin's payloads: its field names, 
 });
 
 test('a new movie without provider ids waits for its metadata (as the plugin does), then is told; after 10 reads it is told as it is', async () => {
-  const t = await setup({ jellyfin: { items: [lost] } });
+  const t = await setup({ jellyfin: { items: [meridian] } });
   try {
     const bare = { ...jf.movie('m-quiet', 'Quiet Valley', 2025, 1), ProviderIds: {} };
     t.jellyfin.items.push(bare);
@@ -237,7 +237,7 @@ test('a new movie without provider ids waits for its metadata (as the plugin doe
 });
 
 test("a push source: the plugin's own payloads (Guid ids, one per item) go through the same handler, a show told once", async () => {
-  const t = await setup({ jellyfin: { items: [lost] } });
+  const t = await setup({ jellyfin: { items: [meridian] } });
   try {
     const show = jf.series('0000000000000000000000000000000a', 'Paper Moon Bay', 2026, { tvdb: 4242 });
     const season = jf.season('0000000000000000000000000000000b', show, 1);

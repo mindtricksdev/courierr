@@ -44,12 +44,18 @@ export function bazarrApi({ url, key = null, conn = null, configFile = '/bazarr/
     profiles: async () => (await http.get('/api/system/languages/profiles')) ?? [],
     /** Every language it knows: [{ name, code2, code3 }]. */
     languages: async () => (await http.get('/api/system/languages')) ?? [],
-    /** The profile each show and movie has: { series: Map(sonarrSeriesId → profileId), movies: Map(radarrId → profileId) }. */
+    /**
+     * The profile each show and movie has: { series: Map(sonarrSeriesId → profileId), movies: Map(radarrId → profileId),
+     * byTvdb: Map(tvdbId → profileId), byImdb: Map(imdbId → profileId) }. Bazarr follows one Radarr and one Sonarr:
+     * another instance's movie or show (a 4K one) is found by its TVDB or IMDb id instead (Bazarr's movies have no TMDB id).
+     */
     async assigned() {
       const [series, movies] = await Promise.all([http.get('/api/series?start=0&length=-1'), http.get('/api/movies?start=0&length=-1')]);
       return {
         series: new Map((series?.data ?? []).map((s) => [s.sonarrSeriesId, s.profileId ?? null])),
         movies: new Map((movies?.data ?? []).map((m) => [m.radarrId, m.profileId ?? null])),
+        byTvdb: new Map((series?.data ?? []).filter((s) => s.tvdbId).map((s) => [Number(s.tvdbId), s.profileId ?? null])),
+        byImdb: new Map((movies?.data ?? []).filter((m) => m.imdbId).map((m) => [String(m.imdbId), m.profileId ?? null])),
       };
     },
     /** The profile new shows and movies get (its settings: general.serie_default_profile, movie_default_profile). */

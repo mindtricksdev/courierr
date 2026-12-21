@@ -11,6 +11,9 @@
 //                            one message for all of them. Never removed. A torrent outside the arrs' folders (added by
 //                            hand) is only ever told about
 // Anything else (downloading, seeding with nothing wrong, no video at all) is left alone.
+// Every Radarr and Sonarr instance Seerr knows counts (a 4K one too): a torrent in any instance's folder is the arrs',
+// imported means hardlinked into any instance's library. An instance that doesn't answer: nothing is told that round
+// (its torrents would look added by hand, its imports missing); a torrent with every video imported is still removed.
 import { statSync, readFileSync } from 'node:fs';
 import { saveJson, trimSlash as trim, inode } from './files.mjs';
 import { join, extname } from 'node:path';
@@ -27,11 +30,12 @@ export const NOT_IMPORTED_AFTER = 2 * 86400000;
 const under = (dir, folder) => dir === folder || dir.startsWith(`${folder}/`);
 
 /**
- * What to do with each torrent. `torrents`: the download client's (downloadclient.mjs); `folders`: the arrs' download folders; `stat(path)` →
- * fs.Stats or null; `library`: the library files' inodes (Set of "dev:ino"); `now` in ms.
- * Returns [{ torrent, action: 'remove' | 'report' | 'keep', why, outside, missing }].
+ * What to do with each torrent. `torrents`: the download client's (downloadclient.mjs); `folders`: the arrs' download
+ * folders (paths, or { dir, instance }); `stat(path)` → fs.Stats or null; `library`: the library files' inodes (Set of
+ * "dev:ino"); `now` in ms. Returns [{ torrent, action: 'remove' | 'report' | 'keep', why, outside, missing, instance }].
  */
-export function decide(torrents, { folders, stat, library, now }) {
+export function decide(torrents, { folders: given, stat, library, now }) {
+  const folders = given.map((f) => (typeof f === 'string' ? { dir: f } : f));
   // Every file of every torrent, by path and by inode: one seen in two torrents is shared (a cross-seed)
   const seen = new Map();
   const count = (k) => seen.set(k, (seen.get(k) ?? 0) + 1);
@@ -50,13 +54,14 @@ export function decide(torrents, { folders, stat, library, now }) {
   });
   return torrents.map((t) => {
     const dir = trim(t.folder);
-    const outside = !folders.some((f) => under(dir, f));
+    const owner = folders.filter((f) => under(dir, f.dir)).sort((a, b) => b.dir.length - a.dir.length)[0];
+    const outside = !owner;
     const videos = (t.files ?? []).filter((f) => VIDEO.has(extname(f.name).toLowerCase()) && !EXTRA.test(f.name)).map((f) => ({ path: join(dir, f.name), st: stat(join(dir, f.name)) }));
     const missing = videos.filter((v) => !v.st).length;
     const imported = videos.filter((v) => v.st && v.st.nlink > 1 && library.has(inode(v.st))).length;
     const complete = t.complete;
     const done = t.done || t.added || 0;
-    const base = { torrent: t, outside, missing, videos: videos.length };
+    const base = { torrent: t, outside, missing, videos: videos.length, ...(owner?.app ? { app: owner.app } : {}), ...(owner?.instance ? { instance: owner.instance } : {}) };
     if (!complete || !videos.length) return { ...base, action: 'keep', why: complete ? 'no video' : 'not complete' };
     if (imported === videos.length) {
       if (outside) return { ...base, action: 'keep', why: "imported, but not in Radarr's or Sonarr's folder" };
@@ -71,18 +76,23 @@ export function decide(torrents, { folders, stat, library, now }) {
 
 /** One message for the torrents never imported. `client`: its name (Transmission, qBittorrent). */
 export function reportNote(reports, now, client = 'the download client') {
-  const line = (d) => {
+  const reason = (d) => {
     const t = d.torrent;
-    const facts = [sayBytes(t.size), `finished ${duration((now - (t.done || t.added)) / 1000)} ago`];
-    if (d.missing) facts.push('its files are missing');
-    else if (d.why === 'partly imported') facts.push('only partly imported');
-    if (d.outside) facts.push('added by hand');
-    return `${t.name} (${facts.join(', ')})`;
+    const ago_ = `finished ${duration((now - (t.done || t.added)) / 1000)} ago`;
+    if (d.missing) return 'Its files are missing.';
+    if (d.why === 'partly imported') return `Only part of it is in the library, ${ago_}.`;
+    if (d.outside) return `Added by hand, ${ago_}.`;
+    return `Not in the library, ${ago_}.`;
+  };
+  // Where to import it: the instance whose folder it's in, else Radarr or Sonarr
+  const where = (list) => {
+    const apps = [...new Set(list.map((d) => d.app).filter(Boolean))];
+    return apps.length === 1 && list.every((d) => d.app) ? apps[0] : 'Radarr or Sonarr';
   };
   const one = reports.length === 1;
   return {
-    title: one ? `A download was never imported` : `${reports.length} downloads were never imported`,
-    message: `${one ? line(reports[0]) : reports.map((d) => `• ${line(d)}`).join('\n')}\n${one ? 'It is' : 'They are'} still in ${client}: import ${one ? 'it' : 'them'} in Radarr or Sonarr (Wanted → Manual Import), or remove ${one ? 'it' : 'them'} in ${client}.`,
+    title: one ? `${reports[0].torrent.name} was never imported` : `${reports.length} downloads were never imported`,
+    message: one ? `${reason(reports[0])} Import it in ${where(reports)}, or remove it from ${client}.` : `${reports.map((d) => `• ${d.torrent.name} (${sayBytes(d.torrent.size)}): ${reason(d).replace(/\.$/, '').replace(/^./, (c) => c.toLowerCase())}`).join('\n')}\nImport them in ${where(reports)}, or remove them from ${client}.`,
     icon: 'mdi:download-off',
     color: '#ff9800',
     tag: 'downloads_not_imported',
@@ -92,10 +102,11 @@ export function reportNote(reports, now, client = 'the download client') {
 }
 
 /**
- * { client() (downloadclient.mjs, or null: read at each round, so a change on the page applies), radarr, sonarr,
+ * { client() (downloadclient.mjs, or null: read at each round, so a change on the page applies), radarrs(), sonarrs()
+ *   (every instance; or radarr, sonarr: one each),
  *   notify, log, journal, file (downloads.json or null), now }. Returns { run(), runNow(), decisions(), start(), stop(), status() }.
  */
-export function downloadCleanup({ client, radarr, sonarr, notify, log, journal = null, file = null, now = () => Date.now(), stat = (p) => { try { return statSync(p); } catch { return null; } } }) {
+export function downloadCleanup({ client, radarr, sonarr, radarrs = () => (radarr ? [radarr] : []), sonarrs = () => (sonarr ? [sonarr] : []), notify, log, journal = null, file = null, now = () => Date.now(), stat = (p) => { try { return statSync(p); } catch { return null; } } }) {
   let state = { reported: [], removed: 0 };
   try {
     if (file) state = { ...state, ...JSON.parse(readFileSync(file, 'utf8')) };
@@ -116,23 +127,34 @@ export function downloadCleanup({ client, radarr, sonarr, notify, log, journal =
   let lastError = null;
   let last = { torrents: 0, notImported: 0, decisions: [], at: 0, client: null };
   let saidFolders = '';
+  let partial = null;
+  let saidPartial = null;
 
-  /** Radarr's and Sonarr's download folders in the client: their directory (Transmission), else their category's folder. */
-  async function folders(dc) {
+  /**
+   * Every instance's download folders in the client: their directory (Transmission), else their category's folder.
+   * Resolves to { folders: [{ dir, instance }], failed: [{ name, error }] }.
+   */
+  async function folders(dc, apps) {
     const out = [];
-    for (const [app, field] of [[radarr, 'movie'], [sonarr, 'tv']]) {
-      for (const c of (await app.get('/api/v3/downloadclient')) ?? []) {
-        if (c.implementation !== ARR_NAME[dc.type] || !c.enable) continue;
-        const v = (n) => c.fields?.find((x) => x.name === n)?.value;
-        const dir = trim(v(`${field}Directory`)) || (v(`${field}Category`) ? await dc.categoryFolder(v(`${field}Category`)) : '');
-        if (dir) out.push(dir);
+    const failed = [];
+    for (const [app, field, several] of apps) {
+      try {
+        for (const c of (await app.get('/api/v3/downloadclient')) ?? []) {
+          if (c.implementation !== ARR_NAME[dc.type] || !c.enable) continue;
+          const v = (n) => c.fields?.find((x) => x.name === n)?.value;
+          const dir = trim(v(`${field}Directory`)) || (v(`${field}Category`) ? await dc.categoryFolder(v(`${field}Category`)) : '');
+          if (dir) out.push({ dir, app: app.name, ...(several ? { instance: app.name } : {}) });
+        }
+      } catch (error) {
+        failed.push({ name: app.name, error: error.message });
       }
     }
-    for (const dir of out) if (!stat(dir) && !stat(dir.replace(/\/[^/]+$/, ''))) throw new Error(`${dc.name}'s download folder ${dir} isn't mounted in Courierr at that path`);
-    const said = out.join(', ');
-    if (said !== saidFolders) log(`downloads: Radarr's and Sonarr's torrents are in ${said || `no folder of their own (no category set in their ${dc.name} client): nothing is removed`}`);
-    saidFolders = said;
-    return out;
+    if (failed.length && failed.length === apps.length) throw new Error(failed.map((x) => x.error).join('; '));
+    for (const { dir } of out) if (!stat(dir) && !stat(dir.replace(/\/[^/]+$/, ''))) throw new Error(`${dc.name}'s download folder ${dir} isn't mounted in Courierr at that path`);
+    const said = [...new Set(out.map((f) => (f.instance ? `${f.dir} (${f.instance})` : f.dir)))].join(', ');
+    if (said !== saidFolders && !failed.length) log(`downloads: Radarr's and Sonarr's torrents are in ${said || `no folder of their own (no category set in their ${dc.name} client): nothing is removed`}`);
+    if (!failed.length) saidFolders = said;
+    return { folders: out, failed };
   }
 
   async function run() {
@@ -140,8 +162,18 @@ export function downloadCleanup({ client, radarr, sonarr, notify, log, journal =
     if (!dc) throw new Error('no download client set up (Settings → Connections)');
     // The library's files: read again at most every 30 minutes (one Sonarr call per show); a torrent imported meanwhile
     // is simply removed a round or two later
-    const [torrents, files] = await Promise.all([dc.torrents(), arrFiles({ radarr, sonarr }, { maxAge: 30 * 60000 })]);
-    const where = await folders(dc);
+    const rs = radarrs();
+    const ss = sonarrs();
+    const apps = [...rs.map((a) => [a, 'movie', rs.length > 1]), ...ss.map((a) => [a, 'tv', ss.length > 1])];
+    const [torrents, read] = await Promise.all([dc.torrents(), arrFiles({ radarrs: rs, sonarrs: ss }, { maxAge: 30 * 60000 })]);
+    if (read.failed.length && read.failed.length === apps.length) throw new Error(read.failed.map((x) => x.error).join('; '));
+    const files = read.files;
+    const { folders: where, failed: folderFailed } = await folders(dc, apps);
+    // An instance that didn't answer: its torrents look added by hand and its imports missing, so nothing is told
+    const down = [...new Set([...read.failed, ...folderFailed].map((x) => x.name))];
+    partial = down.length ? `${down.join(', ')} couldn't be read (${[...read.failed, ...folderFailed].map((x) => x.error).join('; ')}): nothing reported until ${down.length > 1 ? 'they answer' : 'it answers'}` : null;
+    if (partial && partial !== saidPartial) log(`downloads: ${partial}`);
+    saidPartial = partial;
     const library = new Set();
     for (const f of files) {
       const st = stat(f.path);
@@ -152,19 +184,19 @@ export function downloadCleanup({ client, radarr, sonarr, notify, log, journal =
       try {
         await dc.remove(d.torrent.id);
         state.removed++;
-        log(`downloads: removed "${d.torrent.name}" and its data from ${dc.name} (${sayBytes(d.torrent.size)}; imported, the library keeps its copy)`);
+        log(`${d.torrent.name}: removed from ${dc.name} with its data (${sayBytes(d.torrent.size)}), imported, the library keeps its copy`);
         d.done = 'removed';
-        journal?.add({ kind: 'downloads', subject: d.torrent.name, text: `${d.torrent.name}: torrent removed after import (${sayBytes(d.torrent.size)})` });
+        journal?.add({ kind: 'downloads', subject: d.torrent.name, text: `${d.torrent.name}: removed from ${dc.name} after import (${sayBytes(d.torrent.size)})` });
       } catch (error) {
-        log(`downloads: couldn't remove "${d.torrent.name}" (${error.message})`);
+        log(`${d.torrent.name}: couldn't be removed from ${dc.name} (${error.message})`);
       }
     }
-    const reports = decisions.filter((x) => x.action === 'report');
+    const reports = partial ? [] : decisions.filter((x) => x.action === 'report');
     const fresh = reports.filter((d) => !state.reported.includes(d.torrent.id));
     if (fresh.length) {
       for (const d of fresh) {
-        log(`downloads: "${d.torrent.name}" ${d.why}${d.outside ? ' (added by hand: never removed)' : ''}: told`);
-        journal?.add({ kind: 'downloads', level: 'warn', subject: d.torrent.name, text: `${d.torrent.name}: ${d.why}${d.outside ? ' (added by hand)' : ''}` });
+        log(`${d.torrent.name}: ${d.why}${d.outside ? ', added by hand (never removed)' : ''}, told`);
+        journal?.add({ kind: 'downloads', level: 'warn', subject: d.torrent.name, text: `${d.torrent.name}: ${d.why}${d.outside ? ', added by hand' : ''}` });
       }
       await notify(reportNote(fresh, now(), dc.name));
     }
@@ -172,7 +204,7 @@ export function downloadCleanup({ client, radarr, sonarr, notify, log, journal =
     const have = new Set(torrents.map((t) => t.id));
     state.reported = [...new Set([...state.reported, ...fresh.map((d) => d.torrent.id)])].filter((h) => have.has(h));
     save();
-    last = { client: dc.name, torrents: torrents.length, notImported: reports.length, at: now(), decisions: decisions.map((d) => ({ name: d.torrent.name, size: d.torrent.size ?? 0, state: d.torrent.state, complete: d.torrent.complete, finished: d.torrent.done ? new Date(d.torrent.done).toISOString() : null, folder: d.torrent.folder, action: d.done ?? d.action, why: d.why, outside: d.outside, missing: d.missing })) };
+    last = { client: dc.name, torrents: torrents.length, notImported: reports.length, at: now(), decisions: decisions.map((d) => ({ name: d.torrent.name, size: d.torrent.size ?? 0, state: d.torrent.state, complete: d.torrent.complete, finished: d.torrent.done ? new Date(d.torrent.done).toISOString() : null, folder: d.torrent.folder, ...(d.instance ? { instance: d.instance } : {}), action: d.done ?? (partial && d.action === 'report' ? 'keep' : d.action), why: partial && d.action === 'report' ? `${d.why} (not told: ${partial.split(' couldn')[0]} didn't answer)` : d.why, outside: d.outside, missing: d.missing })) };
     return decisions;
   }
 
@@ -204,6 +236,6 @@ export function downloadCleanup({ client, radarr, sonarr, notify, log, journal =
       clearTimeout(first);
       clearInterval(timer);
     },
-    status: () => ({ client: last.client, removed: state.removed, torrents: last.torrents, notImported: last.notImported, lastOk, problem: lastError ? `downloads: ${lastError}` : null }),
+    status: () => ({ client: last.client, removed: state.removed, torrents: last.torrents, notImported: last.notImported, lastOk, problem: lastError ? `downloads: ${lastError}` : partial ? `downloads: ${partial}` : null }),
   };
 }

@@ -47,13 +47,12 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event
     const look = (icon, color, tag) => ({ icon, color, tag, group: 'jellyseerr', channel: 'Media requests', image: ev.image, ...(mediaUrl ? { actions: [{ action: 'URI', title: 'View', uri: mediaUrl }] } : {}) });
     const logbook = (message) => ({ name: 'Seerr', message, entity_id: 'sensor.arr_status' });
     const facts = { subject: ev.subject, media_type: ev.mediaType, tmdb: ev.tmdb, tvdb: ev.tvdb, message: ev.message, image: ev.image, url: mediaUrl };
-    const kind = ev.mediaType === 'tv' ? 'show' : 'movie';
     const arr = ev.mediaType === 'tv' ? 'Sonarr' : 'Radarr';
     let note;
     if (ev.type === 'MEDIA_AUTO_APPROVED') {
       note = {
         title: `${ev.subject} was requested`,
-        message: `${ev.username || 'Someone'} asked for this ${kind}. It was approved automatically.`,
+        message: `Requested by ${ev.username || 'someone'}, approved automatically.`,
         ...look('mdi:download-circle', '#4CAF50', 'jellyseerr_approved'),
         logbook: logbook(`${titleCase(ev.mediaType)} '${ev.subject}' requested by ${ev.username}`),
       };
@@ -73,7 +72,7 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event
     } else if (ev.type === 'MEDIA_FAILED') {
       note = {
         title: `The request for ${ev.subject} failed`,
-        message: `Seerr couldn't hand it to ${arr}. Try requesting it again, or check ${arr}.`,
+        message: `${arr} didn't take it. Request it again, or check ${arr}.`,
         ...look('mdi:alert-circle', '#F44336', 'jellyseerr_failed'),
       };
     } else {
@@ -81,7 +80,7 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event
       const said = ev.message.trim();
       note = {
         title: `${ev.reporter || 'Someone'} reported ${what} with ${ev.subject}`,
-        message: said ? `"${said}"` : `No details given. See the issue in Seerr.`,
+        message: said ? `"${said}"` : 'No details given.',
         ...look('mdi:alert-octagon', '#FF9800', 'jellyseerr_issue'),
       };
     }

@@ -18,12 +18,13 @@ import { libraryIndex } from './library.mjs';
 import { deletions } from './deletion.mjs';
 import { seerrEvents } from './seerr.mjs';
 import { seerrPoller } from './seerr-poll.mjs';
+import { seerrKeyFrom } from './discover.mjs';
 
 const [command, ...args] = process.argv.slice(2);
 const cfg = readConfig();
 const log = (line) => console.log(line);
 // The connections as Courierr uses them (settings.json and the environment); never written from here
-const conn = settingsStore({ file: join(cfg.dataDir, 'settings.json'), overrides: cfg.overrides, readOnly: true, log }).connections();
+const conn = settingsStore({ file: join(cfg.dataDir, 'settings.json'), overrides: cfg.overrides, readOnly: true, log, seerrKey: () => seerrKeyFrom(cfg.seerrSettings) }).connections();
 const svc = services({ seerr: conn.seerr, log });
 const { notify, event } = outbox({ publish: () => {}, log, notify: false });
 
@@ -31,9 +32,17 @@ if (command === 'status') {
   console.log(readFileSync(join(cfg.dataDir, 'status.json'), 'utf8'));
 } else if (command === 'services') {
   await svc.refresh();
-  for (const [name, app, path] of [['Radarr', svc.radarr, '/api/v3/system/status'], ['Sonarr', svc.sonarr, '/api/v3/system/status'], ['Jellyfin', svc.jellyfin, '/System/Info'], ['Seerr', svc.seerr, '/api/v1/status']]) {
-    const r = await app.get(path).then((b) => `answers (version ${b.version ?? b.Version})`, (e) => e.message);
-    console.log(`${name}: ${name === 'Seerr' ? (conn.seerr?.url ?? 'not set up') : (svc.current()[name.toLowerCase()]?.base ?? 'not set up in Seerr')}: ${r}`);
+  const arrs = (kind, list) => {
+    try {
+      const l = list();
+      return l.length ? l.map((a) => [a.name, a, '/api/v3/system/status', a.base]) : [[kind, null, null, 'not set up in Seerr']];
+    } catch (error) {
+      return [[kind, null, null, error.message]];
+    }
+  };
+  for (const [name, app, path, where] of [...arrs('Radarr', svc.radarrs), ...arrs('Sonarr', svc.sonarrs), ['Jellyfin', svc.jellyfin, '/System/Info', svc.current().jellyfin?.base ?? 'not set up in Seerr'], ['Seerr', svc.seerr, '/api/v1/status', conn.seerr?.url ?? 'not set up']]) {
+    const r = app ? await app.get(path).then((b) => `answers (version ${b.version ?? b.Version})`, (e) => e.message) : '';
+    console.log(`${name}: ${where}${r ? `: ${r}` : ''}`);
   }
 } else if (command === 'deletion' && args[0]) {
   await svc.refresh();
@@ -43,7 +52,7 @@ if (command === 'status') {
   if (!it) throw new Error(`no item ${args[0]} in Jellyfin's library`);
   const items = it.type === 'Series' ? library.all().filter((r) => r.id === it.id || r.seriesId === it.id) : it.type === 'Season' ? library.all().filter((r) => r.id === it.id || (r.type === 'Episode' && r.seriesId === it.seriesId && r.season === it.season)) : [it];
   log(`as if Jellyfin had dropped ${items.length} item${items.length > 1 ? 's' : ''} (${it.type} "${it.name}"), cleanup on, nothing removed:`);
-  const d = deletions({ radarr: svc.radarr, sonarr: svc.sonarr, seerr: svc.seerr, library: { ...library, all: () => library.all().filter((r) => !items.includes(r)), refresh: async () => {} }, notify, event, log, cleanup: true, dryRun: true, settleMs: 0 });
+  const d = deletions({ radarrs: svc.radarrs, sonarrs: svc.sonarrs, seerr: svc.seerr, library: { ...library, all: () => library.all().filter((r) => !items.includes(r)), refresh: async () => {} }, notify, event, log, cleanup: true, dryRun: true, settleMs: 0 });
   await d.handle(items, { test: true });
 } else if (command === 'seerr' && args[0]) {
   await svc.refresh();
@@ -60,10 +69,12 @@ if (command === 'status') {
   const { bazarrApi } = await import('./bazarr.mjs');
   const { arrFiles } = await import('./media.mjs');
   const { trimmer } = await import('./tracks.mjs');
-  const f = (await arrFiles({ radarr: svc.radarr, sonarr: svc.sonarr })).find((x) => x.path === args[0]);
+  const read = await arrFiles({ radarrs: svc.radarrs(), sonarrs: svc.sonarrs() });
+  for (const x of read.failed) log(`${x.name} couldn't be read (${x.error})`);
+  const f = read.files.find((x) => x.path === args[0]);
   if (!f) throw new Error(`${args[0]} isn't a file Radarr or Sonarr has`);
   // The trimmer's own choice, nothing written
-  const t = trimmer({ radarr: svc.radarr, sonarr: svc.sonarr, jellyfin: svc.jellyfin, bazarr: bazarrApi({ ...conn.bazarr, configFile: cfg.bazarrConfig }), notify, log });
+  const t = trimmer({ radarrs: svc.radarrs, sonarrs: svc.sonarrs, jellyfin: svc.jellyfin, bazarr: bazarrApi({ ...conn.bazarr, configFile: cfg.bazarrConfig }), notify, log });
   await t.refresh();
   const p = await t.plan(f);
   if (!p.profile) throw new Error(`${f.title} has no Bazarr language profile: nothing would be done`);

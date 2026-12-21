@@ -232,15 +232,32 @@ function renderLogin(message = '', note = '') {
 }
 
 // ---- Activity
-const KIND = { tracks: ['tracks', 'Tracks'], downloads: ['downloads', 'Downloads'], subtitles: ['subtitles', 'Subtitles'], jellyseerr: ['request', 'Requests'], jellyfin_deleted: ['trash', 'Deleted'], jellyfin: ['tv', 'Jellyfin'], jellyfin_leaving: ['warning', 'Leaving soon'], jellyfin_security: ['shield', 'Security'], library_upkeep: ['library', 'Library'] };
+const KIND = { tracks: ['tracks', 'Unused languages'], downloads: ['downloads', 'Downloads'], subtitles: ['subtitles', 'Subtitles'], jellyseerr: ['request', 'Requests'], jellyfin_deleted: ['trash', 'Deleted'], jellyfin: ['tv', 'Jellyfin'], jellyfin_leaving: ['warning', 'Leaving soon'], jellyfin_security: ['shield', 'Security'], library_upkeep: ['library', 'Library'] };
 function kindCell(e) {
   const [ic, label] = KIND[e.kind] ?? ['bell', e.kind];
   const cls = e.level === 'error' ? 'error' : e.level === 'warn' ? 'warning' : '';
   return `<span class="status-icon ${cls}" title="${esc(label)}">${icon(ic)}</span>`;
 }
+const LANGS = (() => {
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'language' });
+  } catch {
+    return null;
+  }
+})();
+/** A language's name from its code ("rus" → "Russian"). */
+function langName(c) {
+  if (!c || c === 'untagged') return 'untagged';
+  try {
+    return LANGS?.of(c) ?? c;
+  } catch {
+    return c;
+  }
+}
+
 function passBlock(pass, tracksOn, waiting = 0) {
-  if (!tracksOn) return '<p class="muted">Tracks follow Bazarr’s languages is off (Settings → Features).</p>';
-  if (!pass) return '<p class="muted">The first pass starts in a moment.</p>';
+  if (!tracksOn) return '<p class="muted">Remove unused languages is off (Settings → Features).</p>';
+  if (!pass) return '<p class="muted">The first run starts in a moment.</p>';
   const pct = pass.of ? Math.round((pass.at / pass.of) * 100) : 0;
   const lines = [`${pass.at} of ${pass.of} files looked at`, pass.running ? `started ${ago(pass.since)}` : pass.done ? `finished ${ago(pass.done)}` : '', pass.eta ? `about ${inTime(pass.eta).replace('in ', '')} to go` : '', waiting ? `${plural(waiting, 'file')} waiting: still seeding` : ''].filter(Boolean);
   return `<div class="progress" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><div class="bar" style="width:${pct}%"></div><div class="txt">${pct}%</div></div><div class="small muted">${esc(lines.join(' · '))}</div>`;
@@ -251,7 +268,7 @@ async function activityPage(el) {
   state.status = status;
   // Needs a look: deletions held for a person, and the health warnings that point at a page
   const look = [
-    ...held.map((h) => `<tr><td style="width:36px"><span class="status-icon error">${icon('trash')}</span></td><td><b>${esc(h.names)}</b><div class="small muted">Deleted in Jellyfin; held, not removed from ${h.kind === 'movie' ? 'Radarr' : 'Sonarr'}: too many deletions at once. Confirm only if that was you.</div></td><td class="num nowrap"><button class="btn primary" data-confirm="${esc(h.id)}">Confirm</button> <button class="btn" data-dismiss="${esc(h.id)}">Keep</button></td></tr>`),
+    ...held.map((h) => `<tr><td style="width:36px"><span class="status-icon error">${icon('trash')}</span></td><td><b>${esc(h.names)}</b><div class="small muted">Deleted in Jellyfin, held: many deletions at once. Confirm only if you deleted it.</div></td><td class="num nowrap"><button class="btn primary" data-confirm="${esc(h.id)}">Confirm</button> <button class="btn" data-dismiss="${esc(h.id)}">Keep</button></td></tr>`),
     ...status.health.filter((x) => x.source !== 'Deletions' && x.level !== 'notice').map((x) => `<tr><td style="width:36px"><span class="status-icon ${x.level === 'error' ? 'error' : 'warning'}">${icon(x.level === 'error' ? 'error' : 'warning')}</span></td><td colspan="2">${esc(x.message)}</td></tr>`),
   ].join('');
   const t = status.jobs.tracks;
@@ -260,8 +277,8 @@ async function activityPage(el) {
   el.innerHTML = `
     ${look ? `<div class="section"><div class="legend">Needs a look</div><table><tbody>${look}</tbody></table></div>` : ''}
     <div class="section"><div class="legend">Queue</div>
-      <h3 style="margin:0 0 4px;font-size:15px">Library pass</h3>${passBlock(t?.pass, !!t, t?.waiting)}
-      ${t ? `<p class="small muted" style="margin-top:10px">${t.trimmed ? `${plural(t.trimmed, 'file')} trimmed so far, ${size(t.freed)} freed.` : 'Nothing trimmed yet.'}${t.next ? ` Next pass ${inTime(t.next)}.` : ''}</p>` : ''}
+      <h3 style="margin:0 0 4px;font-size:15px">Unused languages</h3>${passBlock(t?.pass, !!t, t?.waiting)}
+      ${t ? `<p class="small muted" style="margin-top:10px">${t.trimmed ? `${plural(t.trimmed, 'file')} cleaned up so far, ${size(t.freed)} freed.` : 'Nothing removed yet.'}${t.next ? ` Next run ${inTime(t.next)}.` : ''}</p>` : ''}
       ${d ? `<p class="small muted">Downloads: ${plural(d.torrents, 'torrent')} in ${esc(d.client ?? 'the download client')}, ${d.removed} removed after import so far${d.notImported ? `, <b>${d.notImported} never imported</b> (Downloads)` : ''}.</p>` : ''}
     </div>
     <div class="section"><div class="legend">History</div>
@@ -287,12 +304,13 @@ async function activityPage(el) {
 
 // ---- Library
 async function libraryPage(el) {
-  toolbar([{ id: 'refresh', icon: 'refresh', label: 'Refresh', run: () => show() }, '|', { id: 'pass', icon: 'play', label: 'Run pass', title: 'Look at the library’s tracks now', run: () => runTask('library-pass') }]);
+  toolbar([{ id: 'refresh', icon: 'refresh', label: 'Refresh', run: () => show() }, '|', { id: 'pass', icon: 'play', label: 'Run now', title: 'Look for unused languages now', run: () => runTask('library-pass') }]);
   const lib = await api('/library');
   const freed = lib.trimmed.reduce((n, f) => n + (f.freed || 0), 0);
   const groups = new Map();
   for (const f of lib.trimmed) {
-    const g = groups.get(f.title) ?? { title: f.title, kind: f.kind, files: [], freed: 0, audio: new Set(), subs: new Set(), keptA: new Set(), keptS: new Set(), at: '' };
+    const key = `${f.title}\u0000${f.instance ?? ''}`;
+    const g = groups.get(key) ?? { title: f.title, kind: f.kind, instance: f.instance, files: [], freed: 0, audio: new Set(), subs: new Set(), keptA: new Set(), keptS: new Set(), at: '' };
     g.files.push(f);
     g.freed += f.freed || 0;
     f.dropped.audio.forEach((x) => g.audio.add(x));
@@ -300,29 +318,29 @@ async function libraryPage(el) {
     f.kept?.audio?.forEach((x) => g.keptA.add(x));
     f.kept?.subtitle?.forEach((x) => g.keptS.add(x));
     if (f.at > g.at) g.at = f.at;
-    groups.set(f.title, g);
+    groups.set(key, g);
   }
-  const labels = (set, cls) => [...set].map((x) => `<span class="label ${cls}">${esc(x)}</span>`).join('');
+  const labels = (set, cls) => [...set].map((x) => `<span class="label ${cls}" title="${esc(x)}">${esc(langName(x))}</span>`).join('');
   const rows = [...groups.values()].sort((a, b) => (a.at < b.at ? 1 : -1)).map((g) => `
-    <tr><td><b>${esc(g.title)}</b> <span class="label ghost">${g.kind === 'movie' ? 'Movie' : 'Series'}</span>
+    <tr><td><b>${esc(g.title)}</b> <span class="label ghost">${g.kind === 'movie' ? 'Movie' : 'Series'}</span>${g.instance ? ` <span class="label ghost">${esc(g.instance)}</span>` : ''}
       <details class="small muted"><summary>${plural(g.files.length, 'file')}</summary>${g.files.map((f) => `<div>${esc(f.path.split('/').pop())}: ${size(f.freed)}</div>`).join('')}</details></td>
       <td class="hide-phone">${g.audio.size ? `<div>Audio ${labels(g.audio, 'danger')}</div>` : ''}${g.subs.size ? `<div>Subtitles ${labels(g.subs, 'warning')}</div>` : ''}</td>
       <td class="hide-phone">${g.keptA.size ? `<div>Audio ${labels(g.keptA, 'success')}</div>` : ''}${g.keptS.size ? `<div>Subtitles ${labels(g.keptS, 'success')}</div>` : ''}</td>
       <td class="num">${size(g.freed)}</td><td class="nowrap small muted hide-phone">${esc(ago(g.at))}</td></tr>`).join('');
-  const failed = lib.failed.map((f) => `<tr><td><b>${esc(f.title ?? '')}</b><div class="small muted">${esc(f.path.split('/').pop())}</div></td><td>${esc(f.why)}</td><td class="nowrap small muted">${esc(ago(f.at))}</td></tr>`).join('');
+  const failed = lib.failed.map((f) => `<tr><td><b>${esc(f.title ?? '')}</b>${f.instance ? ` <span class="label ghost">${esc(f.instance)}</span>` : ''}<div class="small muted">${esc(f.path.split('/').pop())}</div></td><td title="${esc(f.why)}">${esc(f.reason ?? f.why)}</td><td class="nowrap small muted">${esc(ago(f.at))}</td></tr>`).join('');
   el.innerHTML = `
     <div class="stats">
-      <div class="stat"><div class="n">${lib.pass?.trimmed ?? lib.trimmed.length}</div><div class="t">Files trimmed</div></div>
+      <div class="stat"><div class="n">${lib.pass?.trimmed ?? lib.trimmed.length}</div><div class="t">Files cleaned up</div></div>
       <div class="stat"><div class="n">${size(lib.pass?.freed ?? freed)}</div><div class="t">Space freed</div></div>
-      <div class="stat" style="border-left-color:${lib.failed.length ? 'var(--warning)' : 'var(--accent)'}"><div class="n">${lib.failed.length}</div><div class="t">Couldn’t be trimmed</div></div>
-      <div class="stat"><div class="n">${lib.pass ? `${lib.pass.pass?.at ?? 0}/${lib.pass.pass?.of ?? 0}` : 'off'}</div><div class="t">Library pass</div></div>
+      <div class="stat" style="border-left-color:${lib.failed.length ? 'var(--warning)' : 'var(--accent)'}"><div class="n">${lib.failed.length}</div><div class="t">Skipped</div></div>
+      <div class="stat"><div class="n">${lib.pass ? `${lib.pass.pass?.at ?? 0}/${lib.pass.pass?.of ?? 0}` : 'off'}</div><div class="t">Library run</div></div>
     </div>
-    <div class="section"><div class="legend">Library pass</div>${passBlock(lib.pass?.pass, lib.on, lib.pass?.waiting)}</div>
-    <div class="section"><div class="legend">Trimmed</div>
-      <p class="small muted">Each file keeps the subtitles in its Bazarr profile’s languages and the audio in the original language plus those. Red: audio dropped; orange: subtitles dropped; green: kept.${(lib.pass?.trimmed ?? 0) > lib.trimmed.length ? ` ${lib.pass.trimmed - lib.trimmed.length} trimmed earlier are counted above, not listed.` : ''}</p>
-      ${rows ? `<table><thead><tr><th>Title</th><th class="hide-phone">Dropped</th><th class="hide-phone">Kept</th><th class="num">Freed</th><th class="hide-phone">When</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="empty">Nothing trimmed yet.</div>'}
+    <div class="section"><div class="legend">Library run</div>${passBlock(lib.pass?.pass, lib.on, lib.pass?.waiting)}</div>
+    <div class="section"><div class="legend">Cleaned up</div>
+      <p class="small muted">Red: audio removed; orange: subtitles removed; green: kept.${(lib.pass?.trimmed ?? 0) > lib.trimmed.length ? ` ${lib.pass.trimmed - lib.trimmed.length} earlier ones are counted above, not listed.` : ''}</p>
+      ${rows ? `<table><thead><tr><th>Title</th><th class="hide-phone">Removed</th><th class="hide-phone">Kept</th><th class="num">Freed</th><th class="hide-phone">When</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="empty">Nothing removed yet.</div>'}
     </div>
-    ${failed ? `<div class="section"><div class="legend">Couldn’t be trimmed</div><p class="small muted">Left exactly as they were. Each is tried again once the file changes (an upgrade).</p><table><thead><tr><th>File</th><th>Why</th><th>When</th></tr></thead><tbody>${failed}</tbody></table></div>` : ''}`;
+    ${failed ? `<div class="section"><div class="legend">Skipped</div><p class="small muted">Tried again once the file changes (an upgrade).</p><table><thead><tr><th>File</th><th>Why</th><th>When</th></tr></thead><tbody>${failed}</tbody></table></div>` : ''}`;
 }
 
 // ---- Downloads
@@ -334,7 +352,7 @@ async function downloadsPage(el) {
   const rows = d.torrents.map((t) => {
     const [cls, label] = DECISION[t.action] ?? ['ghost', t.action];
     const st = STATES[t.state] ?? t.state ?? '';
-    return `<tr><td><b>${esc(t.name)}</b><div class="small muted">${esc(t.folder)}${t.outside ? ' · added by hand' : ''}</div></td><td class="num hide-phone">${size(t.size)}</td><td class="hide-phone">${esc(st)}</td><td><span class="label ${cls}">${label}</span>${t.why && t.why.toLowerCase() !== label.toLowerCase() ? `<div class="small muted">${esc(t.why)}</div>` : ''}</td></tr>`;
+    return `<tr><td><b>${esc(t.name)}</b><div class="small muted">${esc(t.folder)}${t.instance ? ` · ${esc(t.instance)}` : ''}${t.outside ? ' · added by hand' : ''}</div></td><td class="num hide-phone">${size(t.size)}</td><td class="hide-phone">${esc(st)}</td><td><span class="label ${cls}">${label}</span>${t.why && t.why.toLowerCase() !== label.toLowerCase() ? `<div class="small muted">${esc(t.why)}</div>` : ''}</td></tr>`;
   }).join('');
   const hist = d.history.map((e) => `<tr><td style="width:36px">${kindCell(e)}</td><td>${esc(e.text)}</td><td class="nowrap small muted">${esc(ago(e.at))}</td></tr>`).join('');
   el.innerHTML = `
@@ -444,13 +462,13 @@ async function generalPage(el) {
 const CONN = {
   seerr: { title: 'Seerr', help: 'Everything else is found through Seerr: Radarr, Sonarr and Jellyfin (their addresses and API keys) come from its own settings, and you sign in with Jellyfin.', fields: [
     { name: 'url', label: 'URL', placeholder: 'http://seerr:5055', help: 'As Courierr reaches it (on the same Docker network: the container’s name).' },
-    { name: 'apiKey', label: 'API Key', secret: true, help: 'Seerr → Settings → General → API Key.' },
+    { name: 'apiKey', label: 'API Key', secret: true, help: 'Seerr → Settings → General → API Key. Empty: read from Seerr’s settings.json (mount Seerr’s config folder at /seerr, read-only), so a new key is followed.' },
   ] },
   bazarr: { title: 'Bazarr', help: 'Its language profiles decide which tracks a file keeps and which subtitles Jellyfin prefers.', fields: [
     { name: 'url', label: 'URL', placeholder: 'http://bazarr:6767' },
     { name: 'apiKey', label: 'API Key', secret: true, help: 'Empty: read from Bazarr’s config.yaml (mount its folder at /bazarr, read-only), so a new key is followed.' },
   ] },
-  downloadClient: { title: 'Download Client', help: 'The client Radarr and Sonarr download with: for cleaning up finished downloads, and so a file still seeding isn’t trimmed. Transmission and qBittorrent work today. Radarr’s and Sonarr’s own settings can’t be reused: they hide the password.', fields: [
+  downloadClient: { title: 'Download Client', help: 'The client Radarr and Sonarr download with: for cleaning up finished downloads, and so a file still seeding isn’t touched. Transmission and qBittorrent work today. Radarr’s and Sonarr’s own settings can’t be reused: they hide the password.', fields: [
     { name: 'type', label: 'Client', select: true },
     { name: 'url', label: 'URL', placeholder: 'http://transmission:9091 or http://qbittorrent:8080' },
     { name: 'username', label: 'Username' },
@@ -497,7 +515,7 @@ async function connectionsPage(el) {
   toolbar([{ id: 'refresh', icon: 'refresh', label: 'Refresh', run: () => show() }]);
   const [status, s] = await Promise.all([api('/status'), api('/settings')]);
   const FROM = { Seerr: 'Below', Jellyfin: 'Seerr’s settings', Sonarr: 'Seerr’s settings', Radarr: 'Seerr’s settings', Bazarr: 'Below', MQTT: 'Below' };
-  const rows = status.connections.map((c) => `<tr><td style="width:30px"><span class="status-icon ${c.configured ? (c.ok ? 'ok' : 'error') : ''}">${icon(c.configured ? (c.ok ? 'ok' : 'error') : 'info')}</span></td><td><b>${esc(c.name)}</b>${c.version ? ` <span class="muted small">${esc(c.version)}</span>` : ''}<div class="small muted">${c.configured ? esc(c.where ?? '') : 'not set up'}</div></td><td class="hide-phone small">${esc(FROM[c.name] ?? 'Below')}</td><td class="small">${c.configured ? (c.ok ? '<span class="label success">Connected</span>' : `<span class="label danger">Failing</span> ${esc(c.detail)}`) : '<span class="label ghost">Not set up</span>'}</td></tr>`).join('');
+  const rows = status.connections.map((c) => `<tr><td style="width:30px"><span class="status-icon ${c.configured ? (c.ok ? 'ok' : 'error') : ''}">${icon(c.configured ? (c.ok ? 'ok' : 'error') : 'info')}</span></td><td><b>${esc(c.name)}</b>${c.version ? ` <span class="muted small">${esc(c.version)}</span>` : ''}<div class="small muted">${c.configured ? esc(c.where ?? '') : 'not set up'}</div></td><td class="hide-phone small">${esc(c.fromSeerr ? 'Seerr’s settings' : (FROM[c.name] ?? 'Below'))}</td><td class="small">${c.configured ? (c.ok ? '<span class="label success">Connected</span>' : `<span class="label danger">Failing</span> ${esc(c.detail)}`) : '<span class="label ghost">Not set up</span>'}</td></tr>`).join('');
   el.innerHTML = `
     <div class="section"><div class="legend">Apps</div>
       <p class="small muted">Where Courierr finds each app. Radarr, Sonarr and Jellyfin are read from Seerr’s own settings; the others are set below, or in Courierr’s environment (README, “Settings”), which then locks them here. No key is ever shown.</p>
@@ -543,9 +561,56 @@ function renderSetup(message = '') {
     e.preventDefault();
     const token = new FormData(e.target).get('token').trim();
     try {
-      setupSteps(token, await api('/setup/check', { method: 'POST', body: { token } }));
+      const s = await api('/setup/check', { method: 'POST', body: { token } });
+      // Something answered on the usual names: one step to confirm it; else the forms
+      if (Object.values(s.found ?? {}).some(Boolean)) setupFound(token, s);
+      else setupSteps(token, s);
     } catch (error) {
       document.getElementById('err').textContent = error.message;
+    }
+  };
+}
+
+// What answered on the usual names (discover.mjs), to confirm in one step: only what's missing is asked
+function setupFound(token, s) {
+  const f = s.found ?? {};
+  const NAMES = { seerr: 'Seerr', bazarr: 'Bazarr', downloadClient: 'Download client', mqtt: 'MQTT' };
+  const input = (id, label, { secret = false, placeholder = '' } = {}) => `<div class="form-group"><label for="${id}">${label}</label><div><input type="${secret ? 'password' : 'text'}" id="${id}" placeholder="${esc(placeholder)}" autocomplete="${secret ? 'new-password' : 'off'}"></div></div>`;
+  const row = (k, what, asks = '', optional = true) => `<div class="section"><div class="legend">${optional ? `<label style="display:inline-flex;gap:8px;align-items:center"><input type="checkbox" id="use-${k}" checked> ${NAMES[k]}</label>` : NAMES[k]}</div><p class="small muted">${what}</p>${asks}</div>`;
+  const parts = [];
+  const set = (k) => allLocked(s, k) || (k === 'seerr' ? !!s.seerr?.url : !!s[k]);
+  if (set('seerr')) parts.push(row('seerr', 'Already set (the environment or a saved value).', '', false));
+  else if (f.seerr) parts.push(row('seerr', `Found at <b>${esc(f.seerr.url)}</b>${f.seerr.version ? ` (version ${esc(f.seerr.version)})` : ''}.${s.keyFiles?.seerr ? ' Its API key is read from its settings.json.' : ''}`, s.keyFiles?.seerr ? '' : input('lg-seerr-key', 'API Key', { secret: true, placeholder: 'Seerr → Settings → General' }), false));
+  else parts.push(row('seerr', 'Not found on the usual names.', `${input('lg-seerr-url', 'URL', { placeholder: 'http://seerr:5055' })}${s.keyFiles?.seerr ? '' : input('lg-seerr-key', 'API Key', { secret: true, placeholder: 'Seerr → Settings → General' })}`, false));
+  if (f.bazarr) parts.push(row('bazarr', `Found at <b>${esc(f.bazarr.url)}</b>.${f.bazarr.keyFromFile ? ' Its API key is read from its config.yaml.' : ''}`, f.bazarr.keyFromFile ? '' : input('lg-bazarr-key', 'API Key', { secret: true, placeholder: 'Bazarr → Settings → General' })));
+  if (f.downloadClient) parts.push(row('downloadClient', `${esc(s.clientTypes[f.downloadClient.type] ?? f.downloadClient.type)} found at <b>${esc(f.downloadClient.url)}</b>.`, f.downloadClient.needsLogin ? input('lg-dc-user', 'Username') + input('lg-dc-pass', 'Password', { secret: true }) : ''));
+  if (f.mqtt) parts.push(row('mqtt', `A broker found at <b>${esc(f.mqtt.url.replace(/^mqtt:\/\//, ''))}</b>.`, f.mqtt.needsLogin ? input('lg-mqtt-user', 'Username') + input('lg-mqtt-pass', 'Password', { secret: true }) : ''));
+  const missing = Object.keys(NAMES).filter((k) => k !== 'seerr' && !f[k] && !set(k)).map((k) => NAMES[k]);
+  $app.innerHTML = `<div class="login"><div class="panel wide"><div class="top"><img src="/logo.svg" alt="Courierr logo"><span>Found on your network</span></div><div class="steps">
+    ${parts.join('')}
+    ${missing.length ? `<p class="small muted">Not found: ${esc(missing.join(', '))}. Add ${missing.length > 1 ? 'them' : 'it'} later in Settings → Connections if you use ${missing.length > 1 ? 'them' : 'it'}.</p>` : ''}
+    <div class="actions"><button class="btn" id="manual">Set up by hand</button><button class="btn primary" id="good">Looks good</button></div></div></div></div>`;
+  const val = (id) => document.getElementById(id)?.value ?? '';
+  const used = (k) => document.getElementById(`use-${k}`)?.checked !== false;
+  document.getElementById('manual').onclick = () => {
+    // The forms, filled with what was found
+    if (f.seerr && !set('seerr')) s.seerr = { ...(s.seerr ?? {}), url: f.seerr.url };
+    if (f.bazarr) s.bazarr = { ...(s.bazarr ?? {}), url: f.bazarr.url };
+    if (f.downloadClient) s.downloadClient = { ...(s.downloadClient ?? {}), type: f.downloadClient.type, url: f.downloadClient.url };
+    if (f.mqtt) s.mqtt = { ...(s.mqtt ?? {}), url: f.mqtt.url };
+    setupSteps(token, s);
+  };
+  document.getElementById('good').onclick = async () => {
+    const body = { token };
+    if (!set('seerr')) body.seerr = { url: f.seerr?.url ?? val('lg-seerr-url'), apiKey: val('lg-seerr-key') };
+    if (f.bazarr && used('bazarr')) body.bazarr = { url: f.bazarr.url, apiKey: val('lg-bazarr-key') };
+    if (f.downloadClient && used('downloadClient')) body.downloadClient = { type: f.downloadClient.type, url: f.downloadClient.url, username: val('lg-dc-user'), password: val('lg-dc-pass') };
+    if (f.mqtt && used('mqtt')) body.mqtt = { url: f.mqtt.url, username: val('lg-mqtt-user'), password: val('lg-mqtt-pass') };
+    try {
+      await api('/setup', { method: 'POST', body });
+      renderLogin('', 'Courierr is set up. Sign in with a Jellyfin administrator account.');
+    } catch (error) {
+      toast(error.message, 'error');
     }
   };
 }

@@ -47,7 +47,7 @@ function leavingSoon(it) {
   const title = it.type === 'Movie' ? `${it.name} is leaving soon` : `${show}${it.season != null ? ` season ${it.season}` : ''} is leaving soon`;
   return {
     title,
-    message: `It will be deleted in about ${duration(14 * 86400)} unless someone watches it. To keep it, tag it janitorr_keep in ${it.type === 'Movie' ? 'Radarr' : 'Sonarr'}.`,
+    message: `Deleted in about ${duration(14 * 86400)} unless someone watches it. To keep it, tag it janitorr_keep in ${it.type === 'Movie' ? 'Radarr' : 'Sonarr'}.`,
     // One message per movie or show season (a later one replaces it instead of piling up)
     icon: 'mdi:clock-alert-outline',
     color: '#FF9800',
