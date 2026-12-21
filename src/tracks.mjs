@@ -125,7 +125,8 @@ export function dropped(drop) {
 /** Runs a command: resolves { status, stdout, stderr } (stdout whole, stderr's tail). */
 export function exec(cmd, args, { signal } = {}) {
   return new Promise((done) => {
-    const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], signal });
+    // Stopped: killed outright (its unfinished copy is thrown away anyway), so a stop never waits on ffmpeg
+    const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], signal, killSignal: 'SIGKILL' });
     const out = [];
     let err = '';
     p.stdout.on('data', (c) => out.push(c));
@@ -135,8 +136,9 @@ export function exec(cmd, args, { signal } = {}) {
   });
 }
 
-// The lowest CPU and disk priority, when the tools are there (busybox has both)
-const LOW = existsSync('/bin/ionice') || existsSync('/usr/bin/ionice') ? ['nice', '-n', '19', 'ionice', '-c', '3'] : existsSync('/bin/nice') || existsSync('/usr/bin/nice') ? ['nice', '-n', '19'] : [];
+// The lowest CPU priority and the lowest best-effort disk priority, when the tools are there (busybox has both). Not
+// the idle disk class: on a busy disk an idle reader can wait for minutes, and a container stop can't end until it does
+const LOW = existsSync('/bin/ionice') || existsSync('/usr/bin/ionice') ? ['nice', '-n', '19', 'ionice', '-c', '2', '-n', '7'] : existsSync('/bin/nice') || existsSync('/usr/bin/nice') ? ['nice', '-n', '19'] : [];
 const low = (cmd, args) => (LOW.length ? [LOW[0], [...LOW.slice(1), cmd, ...args]] : [cmd, args]);
 
 const statKey = (st) => `${st.size}:${Math.round(st.mtimeMs)}`;

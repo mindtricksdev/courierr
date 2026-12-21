@@ -88,3 +88,14 @@ test('the healthcheck: healthy on a fresh status file (another app down is only 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a stopped command is killed outright, even one that ignores a polite stop', async () => {
+  const { exec } = await import('../src/tracks.mjs');
+  const abort = new AbortController();
+  const started = Date.now();
+  const run = exec('sh', ['-c', 'trap "" TERM; sleep 30'], { signal: abort.signal });
+  setTimeout(() => abort.abort(), 200);
+  const r = await run;
+  assert.ok(Date.now() - started < 5000, 'ended within seconds, not after its sleep');
+  assert.notEqual(r.status, 0);
+});
