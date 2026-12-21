@@ -1,4 +1,4 @@
-// Something gone from Jellyfin's library (library.mjs tells it). With CLEANUP_ON_JELLYFIN_DELETE, a real deletion
+// Something gone from Jellyfin's library (library.mjs tells it). With the cleanup ticked on the page, a real deletion
 // removes it from the whole system: the movie from Radarr, the show from Sonarr (with whatever files are left, no import
 // exclusion), and its Seerr entry, so it can be requested again; a season or an episode (the show stays) is unmonitored
 // in Sonarr, so it isn't downloaded again. Never a copy, and never a guess (README.md, "Never a copy, never a guess"):
@@ -201,7 +201,7 @@ export function deletions({ radarr, sonarr, seerr, library, notify, event, log, 
       return true;
     }
     if (!on() && !test) {
-      log(`${what}: removed from Jellyfin (CLEANUP_ON_JELLYFIN_DELETE is off: nothing else done)`);
+      log(`${what}: removed from Jellyfin (the cleanup is off: nothing else done)`);
       told(subject, 'cleanup_off', {}, test);
       return true;
     }
