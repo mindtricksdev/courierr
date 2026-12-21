@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setup, jf, until } from './fakes.mjs';
+import { deviceName, onDevice } from '../src/device.mjs';
 import { webhookPayload, guid, plainId } from '../src/library.mjs';
 import { fromPayload } from '../src/items.mjs';
 
@@ -41,12 +42,12 @@ test('playback over the socket: started, stopped at 21:00, resumed, finished; a 
     t.jellyfin.log([stopped]);
     await until(() => playback(t).length === 4);
     await t.app.idle();
-    assert.deepEqual(playback(t), ['dan started Far Meridian S01E01 - Pilot on TV', 'dan stopped Far Meridian S01E01 - Pilot at 21:00', 'dan resumed Far Meridian S01E01 - Pilot on TV', 'dan finished Far Meridian S01E01 - Pilot']);
+    assert.deepEqual(playback(t), ['dan started Far Meridian S01E01 - Pilot on a TV', 'dan stopped Far Meridian S01E01 - Pilot at 21:00', 'dan resumed Far Meridian S01E01 - Pilot on a TV', 'dan finished Far Meridian S01E01 - Pilot']);
     const ev = t.events().map((e) => e.payload);
     assert.deepEqual(ev[0].item, { id: 'ep1', title: 'Far Meridian S01E01 - Pilot', name: 'Pilot', type: 'Episode', series: 'Far Meridian', season: 1, episode: 1 });
     assert.deepEqual([ev[1].position, ev[1].runtime, ev[1].percent], ['21:00', '50:00', undefined], 'no percentages');
     assert.equal(ev[0].image, 'https://watch.example/Items/s-meridian/Images/Primary?maxHeight=480');
-    assert.deepEqual(t.notes().map((n) => n.message), ['"Pilot" on TV (Android TV).', '"Pilot" on TV (Android TV).', '"Pilot" on TV.']);
+    assert.deepEqual(t.notes().map((n) => n.message), ['"Pilot" on a TV.', '"Pilot" on a TV.', '"Pilot" on a TV.']);
     assert.deepEqual(t.notes().map((n) => n.title), ['dan is watching Far Meridian S01E01', 'dan resumed Far Meridian S01E01', 'dan finished Far Meridian S01E01']);
     assert.deepEqual([...new Set(t.notes().map((n) => `${n.tag}|${n.importance}|${n.channel}`))], ['jellyfin_playback dan|low|Media playback']);
   } finally {
@@ -67,7 +68,7 @@ test('a start more than 6 hours after the stop is a new start', async () => {
     clock += 7 * 3600000;
     t.jellyfin.log([playing]);
     await until(() => playback(t).length === 3);
-    assert.deepEqual(playback(t), ['dan started Far Meridian S01E01 - Pilot on TV', 'dan stopped Far Meridian S01E01 - Pilot at 10:00', 'dan started Far Meridian S01E01 - Pilot on TV']);
+    assert.deepEqual(playback(t), ['dan started Far Meridian S01E01 - Pilot on a TV', 'dan stopped Far Meridian S01E01 - Pilot at 10:00', 'dan started Far Meridian S01E01 - Pilot on a TV']);
   } finally {
     await t.stop();
   }
@@ -84,7 +85,7 @@ test('the socket drops: what the log got meanwhile is read over REST after it re
     await until(() => t.jellyfin.connectedSockets() === 1);
     await t.app.activity.catchUp();
     await t.app.idle();
-    assert.deepEqual(playback(t), ['dan started Far Meridian S01E01 - Pilot on TV']);
+    assert.deepEqual(playback(t), ['dan started Far Meridian S01E01 - Pilot on a TV']);
     assert.match(t.logs.join('\n'), /jellyfin: socket closed .* reconnecting/);
   } finally {
     await t.stop();
@@ -289,4 +290,34 @@ test("Jellyfin's socket: silent for twice its keepalive timeout, it's dropped an
   s.close();
   assert.ok(made[0].closed, 'the silent one closed');
   assert.ok(logs.some((l) => /socket silent for/.test(l)));
+});
+
+test('a user who signs in with an email is named by its first part, a device without its plus signs', async () => {
+  const t = await setup({ jellyfin: { items: ITEMS, users: { u1: 'dan@example.com' } } });
+  try {
+    await until(() => t.jellyfin.connectedSockets() === 1);
+    t.jellyfin.sessions = [{ UserId: 'u1', DeviceName: 'Pixel+7', Client: 'Findroid', NowPlayingItem: { Id: 'm-ember' }, PlayState: { PositionTicks: 0 } }];
+    t.jellyfin.log([{ ...playing, ItemId: 'm-ember' }]);
+    await until(() => t.notes().length === 1);
+    const [note] = t.notes();
+    assert.deepEqual([note.title, note.message, note.tag], ['dan is watching Ember Tide', 'On Pixel 7.', 'jellyfin_playback dan@example.com']);
+    const [event] = t.events().map((e) => e.payload);
+    assert.deepEqual([event.text, event.user], ['dan started Ember Tide on Pixel 7', 'dan@example.com'], 'the event keeps the whole name');
+  } finally {
+    await t.stop();
+  }
+});
+
+test('a device is named by hand, by its brand, or as it says', () => {
+  const app = 'Jellyfin for Android TV';
+  const names = {
+    '55PUS6501/12': 'Philips TV', '65OLED806/12': 'Philips TV', OLED55C1: 'LG TV', '55UM7100PLB': 'LG TV', UE55TU7000: 'Samsung TV',
+    'BRAVIA 4K UR2': 'Sony TV', 'KD-55X85J': 'Sony TV', AFTMM: 'Fire TV', '65C805': 'TV',
+    'Living Room TV': 'Living Room TV', 'Sony BRAVIA 2015': 'Sony BRAVIA 2015', 'SHIELD Android TV': 'SHIELD Android TV', Chromecast: 'Chromecast', 'LG Smart TV': 'LG Smart TV',
+  };
+  for (const [said, name] of Object.entries(names)) assert.equal(deviceName(said, app), name);
+  assert.equal(deviceName('SM-G991B', 'Jellyfin for Android'), 'SM-G991B', "a phone's code isn't a TV's");
+  assert.equal(deviceName('Pixel+7', 'Findroid'), 'Pixel 7');
+  assert.equal(deviceName('55PUS6501/12', app, true), '55PUS6501/12', 'named by hand: as it is');
+  assert.deepEqual([onDevice('TV'), onDevice('Philips TV'), onDevice('')], ['on a TV', 'on Philips TV', '']);
 });

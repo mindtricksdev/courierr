@@ -14,6 +14,9 @@ export const took = (seconds) => (Number(seconds) > 0 ? duration(seconds) : 'unk
 /** Jinja's `| title` on a word (movie → Movie, tv → Tv). */
 export const titleCase = (s) => String(s ?? '').replace(/\w\S*/g, (w) => w[0].toUpperCase() + w.slice(1).toLowerCase());
 
+/** A user as messages name them: many sign in with their email, so the part before the @. */
+export const person = (name) => String(name ?? '').replace(/(.)@.*$/, '$1');
+
 export const pad = (n) => String(n).padStart(2, '0');
 
 /** A movie or show by its name, a season with its show's ("Far Meridian - Season 1"), an episode by its show. */

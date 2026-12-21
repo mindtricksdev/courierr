@@ -31,7 +31,7 @@
 // again. What didn't happen (it wasn't in Radarr, Seerr had no request) is said in the log only.
 import { readFileSync, readdirSync } from 'node:fs';
 import { saveJson } from './files.mjs';
-import { size, ago, eventItem, pad } from './text.mjs';
+import { size, ago, eventItem, pad, person } from './text.mjs';
 
 const DELETED = { icon: 'mdi:delete-circle', group: 'jellyfin', channel: 'Media library' };
 const GREEN = '#4CAF50';
@@ -456,7 +456,7 @@ export function deletions({ radarr, sonarr, radarrs = () => (radarr ? [radarr] :
     if (would.length) lines.push(`${test ? 'Test' : 'Dry run'}: would be removed from ${and(would)}${s.state === 'would' ? ', and its request cleared' : ''}.`);
     for (const k of keptIn) lines.push(k.copy ? `${k.name} still has ${kind === 'movie' ? 'its file' : 'its episodes'}, so it stays there.` : `${k.keep}, so it stays there.`);
     for (const x of failedIn) lines.push(`${x.name} couldn't remove it (${x.error}).`);
-    if (s.state === 'cleared') lines.push(`${s.requester ? `${s.requester} can` : 'You can'} request it again.`);
+    if (s.state === 'cleared') lines.push(`${s.requester ? `${person(s.requester)} can` : 'You can'} request it again.`);
     else if (s.state === 'would' && !would.length) lines.push(`${test ? 'Test' : 'Dry run'}: its request would be cleared.`);
     else if (s.state === 'failed') lines.push(`Seerr couldn't clear its request (${s.error}).`);
     if (!lines.length) lines.push('Nothing else to clean up.');

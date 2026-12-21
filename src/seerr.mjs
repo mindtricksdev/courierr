@@ -1,7 +1,7 @@
 // Seerr's events, as its webhook sends them (the poller, seerr-poll.mjs, makes exactly those payloads): a request auto-approved, available (with how long it took, and WhatsApp to whoever
 // asked), failed, an issue reported. Each also sets the arr status sensor and is told as it is
 // (arr/event/seerr/<requested|available|failed|issue>).
-import { took, titleCase } from './text.mjs';
+import { took, titleCase, person } from './text.mjs';
 
 const HANDLED = ['MEDIA_AUTO_APPROVED', 'MEDIA_AVAILABLE', 'MEDIA_FAILED', 'ISSUE_CREATED'];
 const EVENT_NAMES = { MEDIA_AUTO_APPROVED: 'requested', MEDIA_AVAILABLE: 'available', MEDIA_FAILED: 'failed', ISSUE_CREATED: 'issue' };
@@ -52,9 +52,9 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event
     if (ev.type === 'MEDIA_AUTO_APPROVED') {
       note = {
         title: `${ev.subject} was requested`,
-        message: `Requested by ${ev.username || 'someone'}, approved automatically.`,
+        message: `Requested by ${person(ev.username) || 'someone'}, approved automatically.`,
         ...look('mdi:download-circle', '#4CAF50', 'jellyseerr_approved'),
-        logbook: logbook(`${titleCase(ev.mediaType)} '${ev.subject}' requested by ${ev.username}`),
+        logbook: logbook(`${titleCase(ev.mediaType)} '${ev.subject}' requested by ${person(ev.username)}`),
       };
       facts.requester = ev.email || ev.username;
     } else if (ev.type === 'MEDIA_AVAILABLE') {
@@ -62,7 +62,7 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event
       const timing = took(seconds);
       note = {
         title: `${ev.subject} is now available`,
-        message: [name && `Requested by ${name}.`, seconds > 0 && `It took ${timing}.`].filter(Boolean).join(' ') || 'Ready to watch.',
+        message: [name && `Requested by ${person(name)}.`, seconds > 0 && `It took ${timing}.`].filter(Boolean).join(' ') || 'Ready to watch.',
         ...look('mdi:check-circle', '#2196F3', 'jellyseerr_available'),
         // Home Assistant sends it on WhatsApp when it has a number for the requester (the numbers stay there)
         ...(requester ? { whatsapp_to: requester, whatsapp_message: shortAvailable(ev.subject) } : {}),
@@ -79,7 +79,7 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event
       const what = { VIDEO: 'a video problem', AUDIO: 'an audio problem', SUBTITLES: 'a subtitle problem' }[ev.issueType] ?? 'a problem';
       const said = ev.message.trim();
       note = {
-        title: `${ev.reporter || 'Someone'} reported ${what} with ${ev.subject}`,
+        title: `${person(ev.reporter) || 'Someone'} reported ${what} with ${ev.subject}`,
         message: said ? `"${said}"` : 'No details given.',
         ...look('mdi:alert-octagon', '#FF9800', 'jellyseerr_issue'),
       };
@@ -124,7 +124,7 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event
     }
     const request = requests.find((r) => String(r.id) === ev.requestId) ?? requests[0] ?? null;
     const requester = request?.requestedBy?.email || ev.email || ev.username;
-    // How the message names them: their Seerr display name (the email only when that's all there is)
+    // How the message names them: their Seerr display name (the email only when that's all there is, said by its first part: person())
     const name = request?.requestedBy?.displayName || request?.requestedBy?.username || ev.username || requester;
     const created = request?.createdAt ? Date.parse(request.createdAt) : NaN;
     if (Number.isNaN(created)) return { requester, name, seconds: 0 };

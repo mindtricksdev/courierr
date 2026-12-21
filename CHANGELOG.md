@@ -3,6 +3,16 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.3.2] - 2026-12-22
+
+### Changed
+- Messages name people who sign in with an email by its first part: "sam is watching Harbor Lights S02E03", not
+  "sam@example.com is watching…".
+- Playback messages say where, not which app: "On Living Room TV.", not "On Living Room TV (Jellyfin Android TV).". The
+  event on MQTT still has the app and the whole user name.
+- A TV that only gives its model number is named by its brand ("Philips TV", not "55PUS6501/12"), or just "a TV" when
+  the brand isn't known. A name given in Jellyfin → Dashboard → Devices always wins.
+
 ## [3.3.1] - 2026-12-22
 
 ### Changed
@@ -230,6 +240,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.3.2]: https://github.com/mindtricksdev/courierr/compare/v3.3.1...v3.3.2
 [3.3.1]: https://github.com/mindtricksdev/courierr/compare/v3.3.0...v3.3.1
 [3.3.0]: https://github.com/mindtricksdev/courierr/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/mindtricksdev/courierr/compare/v3.1.2...v3.2.0

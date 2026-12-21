@@ -9,6 +9,7 @@
 //   SubtitleDownloadFailure               a message
 import { readFileSync } from 'node:fs';
 import { saveJson } from './files.mjs';
+import { deviceName } from './device.mjs';
 import { playbackTracker, playbackEvent, playbackNote } from './playback.mjs';
 import { record } from './library.mjs';
 import { itemTitle, watching, eventItem, pad, ago } from './text.mjs';
@@ -129,7 +130,7 @@ export function activityLog({ jellyfin, library, notify, event, log, file = null
     const { item, data } = await itemFor(e.ItemId, e.UserId);
     const sessions = (await jellyfin.get('/Sessions').catch(() => [])) ?? [];
     const session = sessions.find((s) => s.UserId === e.UserId && s.NowPlayingItem?.Id === e.ItemId);
-    const play = { user, item, device: session?.DeviceName || deviceIn(e.Name), client: session?.Client ?? '', positionTicks: session?.PlayState?.PositionTicks ?? 0 };
+    const play = { user, item, device: deviceName(session?.DeviceName || deviceIn(e.Name), session?.Client, session?.HasCustomDeviceName), client: session?.Client ?? '', positionTicks: session?.PlayState?.PositionTicks ?? 0 };
     const key = `${e.UserId}|${e.ItemId}`;
     const r = plays.start(key, { device: play.device, client: play.client, playCount: data?.PlayCount ?? null });
     if (!r) return log(`jellyfin: ${user} started ${watching(item)} again: the same start`);
@@ -146,7 +147,7 @@ export function activityLog({ jellyfin, library, notify, event, log, file = null
     const position = data?.PlaybackPositionTicks ?? 0;
     // Played to the end: its play count went up since the start; without a start seen, played with no resume point
     const finished = start?.playCount != null && data?.PlayCount != null ? data.PlayCount > start.playCount : !!data?.Played && position === 0;
-    const play = { user, item, device: start?.device || deviceIn(e.Name), client: start?.client ?? '', positionTicks: finished ? 0 : position };
+    const play = { user, item, device: start?.device || deviceName(deviceIn(e.Name)), client: start?.client ?? '', positionTicks: finished ? 0 : position };
     return tell(play, plays.stop(key, finished).kind, e);
   }
 

@@ -5,7 +5,8 @@
 //   stopped    a stop before the end (with where it stopped: the user's resume position)
 //   finished   a stop where Jellyfin counted it played (its play count went up, or it's played with no resume point)
 // A second start of the same item within a minute is the same start.
-import { clock, watching, poster, eventItem, pad } from './text.mjs';
+import { onDevice } from './device.mjs';
+import { clock, watching, person, poster, eventItem, pad } from './text.mjs';
 
 const RESUME_WINDOW = 6 * 3600 * 1000;
 const SAME_START = 60 * 1000;
@@ -48,13 +49,15 @@ export function playbackTracker({ now = () => Date.now() } = {}) {
 /** The event's body (arr/event/jellyfin/playback_<kind>): who, what, where. */
 export function playbackEvent(play, kind, publicUrl) {
   const { user, item, device, client, positionTicks } = play;
+  const who = person(user);
   const what = watching(item);
+  const where = onDevice(device);
   const at = positionTicks > 0 ? clock(positionTicks) : '';
   const text = {
-    started: `${user} started ${what}${device ? ` on ${device}` : ''}`,
-    resumed: `${user} resumed ${what}${device ? ` on ${device}` : ''}`,
-    stopped: `${user} stopped ${what}${at ? ` at ${at}` : ''}`,
-    finished: `${user} finished ${what}`,
+    started: `${who} started ${what}${where ? ` ${where}` : ''}`,
+    resumed: `${who} resumed ${what}${where ? ` ${where}` : ''}`,
+    stopped: `${who} stopped ${what}${at ? ` at ${at}` : ''}`,
+    finished: `${who} finished ${what}`,
   }[kind];
   return {
     text,
@@ -71,12 +74,13 @@ export function playbackEvent(play, kind, publicUrl) {
 /** The phones' message: started and resumed (a tag per user: the newest replaces the last), finished; stopped: none. */
 export function playbackNote(play, kind, publicUrl) {
   if (kind === 'stopped') return null;
-  const { user, item, device, client } = play;
+  const { user, item, device } = play;
+  const who = person(user);
   const numbered = item.type === 'Episode' && item.season != null && item.episode != null;
   // The title says who and what ("sam is watching Harbor Lights S02E03"), the message the episode's name and where
   const what = numbered ? `${item.series} S${pad(item.season)}E${pad(item.episode)}` : watching(item);
-  const title = { started: `${user} is watching ${what}`, resumed: `${user} resumed ${what}`, finished: `${user} finished ${what}` }[kind];
-  const where = device ? `on ${device}${client && kind !== 'finished' ? ` (${client})` : ''}` : client && kind !== 'finished' ? `in ${client}` : '';
+  const title = { started: `${who} is watching ${what}`, resumed: `${who} resumed ${what}`, finished: `${who} finished ${what}` }[kind];
+  const where = onDevice(device);
   const named = numbered && item.name ? `"${item.name}"` : '';
   const message = named ? `${named}${where ? ` ${where}` : ''}.` : where ? `${where[0].toUpperCase()}${where.slice(1)}.` : kind === 'finished' ? 'Watched to the end.' : 'Playing now.';
   return {
