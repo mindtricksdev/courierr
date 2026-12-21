@@ -4,7 +4,8 @@
 //
 // New installs: readable notifications and the Home Assistant sensors on; everything that deletes or rewrites files
 // off until someone ticks it.
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { saveJson } from './files.mjs';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { NOTIFIERS } from './notifiers.mjs';
 import { CLIENTS } from './downloadclient.mjs';
@@ -26,7 +27,24 @@ export const MASK = '********';
 export const AUTH_REQUIRED = ['enabled', 'disabledForLocalAddresses'];
 export const newApiKey = () => randomBytes(16).toString('hex');
 
-const defaults = () => ({ general: { authRequired: 'enabled', apiKey: newApiKey() }, features: Object.fromEntries(Object.entries(FEATURES).map(([k, f]) => [k, f.default])), notifications: [], downloadClient: null });
+/** Origins allowed to show the page in a frame (a dashboard: "http://192.168.1.5:8095"); none by default. */
+export function cleanOrigins(list) {
+  const out = [];
+  for (const o of Array.isArray(list) ? list : String(list ?? '').split(/[\s,]+/)) {
+    if (!o) continue;
+    let u;
+    try {
+      u = new URL(o);
+    } catch {
+      throw new Error(`"${o}" isn't an address (http://host:port)`);
+    }
+    if (!/^https?:$/.test(u.protocol)) throw new Error(`"${o}" isn't an http(s) address`);
+    out.push(u.origin);
+  }
+  return [...new Set(out)];
+}
+
+const defaults = () => ({ general: { authRequired: 'enabled', apiKey: newApiKey(), checkUpdates: true, frameFrom: [] }, features: Object.fromEntries(Object.entries(FEATURES).map(([k, f]) => [k, f.default])), notifications: [], downloadClient: null });
 
 /** Checks a download client connection ({ type, url, username, password }; null: none); a masked password keeps `old`'s. */
 export function cleanClient(c, old = null) {
@@ -38,7 +56,9 @@ export function cleanClient(c, old = null) {
   } catch {
     throw new Error(`${CLIENTS[c.type]}: the URL must be an http(s) address`);
   }
-  const password = c.password === MASK ? (old?.password ?? '') : String(c.password ?? '');
+  // The saved password only for the same client at the same address
+  const same = old && old.type === c.type && old.url === url;
+  const password = c.password === MASK ? (same ? (old.password ?? '') : '') : String(c.password ?? '');
   return { type: c.type, url, username: String(c.username ?? '').trim(), password };
 }
 
@@ -47,9 +67,11 @@ export function cleanConnection(c, old = null) {
   const kind = NOTIFIERS[c?.type];
   if (!kind) throw new Error(`unknown connection type "${c?.type}"`);
   const fields = {};
+  // A masked secret keeps the saved one only for the same destination (same type, same server or URL)
+  const sameTarget = old?.type === c.type && (kind.target ?? []).every((k) => String(old.fields?.[k] ?? '').trim() === String(c.fields?.[k] ?? '').trim());
   for (const f of kind.fields) {
     let v = c.fields?.[f.name];
-    if (f.secret && v === MASK) v = old?.type === c.type ? old.fields?.[f.name] : '';
+    if (f.secret && v === MASK) v = sameTarget ? old.fields?.[f.name] : '';
     v = v === undefined || v === null ? '' : String(v).trim();
     if (f.required && !v) throw new Error(`${kind.label}: ${f.label} is needed`);
     if (v && f.url) {
@@ -94,6 +116,12 @@ export function settingsStore({ file = null, log = () => {}, initial = null }) {
     const general = { ...d.general };
     if (AUTH_REQUIRED.includes(saved?.general?.authRequired)) general.authRequired = saved.general.authRequired;
     if (/^[0-9a-f]{32}$/.test(saved?.general?.apiKey ?? '')) general.apiKey = saved.general.apiKey;
+    if (typeof saved?.general?.checkUpdates === 'boolean') general.checkUpdates = saved.general.checkUpdates;
+    try {
+      general.frameFrom = cleanOrigins(saved?.general?.frameFrom ?? []);
+    } catch (error) {
+      log(`settings: the frame origins were left out (${error.message})`);
+    }
     let downloadClient = null;
     try {
       downloadClient = cleanClient(saved?.downloadClient, saved?.downloadClient);
@@ -103,7 +131,7 @@ export function settingsStore({ file = null, log = () => {}, initial = null }) {
     return { general, features, notifications, downloadClient };
   }
 
-  // A new install (or one from before 3.0): its API key is made and kept now
+  // A new install (or a settings file without a key): its API key is made and kept now
   if (file) {
     try {
       const was = JSON.parse(readFileSync(file, 'utf8'));
@@ -116,8 +144,7 @@ export function settingsStore({ file = null, log = () => {}, initial = null }) {
   function write() {
     if (!file) return;
     try {
-      writeFileSync(`${file}.tmp`, `${JSON.stringify(current, undefined, 1)}\n`, { mode: 0o600 });
-      renameSync(`${file}.tmp`, file);
+      saveJson(file, current, { pretty: true, mode: 0o600 });
     } catch (error) {
       log(`settings: couldn't keep ${file} (${error.message})`);
       throw error;
@@ -128,7 +155,7 @@ export function settingsStore({ file = null, log = () => {}, initial = null }) {
     get: () => current,
     feature: (name) => !!current.features[name],
     /** The settings as the page may see them (secrets masked). */
-    view: () => ({ general: { authRequired: current.general.authRequired }, features: current.features, notifications: current.notifications.map(masked), downloadClient: current.downloadClient ? { ...current.downloadClient, password: current.downloadClient.password ? MASK : '' } : null }),
+    view: () => ({ general: { authRequired: current.general.authRequired, checkUpdates: current.general.checkUpdates, frameFrom: current.general.frameFrom }, features: current.features, notifications: current.notifications.map(masked), downloadClient: current.downloadClient ? { ...current.downloadClient, password: current.downloadClient.password ? MASK : '' } : null }),
     apiKey: () => current.general.apiKey,
     /** A new API key (the old one stops working at once). */
     regenerateKey() {
@@ -147,6 +174,8 @@ export function settingsStore({ file = null, log = () => {}, initial = null }) {
         if (!AUTH_REQUIRED.includes(next.general.authRequired)) throw new Error('Authentication Required is "enabled" or "disabledForLocalAddresses"');
         general.authRequired = next.general.authRequired;
       }
+      if (typeof next?.general?.checkUpdates === 'boolean') general.checkUpdates = next.general.checkUpdates;
+      if (next?.general?.frameFrom !== undefined) general.frameFrom = cleanOrigins(next.general.frameFrom);
       const downloadClient = next && 'downloadClient' in next ? cleanClient(next.downloadClient, current.downloadClient) : current.downloadClient;
       const before = current;
       current = { general, features, notifications, downloadClient };

@@ -1,5 +1,5 @@
 // The settings, the arr sensors (discovery and values, through a real MQTT client and broker: the last will, the
-// device; a retired sensor cleared), the status file and the container's healthcheck.
+// device), the status file and the container's healthcheck.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -15,7 +15,7 @@ import { setup, fakeBroker, until } from './fakes.mjs';
 test('settings: only connections; Seerr needed, MQTT optional; URLs with logins parsed (encoded passwords too)', () => {
   assert.throws(() => readConfig({ SEERR_URL: 'http://seerr:5055', MQTT_URL: 'mqtt://a:b@h' }), /SEERR_API_KEY isn't set/);
   const c = readConfig({ SEERR_URL: 'http://seerr:5055/', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://courierr:p%40ss@192.168.4.103' });
-  assert.deepEqual([c.seerr.url, c.discoveryPrefix, c.dataDir, c.port, c.seerrPollMs, c.settleMs, c.seerrWebhookPort], ['http://seerr:5055', 'homeassistant', '/config', 8484, 60000, 30000, null]);
+  assert.deepEqual([c.seerr.url, c.discoveryPrefix, c.dataDir, c.port, c.seerrPollMs, c.settleMs], ['http://seerr:5055', 'homeassistant', '/config', 8484, 60000, 30000]);
   assert.deepEqual(c.mqtt, { host: '192.168.4.103', port: 1883, username: 'courierr', password: 'p@ss' });
   assert.equal(readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k' }).mqtt, null);
   assert.throws(() => parseMqttUrl('mqtts://h'), ConfigError);
@@ -57,10 +57,6 @@ test('the arr sensors over a real MQTT connection: the device, retained values, 
     assert.deepEqual([config.device.identifiers, config.device.name, config.device.manufacturer, config.state_topic, config.availability_topic], [['arr'], 'arr', 'Courierr', 'arr/state/shows', 'arr/status']);
     assert.equal(discovery('status').unit_of_measurement, undefined, 'the status is text');
     assert.deepEqual(broker.logins[0].will, { topic: 'arr/status', payload: 'offline' });
-    // The torrents sensor of 1.0 (Transmission's count): its config and value cleared, so Home Assistant drops it
-    const cleared = broker.published.filter((m) => /\/torrents(\/config)?$/.test(m.topic)).map((m) => [m.topic, m.payload, m.retain]);
-    assert.deepEqual(cleared.slice(0, 2), [['homeassistant/sensor/arr/torrents/config', '', true], ['arr/state/torrents', '', true]]);
-    assert.ok(!broker.retained.get('homeassistant/sensor/arr/torrents/config'), 'nothing retained there');
   } finally {
     await t.stop();
     await client.close();
@@ -68,7 +64,7 @@ test('the arr sensors over a real MQTT connection: the device, retained values, 
   }
 });
 
-test('the healthcheck: healthy on a fresh ok status file; unhealthy when stale, not ok, or missing', async () => {
+test('the healthcheck: healthy on a fresh status file (another app down is only said); unhealthy when stale or missing', async () => {
   const t = await setup({ seerr: (m, path) => (path.startsWith('/api/v1/request') || path.startsWith('/api/v1/issue') ? [200, { results: [] }] : undefined) });
   const dir = mkdtempSync(join(tmpdir(), 'courierr-health-'));
   const health = (d) => {
@@ -83,7 +79,8 @@ test('the healthcheck: healthy on a fresh ok status file; unhealthy when stale, 
     writeFileSync(join(dir, 'status.json'), JSON.stringify({ at: new Date(Date.now() - 5 * 60000).toISOString(), ok: true }));
     assert.equal(health(dir).code, 1);
     writeFileSync(join(dir, 'status.json'), JSON.stringify({ at: new Date().toISOString(), ok: false, problems: ['not connected to the MQTT broker'] }));
-    assert.deepEqual(health(dir), { code: 1, out: 'not connected to the MQTT broker' });
+    // Another app down isn't Courierr being sick: said, still healthy
+    assert.deepEqual(health(dir), { code: 0, out: 'ok, but: not connected to the MQTT broker' });
     rmSync(join(dir, 'status.json'));
     assert.equal(health(dir).code, 1);
   } finally {

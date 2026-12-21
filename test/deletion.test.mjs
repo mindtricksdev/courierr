@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { CAP } from '../src/deletion.mjs';
 import { setup, jf, command, until } from './fakes.mjs';
 
 // What Courierr asked beyond the sensors' own reads (counts, queues)
@@ -578,7 +579,7 @@ test('a stop right after the library saw it go (before its check began) → kept
       assert.deepEqual(t2.radarr.changes().map((c) => c.method), ['DELETE']);
       assert.deepEqual(t2.notes().map((n) => n.title), ['Rage of Stars was deleted']);
       assert.match(t2.logs.join('\n'), /1 item gone just before a stop, checked now: "Rage of Stars"/);
-      assert.deepEqual(JSON.parse(readFileSync(join(crashed, 'deletions.json'), 'utf8')), { pending: [], queued: [] }, 'done: out of the file');
+      assert.deepEqual(JSON.parse(readFileSync(join(crashed, 'deletions.json'), 'utf8')), { pending: [], queued: [], held: [] }, 'done: out of the file');
     } finally {
       await t2.stop({ keep: true });
     }
@@ -597,4 +598,53 @@ test('a stop during the check without a state directory: dropped, nothing remove
   assert.deepEqual(t.radarr.changes(), []);
   assert.deepEqual(t.notes(), []);
   assert.match(t.logs.join('\n'), /the deletion check of "Rage of Stars" stopped with Courierr: dropped, nothing removed/);
+});
+
+test(`never many at once: past ${CAP} removals in an hour the rest is held, one message asks to confirm, a confirmed one is checked again and removed`, async () => {
+  const movies = Array.from({ length: 7 }, (_, i) => ({ id: 100 + i, title: `Film ${i}`, year: 2020, tmdbId: 5000 + i, path: `/data/movies/Film ${i} (2020)`, sizeOnDisk: 1e9, hasFile: true }));
+  const deleted = [];
+  const radarr = (method, path, body) => {
+    if (path === '/api/v3/command' || path === '/api/v3/command/42') return command(method, path, body, { status: 'completed' });
+    const byTmdb = /tmdbId=(\d+)/.exec(path);
+    if (method === 'GET' && byTmdb) return [200, movies.filter((m) => String(m.tmdbId) === byTmdb[1])];
+    const byId = /^\/api\/v3\/movie\/(\d+)/.exec(path);
+    if (method === 'GET' && byId) return [200, { ...movies.find((m) => String(m.id) === byId[1]), hasFile: false }];
+    if (method === 'DELETE' && byId) return deleted.push(Number(byId[1])), [200, {}];
+    if (method === 'GET' && path === '/api/v3/rootfolder') return [200, ROOTS];
+    if (method === 'GET' && path.startsWith('/api/v3/history/movie')) return [200, []];
+    if (method === 'GET' && path.startsWith('/api/v3/log?')) return [200, { records: [] }];
+  };
+  const items = movies.map((m, i) => jf.movie(`m${i}`, m.title, 2020, m.tmdbId));
+  const t = await setup({ radarr, seerr: () => [404, {}], jellyfin: { items: [...OTHER, ...items] }, sleep: async () => {} });
+  try {
+    t.jellyfin.items = [...OTHER];
+    await t.rescan();
+    assert.equal(deleted.length, CAP, `only ${CAP} removed`);
+    const held = t.app.deletions.heldList();
+    assert.equal(held.length, 2);
+    assert.deepEqual(t.notes().filter((n) => /confirm/.test(n.title)).map((n) => n.title), ['Several deletions at once: confirm?'], 'one message');
+    await t.app.deletions.confirm([held[0].id]);
+    assert.equal(deleted.length, CAP + 1, 'the confirmed one, past the cap');
+    assert.equal(t.app.deletions.heldList().length, 1);
+    t.app.deletions.dismiss();
+    assert.equal(t.app.deletions.heldList().length, 0);
+    assert.equal(deleted.length, CAP + 1, 'dismissed: nothing removed');
+  } finally {
+    await t.stop();
+  }
+});
+
+test('a root folder Courierr sees empty (a disk not mounted) is "can\'t tell": nothing removed', async () => {
+  const empty = mkdtempSync(join(tmpdir(), 'courierr-root-'));
+  const movie = { ...RAGE, path: join(empty, 'Rage of Stars (2024)') };
+  const t = await setup({ radarr: radarrWith(movie, { roots: [{ path: empty, accessible: true }] }), seerr: seerrWith('movie', 1001, { id: 55 }), jellyfin: { items: [...OTHER, REAL] } });
+  try {
+    t.jellyfin.items = [...OTHER];
+    await t.rescan();
+    assert.deepEqual(t.radarr.changes(), []);
+    assert.match(t.notes()[0].message, /is empty \(a disk not mounted\?\)/);
+  } finally {
+    await t.stop();
+    rmSync(empty, { recursive: true, force: true });
+  }
 });

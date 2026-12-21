@@ -9,6 +9,8 @@ export const NOTIFIERS = {
   ntfy: {
     label: 'ntfy',
     fields: [field('server', 'Server', { url: true, placeholder: 'https://ntfy.sh' }), field('topic', 'Topic', { required: true }), field('token', 'Access token', { secret: true })],
+    // Where its secrets go: change it, and the saved ones are dropped (never sent to a new address)
+    target: ['server'],
     send: (f, n) => post(`${(f.server || 'https://ntfy.sh').replace(/\/+$/, '')}`, { topic: f.topic, title: n.title, message: n.message, ...(n.url ? { click: n.url } : {}) }, f.token ? { Authorization: `Bearer ${f.token}` } : {}),
   },
   discord: {
@@ -24,11 +26,13 @@ export const NOTIFIERS = {
   gotify: {
     label: 'Gotify',
     fields: [field('server', 'Server', { required: true, url: true, placeholder: 'http://gotify:80' }), field('token', 'App token', { required: true, secret: true })],
+    target: ['server'],
     send: (f, n) => post(`${f.server.replace(/\/+$/, '')}/message`, { title: n.title, message: n.message, priority: 5 }, { 'X-Gotify-Key': f.token }),
   },
   apprise: {
     label: 'Apprise',
     fields: [field('url', 'Apprise API URL', { required: true, url: true, placeholder: 'http://apprise:8000/notify/courierr' }), field('urls', 'Apprise URLs (if the API has no saved config)', { secret: true })],
+    target: ['url'],
     send: (f, n) => post(f.url, { title: n.title, body: n.message, ...(f.urls ? { urls: f.urls } : {}) }),
   },
   webhook: {

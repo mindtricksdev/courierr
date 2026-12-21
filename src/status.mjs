@@ -5,7 +5,7 @@
 //        is stuck on a problem (Bazarr or the download client not answering)
 //   tracks, subtitles, downloads   each job's results (files trimmed and space freed, the pass's progress; the
 //        subtitle language set; torrents removed and never imported)
-import { writeFileSync, renameSync } from 'node:fs';
+import { saveJson } from './files.mjs';
 
 const FRESH = 5 * 60000;
 const MQTT_GRACE = 10 * 60000;
@@ -31,8 +31,7 @@ export function statusFile({ file, parts, log = () => {}, now = () => Date.now()
     if (now_ !== said) log(now_ ? `status: ${now_}` : 'status: ok');
     said = now_;
     try {
-      writeFileSync(`${file}.tmp`, `${JSON.stringify(b, undefined, 1)}\n`);
-      renameSync(`${file}.tmp`, file);
+      saveJson(file, b, { pretty: true });
     } catch (error) {
       log(`status: couldn't write ${file} (${error.message})`);
     }

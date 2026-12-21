@@ -21,7 +21,8 @@
 //
 // Each movie and episode keeps its `size` (bytes, Jellyfin's MediaSources; read once per item and file, only for what's
 // new), each season and show the sum of its episodes': the space a deletion freed, even once Radarr/Sonarr forgot it.
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { saveJson } from './files.mjs';
 
 const FIELDS = 'ProviderIds,Path,ParentId';
 const TYPES = 'Movie,Series,Season,Episode';
@@ -165,9 +166,7 @@ export function libraryIndex({ jellyfin, file = null, log, onItem = () => {}, on
     dirty = false;
     if (!file) return;
     try {
-      const tmp = `${file}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ savedAt: new Date(now()).toISOString(), items: [...items.values()], waiting: [...waiting] }));
-      renameSync(tmp, file);
+      saveJson(file, { savedAt: new Date(now()).toISOString(), items: [...items.values()], waiting: [...waiting] });
     } catch (error) {
       log(`library: couldn't keep the index (${error.message})`);
     }

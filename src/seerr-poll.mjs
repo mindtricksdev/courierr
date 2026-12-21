@@ -17,7 +17,8 @@
 // own right away when it just left the processing list, else a couple per poll in turn (a request deleted in Seerr, a
 // change only its media shows). seerr.json keeps a bounded window: a request done with (available, declined, failed)
 // for 30 days after its last change, any other for 180, at most 1000.
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { saveJson } from './files.mjs';
 
 export const REQUEST = { PENDING: 1, APPROVED: 2, DECLINED: 3, FAILED: 4, COMPLETED: 5 };
 export const MEDIA = { 1: 'UNKNOWN', 2: 'PENDING', 3: 'PROCESSING', 4: 'PARTIALLY_AVAILABLE', 5: 'AVAILABLE', 6: 'BLOCKLISTED', 7: 'DELETED' };
@@ -62,8 +63,7 @@ export function seerrPoller({ seerr, handle, log, file = null, now = () => Date.
   function save() {
     if (!file) return;
     try {
-      writeFileSync(`${file}.tmp`, JSON.stringify(state));
-      renameSync(`${file}.tmp`, file);
+      saveJson(file, state);
     } catch (error) {
       log(`seerr: couldn't keep what was seen (${error.message})`);
     }

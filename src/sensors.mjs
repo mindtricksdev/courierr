@@ -6,13 +6,11 @@
 //   sonarr_queue, radarr_queue   what they're downloading (or waiting to import), whatever the download client
 //   requests, requests_processing   Seerr's requests: all, and approved but not available yet
 //   status                 the last thing that happened with a request (Seerr's events): "Dune (2021) Requested"
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { saveJson } from './files.mjs';
 import { VERSION } from './config.mjs';
 
 export const AVAILABILITY = 'arr/status';
-// Sensors of earlier versions: their retained config and value are cleared, so Home Assistant drops the entity
-// (torrents: Transmission's count until 1.1; the queues tell what's downloading, whatever the client)
-export const RETIRED = ['torrents'];
 
 // name → its sensor (HA's name is "arr <name>": the entity is sensor.arr_<name>)
 export const SENSORS = {
@@ -71,11 +69,6 @@ export function arrSensors({ radarr, sonarr, seerr, publish, log, everyMs = 3000
     const off = typeof discoveryPrefix === 'function' && !prefix ? discoveryPrefix.base : null;
     if (prefix) for (const key of Object.keys(SENSORS)) publish(`${prefix}/sensor/arr/${key}/config`, discovery(key), { qos: 1, retain: true });
     if (off) for (const key of Object.keys(SENSORS)) publish(`${off}/sensor/arr/${key}/config`, '', { qos: 1, retain: true });
-    for (const key of RETIRED) {
-      // An empty retained message clears the topic (and an empty config removes the entity)
-      if (prefix) publish(`${prefix}/sensor/arr/${key}/config`, '', { qos: 1, retain: true });
-      publish(`arr/state/${key}`, '', { qos: 1, retain: true });
-    }
     publish(AVAILABILITY, 'online', { qos: 1, retain: true });
     for (const [key, value] of Object.entries(values)) publish(`arr/state/${key}`, String(value), { qos: 1, retain: true });
   }
@@ -133,8 +126,7 @@ export function arrSensors({ radarr, sonarr, seerr, publish, log, everyMs = 3000
         }
         saved = { ...saved, status: text };
         const tmp = `${stateFile}.tmp`;
-        writeFileSync(tmp, JSON.stringify(saved, undefined, 1), { mode: 0o600 });
-        renameSync(tmp, stateFile);
+        saveJson(stateFile, saved, { pretty: true, mode: 0o600 });
       } catch (error) {
         log(`sensors: couldn't keep the status (${error.message})`);
       }

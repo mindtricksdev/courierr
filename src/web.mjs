@@ -17,10 +17,15 @@ const MAX_BODY = 256 * 1024;
  * { port, gate (auth.mjs), api: { [`${method} ${path}`]: (req, body, query) → json } (the routes behind sign-in), log }.
  * Returns { listen() → port, close() }.
  */
-export function webServer({ port, gate, api, log = () => {} }) {
+export function webServer({ port, gate, api, frameFrom = () => [], log = () => {} }) {
+  // Never inside another site's frame (clickjacking), unless Settings → General names it (a dashboard like Organizr)
+  const security = () => {
+    const from = frameFrom();
+    return { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'Content-Security-Policy': `frame-ancestors ${from.length ? `'self' ${from.join(' ')}` : "'none'"}`, ...(from.length ? {} : { 'X-Frame-Options': 'DENY' }) };
+  };
   const send = (res, status, body, headers = {}) => {
     const json = typeof body === 'string' ? body : JSON.stringify(body);
-    res.writeHead(status, { 'Content-Type': typeof body === 'string' ? 'text/plain; charset=utf-8' : 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', ...headers });
+    res.writeHead(status, { 'Content-Type': typeof body === 'string' ? 'text/plain; charset=utf-8' : 'application/json', 'Cache-Control': 'no-store', ...security(), ...headers });
     res.end(json);
   };
 
@@ -29,7 +34,7 @@ export function webServer({ port, gate, api, log = () => {} }) {
     if (!path.startsWith(UI)) return send(res, 404, { error: 'not found' });
     try {
       const data = readFileSync(path);
-      res.writeHead(200, { 'Content-Type': TYPES[extname(path)] ?? 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin' });
+      res.writeHead(200, { 'Content-Type': TYPES[extname(path)] ?? 'application/octet-stream', 'Cache-Control': 'no-cache', ...security() });
       res.end(data);
     } catch {
       send(res, 404, { error: 'not found' });
@@ -96,7 +101,7 @@ export function webServer({ port, gate, api, log = () => {} }) {
     const route = api[`${method} ${path}`] ?? api[`${method} ${path.replace(/\/[^/]+$/, '/:name')}`];
     if (!route) return send(res, 404, { error: 'not found' });
     const b = method === 'GET' ? {} : await body(req);
-    const out = await route({ user, name: decodeURIComponent(path.split('/').pop()), query: url.searchParams, body: b });
+    const out = await route({ user, name: decodeURIComponent(path.split('/').pop()), query: url.searchParams, body: b, req });
     return send(res, 200, out ?? { ok: true });
   }
 

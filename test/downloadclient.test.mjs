@@ -15,9 +15,10 @@ const serve = (handler) =>
     server.listen(0, '127.0.0.1', () => done({ url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() }));
   });
 
-test('DOWNLOAD_CLIENT_URL (and the older TRANSMISSION_URL) → the connection', () => {
+test('DOWNLOAD_CLIENT_URL → the connection', () => {
   assert.deepEqual(fromUrl('qbittorrent://admin:p%40ss@qbittorrent:8080'), { type: 'qbittorrent', url: 'http://qbittorrent:8080', username: 'admin', password: 'p@ss' });
-  assert.deepEqual(fromUrl('http://pi:pw@transmission:9091', 'transmission'), { type: 'transmission', url: 'http://transmission:9091', username: 'pi', password: 'pw' });
+  assert.deepEqual(fromUrl('transmission://pi:pw@transmission:9091'), { type: 'transmission', url: 'http://transmission:9091', username: 'pi', password: 'pw' });
+  assert.throws(() => fromUrl('http://pi:pw@transmission:9091'), /unknown download client/);
   assert.equal(fromUrl(''), null);
   assert.throws(() => fromUrl('deluge://x:y@h:8112'), /unknown download client/);
 });
@@ -83,5 +84,24 @@ test('qBittorrent: logs in (and again when its cookie expires), torrents and fil
   await c.remove('q1');
   assert.deepEqual(deleted, [{ hashes: 'q1', deleteFiles: 'true' }]);
   await assert.rejects(downloadClient({ type: 'qbittorrent', url: fake.url, username: 'admin', password: 'nope' }).torrents(), /refused the login/);
+  fake.close();
+});
+
+test("qBittorrent: a category's relative folder is under the default one; a torrent's files are asked once", async () => {
+  let fileCalls = 0;
+  const fake = await serve((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    const json = (x) => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(x));
+    if (u.pathname === '/api/v2/torrents/categories') return json({ tv: { savePath: 'tv-sonarr/' } });
+    if (u.pathname === '/api/v2/app/defaultSavePath') return res.writeHead(200).end('/downloads/');
+    if (u.pathname === '/api/v2/torrents/info') return json([{ hash: 'a', name: 'A', state: 'stalledUP', progress: 1, save_path: '/downloads', completion_on: 1, added_on: 1, size: 5 }]);
+    if (u.pathname === '/api/v2/torrents/files') return fileCalls++, json([{ name: 'A/a.mkv', size: 5 }]);
+    res.writeHead(404).end();
+  });
+  const c = downloadClient({ type: 'qbittorrent', url: fake.url });
+  assert.equal(await c.categoryFolder('tv'), '/downloads/tv-sonarr');
+  await c.torrents();
+  await c.torrents();
+  assert.equal(fileCalls, 1);
   fake.close();
 });

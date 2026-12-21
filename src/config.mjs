@@ -3,6 +3,7 @@
 // does (its features, its notification connections) is chosen on its page: settings.mjs.
 import { readFileSync } from 'node:fs';
 import { fromUrl } from './downloadclient.mjs';
+import { trimSlash as trim } from './files.mjs';
 
 export const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -24,7 +25,6 @@ export function parseMqttUrl(text) {
   return { host: u.hostname, port: Number(u.port || 1883), username: decodeURIComponent(u.username), password: decodeURIComponent(u.password) };
 }
 
-const trim = (url) => (url ? url.replace(/\/+$/, '') : '');
 
 /**
  * Where things are, checked. Only connections are environment settings (addresses, logins, the time zone); what
@@ -36,7 +36,7 @@ export function readConfig(env = process.env) {
     if (!env[name]) throw new ConfigError(`${name} isn't set`);
     return env[name];
   };
-  for (const name of ['BAZARR_URL', 'DOWNLOAD_CLIENT_URL', 'TRANSMISSION_URL']) {
+  for (const name of ['BAZARR_URL', 'DOWNLOAD_CLIENT_URL']) {
     if (!env[name]) continue;
     try {
       new URL(env[name]);
@@ -46,8 +46,8 @@ export function readConfig(env = process.env) {
   }
   let downloadClient = null;
   try {
-    // DOWNLOAD_CLIENT_URL (transmission:// or qbittorrent://); TRANSMISSION_URL is its older name (http://, Transmission)
-    downloadClient = fromUrl(env.DOWNLOAD_CLIENT_URL) ?? fromUrl(env.TRANSMISSION_URL, 'transmission');
+    // DOWNLOAD_CLIENT_URL: transmission://user:password@host:9091 or qbittorrent://user:password@host:8080
+    downloadClient = fromUrl(env.DOWNLOAD_CLIENT_URL);
   } catch (error) {
     throw new ConfigError(`DOWNLOAD_CLIENT_URL: ${error.message}`);
   }
@@ -68,9 +68,6 @@ export function readConfig(env = process.env) {
     // its state (cursors, the library index, settings.json, the status file): /config, a volume or not
     dataDir: DATA_DIR,
     discoveryPrefix: 'homeassistant',
-    // Seerr's webhook instead of polling (webhook.mjs): off; kept for a push source, not a setting
-    seerrWebhookPort: null,
-    seerrWebhookToken: '',
     seerrPollMs: 60000,
     libraryPollMs: 30000,
     // How long something must stay gone from Jellyfin to count as deleted: shorter could take an upgrade or a rename

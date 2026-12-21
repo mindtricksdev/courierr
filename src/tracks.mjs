@@ -16,9 +16,10 @@
 // Every file looked at is remembered in /config/tracks.json by its path, size and mtime, so nothing is probed twice.
 // New imports (Jellyfin's library diff) go first; a pass over the whole library runs at start and every 6 hours.
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync, renameSync, statSync, lstatSync, statfsSync, unlinkSync, chmodSync, chownSync } from 'node:fs';
+import { readdirSync, openSync, fsyncSync, closeSync, existsSync, readFileSync, writeFileSync, renameSync, statSync, lstatSync, statfsSync, unlinkSync, chmodSync, chownSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
 import { languages } from './languages.mjs';
+import { saveJson, inode } from './files.mjs';
 import { arrFiles, arrFilesOf } from './media.mjs';
 import { size as sayBytes } from './format.mjs';
 
@@ -29,21 +30,49 @@ const EXTENSIONS = { '.mkv': 'matroska', '.mp4': 'mp4', '.m4v': 'mp4' };
 const VIDEO_SAME = ['codec_name', 'profile', 'width', 'height', 'pix_fmt', 'level', 'field_order', 'color_range', 'color_space', 'color_transfer', 'color_primaries', 'avg_frame_rate'];
 
 const lang = (s) => s.tags?.language ?? s.tags?.LANGUAGE ?? '';
+const SUB_FILES = new Set(['.srt', '.ass', '.ssa', '.sub', '.vtt', '.sup', '.idx']);
+
+/** The languages of the subtitle files next to a video (Bazarr's: "<name>.es.srt", "<name>.es.forced.srt"). */
+export function externalLanguages(videoPath, { code, list = readdirSync }) {
+  const dir = dirname(videoPath);
+  const stem = basename(videoPath, extname(videoPath));
+  const out = new Set();
+  let names = [];
+  try {
+    names = list(dir);
+  } catch {
+    return out;
+  }
+  for (const n of names) {
+    if (!n.startsWith(`${stem}.`) || !SUB_FILES.has(extname(n).toLowerCase())) continue;
+    for (const part of n.slice(stem.length + 1, -extname(n).length).split('.')) {
+      const c = code(part);
+      if (c) out.add(c);
+    }
+  }
+  return out;
+}
+
+// Errors of the machine, not of the file: tried again at the next pass, never remembered as the file's failure
+const PASSING = /No space|ENOSPC|Input\/output|EIO|Permission denied|EACCES|Operation not permitted|EPERM|Killed|aborted|AbortError|Interrupted|signal/i;
 const describe = (s, code) => code(lang(s)) || 'untagged';
 
 /**
  * Which streams a file keeps. `probe`: ffprobe's JSON (-show_streams -show_format); `wanted`: the profile's languages
- * (639-2/T); `original`: the original language (639-2/T) or null (unknown: all audio stays); `code`: languages().code.
+ * (639-2/T); `original`: the original language (639-2/T) or null (unknown: all audio stays); `code`: languages().code;
+ * `externalWanted`: a subtitle file next to it (Bazarr's) is in a profile language. Until the file has a subtitle in a
+ * profile language (in it, or next to it), every subtitle in it stays.
  * Returns { keep: [stream index], drop: [{ index, type, language }] }.
  */
-export function chooseStreams(probe, { wanted, original, code }) {
+export function chooseStreams(probe, { wanted, original, code, externalWanted = false }) {
   const streams = probe.streams ?? [];
   const want = new Set(wanted);
   // An unknown code (not a language) counts as untagged: kept like one
   const of = (s) => code(lang(s)) ?? '';
   const subs = streams.filter((s) => s.codec_type === 'subtitle');
   const hasWantedSub = subs.some((s) => want.has(of(s)));
-  const keepSub = (s) => want.has(of(s)) || (of(s) === '' && !hasWantedSub);
+  const anyWanted = hasWantedSub || externalWanted;
+  const keepSub = (s) => !anyWanted || want.has(of(s)) || (of(s) === '' && !hasWantedSub);
   const audio = streams.filter((s) => s.codec_type === 'audio');
   const keepAudio = (s) => !original || of(s) === '' || of(s) === original || want.has(of(s));
   const allAudio = want.size === 0 || !audio.some(keepAudio);
@@ -111,7 +140,6 @@ const LOW = existsSync('/bin/ionice') || existsSync('/usr/bin/ionice') ? ['nice'
 const low = (cmd, args) => (LOW.length ? [LOW[0], [...LOW.slice(1), cmd, ...args]] : [cmd, args]);
 
 const statKey = (st) => `${st.size}:${Math.round(st.mtimeMs)}`;
-const inode = (st) => `${st.dev}:${st.ino}`;
 
 /**
  * { radarr, sonarr, jellyfin, bazarr (bazarr.mjs), client() (the download client, downloadclient.mjs, or null), library (library.mjs: all()), notify, log,
@@ -138,8 +166,7 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
   const save = () => {
     if (!file) return;
     try {
-      writeFileSync(`${file}.tmp`, JSON.stringify(state));
-      renameSync(`${file}.tmp`, file);
+      saveJson(file, state);
     } catch (error) {
       log(`tracks: couldn't keep ${file} (${error.message})`);
     }
@@ -189,27 +216,33 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
     const key = statKey(st);
     if (state.done[f.path] === key) return 'done';
     if (state.failed[f.path]?.key === key) return 'failed';
-    const pid = f.kind === 'movie' ? intent.assigned.movies.get(f.id) : intent.assigned.series.get(f.id);
-    const profile = pid != null ? intent.profiles.get(pid) : null;
+    const { wanted } = profileOf(f);
     // No profile (or Bazarr doesn't know it yet): no intent, nothing done; asked again next pass
-    if (!profile) return 'no profile';
-    const { code, byName } = intent.lang;
-    const wanted = [...new Set((profile.items ?? []).map((i) => code(i.language)).filter(Boolean))];
     if (!wanted.length) return 'no profile';
+    const { code } = intent.lang;
     if (st.nlink > 1 || seeding.has(inode(st))) return 'seeding';
+    // Not running as root: only its own files can keep their owner (README.md, "PUID and PGID"); others are left
+    if (uid !== 0 && st.uid !== uid) return 'not ours';
     // Janitorr is about to delete it (its Leaving Soon copy): not worth a remux
     if (jellyfinItem(f.path)?.soon) return 'leaving soon';
 
-    const probe = await ffprobe(f.path);
-    const { keep, drop } = chooseStreams(probe, { wanted, original: byName(f.original), code });
+    const { probe, keep, drop } = await plan(f);
+    if (stopped) return 'stopped';
     if (!drop.length) {
       state.done[f.path] = key;
       save();
       return 'kept';
     }
-    const fail = (why) => {
-      // Gone meanwhile (Janitorr, an upgrade): nothing failed
+    // A failure of the file itself is remembered (not tried again until it changes); one of the machine (no space, a
+    // disk error, a permission, a stop) is only tried again at the next pass
+    const fail = (why, { permanent = false } = {}) => {
+      // Gone meanwhile (Janitorr, an upgrade), or Courierr stopping: nothing failed
       if (!existsSync(f.path)) return 'missing';
+      if (stopped) return 'stopped';
+      if (!permanent || PASSING.test(why)) {
+        log(`tracks: "${basename(f.path)}" left as it is for now: ${why}; tried again at the next pass`);
+        return 'retry';
+      }
       state.failed[f.path] = { key, why, title: f.title, kind: f.kind, at: new Date(now()).toISOString() };
       save();
       log(`tracks: "${basename(f.path)}" left as it is: ${why}`);
@@ -239,15 +272,17 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
     const [cmd, args] = low('ffmpeg', ['-nostdin', '-hide_banner', '-v', 'error', '-y', '-i', f.path, ...keep.flatMap((i) => ['-map', `0:${i}`]), '-map_metadata', '0', '-map_chapters', '0', '-c', 'copy', '-max_muxing_queue_size', '9999', '-f', kind, tmp]);
     const r = await run(cmd, args, { signal: abort.signal });
     if (stopped) return cleanup(), 'stopped';
-    if (r.status !== 0) return cleanup(), fail(`ffmpeg failed (${r.stderr.trim().split('\n').pop()})`);
+    // A signal (status null) is the machine's; anything else ffmpeg says is about this file
+    if (r.status !== 0) return cleanup(), fail(`ffmpeg failed (${r.stderr.trim().split('\n').pop()})`, { permanent: r.status > 0 });
     let after;
     try {
       after = await ffprobe(tmp);
     } catch (error) {
       return cleanup(), fail(`its copy can't be read (${error.message})`);
     }
+    if (stopped) return cleanup(), 'stopped';
     const wrong = verifyRemux(probe, after, keep, { code });
-    if (wrong) return cleanup(), fail(`the copy didn't check out: ${wrong}`);
+    if (wrong) return cleanup(), fail(`the copy didn't check out: ${wrong}`, { permanent: true });
     // Changed meanwhile (an upgrade, a rename): the copy is of an old file
     let now_;
     try {
@@ -259,7 +294,10 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
     try {
       chmodSync(tmp, st.mode & 0o7777);
       if (st.uid !== uid || st.gid !== statSync(tmp).gid) chownSync(tmp, st.uid, st.gid);
+      // On the disk before it takes the original's place, and the rename on the disk after
+      syncFile(tmp);
       renameSync(tmp, f.path);
+      syncFile(dirname(f.path));
     } catch (error) {
       return cleanup(), fail(`it couldn't be replaced (${error.code ?? error.message})`);
     }
@@ -279,6 +317,33 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
     log(`tracks: "${basename(f.path)}": dropped ${dropped(drop)}; ${sayBytes(freed)} freed`);
     await afterwards(f).catch((error) => log(`tracks: "${basename(f.path)}" trimmed, but ${error.message}`));
     return 'trimmed';
+  }
+
+  /** The Bazarr profile a file's movie or show has, and its languages (639-2/T); none: no intent. */
+  function profileOf(f) {
+    const pid = f.kind === 'movie' ? intent.assigned.movies.get(f.id) : intent.assigned.series.get(f.id);
+    const profile = pid != null ? intent.profiles.get(pid) : null;
+    const wanted = profile ? [...new Set((profile.items ?? []).map((i) => intent.lang.code(i.language)).filter(Boolean))] : [];
+    return { profile, wanted };
+  }
+
+  /** What a file keeps and drops, as a trim would decide it (check.mjs shows it too): probes it. */
+  async function plan(f) {
+    const { profile, wanted } = profileOf(f);
+    const { code, byName } = intent.lang;
+    const probe = await ffprobe(f.path);
+    const external = externalLanguages(f.path, { code });
+    const original = byName(f.original);
+    return { profile, wanted, original, external: [...external], probe, ...chooseStreams(probe, { wanted, original, code, externalWanted: wanted.some((w) => external.has(w)) }) };
+  }
+
+  function syncFile(path) {
+    const fd = openSync(path, 'r');
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
   }
 
   async function ffprobe(path) {
@@ -405,6 +470,7 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, client = () => null,
 
   return {
     handle,
+    plan,
     pass,
     refresh,
     start() {

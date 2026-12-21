@@ -13,7 +13,6 @@ import { activityLog } from './activity.mjs';
 import { jellyfinSocket } from './socket.mjs';
 import { seerrEvents } from './seerr.mjs';
 import { seerrPoller } from './seerr-poll.mjs';
-import { seerrWebhook } from './webhook.mjs';
 import { statusFile } from './status.mjs';
 import { VERSION } from './config.mjs';
 import { bazarrApi } from './bazarr.mjs';
@@ -79,8 +78,7 @@ export function courierr(cfg, { mqtt = null, settings = null, log: print = (l) =
   libraryItems = libraryEvents({ library, announce, deletions: removedItems, log, now, ...(itemBatchMs !== undefined ? { batchMs: itemBatchMs } : {}) });
   const activity = activityLog({ jellyfin: svc.jellyfin, library, notify, event, log, file: file('activity.json'), publicUrl: jellyfinPublic, now, ...(sleep ? { sleep } : {}), ...(stopDelayMs !== undefined ? { stopDelayMs } : {}) });
   const seerr = seerrEvents({ seerr: svc.seerr, radarr: svc.radarr, sonarr: svc.sonarr, notify, event, setStatus: sensors.setStatus, changed: () => sensors.soon(), log, publicUrl: seerrPublic, now });
-  const poller = cfg.seerrWebhookPort != null ? null : seerrPoller({ seerr: svc.seerr, handle: (p) => track(seerr.handle(p)), log, file: file('seerr.json'), now });
-  const webhook = cfg.seerrWebhookPort != null ? seerrWebhook({ port: cfg.seerrWebhookPort, token: cfg.seerrWebhookToken, handle: (p) => track(seerr.handle(p)), log }) : null;
+  const poller = seerrPoller({ seerr: svc.seerr, handle: (p) => track(seerr.handle(p)), log, file: file('seerr.json'), now });
   // The jobs that make the apps agree with each other's intent: started and stopped with their feature
   const bazarr = cfg.bazarr ? bazarrApi(cfg.bazarr) : null;
   // The download client: the environment's (DOWNLOAD_CLIENT_URL), else the page's (Settings → Connections); made again
@@ -132,7 +130,7 @@ export function courierr(cfg, { mqtt = null, settings = null, log: print = (l) =
         log,
         now,
         everyMs: statusEveryMs,
-        parts: () => ({ version: VERSION, mqttDownSince: mqtt ? (mqtt.downSince?.() ?? null) : null, jellyfinSocket: socket.status(), libraryOk: library.lastOk(), seerrPolling: !!poller, seerrOk: poller?.lastOk() ?? 0, features: store.get().features, tracks: jobs.tracks?.status() ?? null, subtitles: jobs.subtitles?.status() ?? null, downloads: jobs.downloads?.status() ?? null }),
+        parts: () => ({ version: VERSION, mqttDownSince: mqtt ? (mqtt.downSince?.() ?? null) : null, jellyfinSocket: socket.status(), libraryOk: library.lastOk(), seerrPolling: true, seerrOk: poller.lastOk(), features: store.get().features, tracks: jobs.tracks?.status() ?? null, subtitles: jobs.subtitles?.status() ?? null, downloads: jobs.downloads?.status() ?? null }),
       })
     : null;
 
@@ -152,7 +150,7 @@ export function courierr(cfg, { mqtt = null, settings = null, log: print = (l) =
     timers.push(t);
   };
 
-  const page = pageApi({ cfg, store, svc, mqtt, bazarr, client, jobs, journal, box, status: () => status?.body() ?? null, library, port, log, now });
+  const page = pageApi({ cfg, store, svc, mqtt, bazarr, client, deletions: removedItems, jobs, journal, box, status: () => status?.body() ?? null, library, port, log, now });
 
   return {
     page,
@@ -184,8 +182,7 @@ export function courierr(cfg, { mqtt = null, settings = null, log: print = (l) =
       track(removedItems.resume());
       await quietly('activity', () => activity.catchUp());
       socket.start();
-      if (poller) await quietly('seerr', () => poller.poll());
-      if (webhook) log(`webhook: Seerr's webhook taken on port ${await webhook.listen()} (POST /seerr): not polling`);
+      await quietly('seerr', () => poller.poll());
       // Tracked, so a stop (idle()) waits for a read in hand
       every(cfg.libraryPollMs, () =>
         track(
@@ -196,7 +193,7 @@ export function courierr(cfg, { mqtt = null, settings = null, log: print = (l) =
           }),
         ),
       );
-      if (poller) every(cfg.seerrPollMs, () => quietly('seerr', () => poller.poll()));
+      every(cfg.seerrPollMs, () => quietly('seerr', () => poller.poll()));
       status?.write();
       status?.start();
       started = true;
@@ -218,7 +215,6 @@ export function courierr(cfg, { mqtt = null, settings = null, log: print = (l) =
       svc.stop();
       status?.stop();
       socket.close();
-      await webhook?.close();
     },
     availability: AVAILABILITY,
   };

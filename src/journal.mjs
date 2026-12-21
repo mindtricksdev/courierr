@@ -1,7 +1,8 @@
 // What Courierr did, for its page: the recent activity (human sentences, kept in /config/journal.json, the last 500)
 // and the log (its lines, in memory, the last 1000, and in /config/logs/courierr.txt, rotated at 1 MB into
 // courierr.0.txt … courierr.4.txt like the *arr apps' log files). All bounded, so they never grow.
-import { readFileSync, writeFileSync, renameSync, appendFileSync, statSync, mkdirSync, existsSync, unlinkSync } from 'node:fs';
+import { saveJson } from './files.mjs';
+import { readFileSync, renameSync, appendFileSync, statSync, mkdirSync, existsSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const KEEP_ACTIVITY = 500;
@@ -40,8 +41,7 @@ export function journal({ file = null, logDir = null, now = () => Date.now(), ke
     timer = null;
     if (!file) return;
     try {
-      writeFileSync(`${file}.tmp`, JSON.stringify(entries));
-      renameSync(`${file}.tmp`, file);
+      saveJson(file, entries);
     } catch {
       // Kept in memory; the next one tries again
     }

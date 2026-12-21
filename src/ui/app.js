@@ -247,12 +247,18 @@ function passBlock(pass, tracksOn, waiting = 0) {
 }
 async function activityPage(el) {
   toolbar([{ id: 'refresh', icon: 'refresh', label: 'Refresh', run: () => show() }]);
-  const [items, status] = await Promise.all([api('/activity?limit=200'), api('/status')]);
+  const [items, status, held] = await Promise.all([api('/activity?limit=200'), api('/status'), api('/deletions/held')]);
   state.status = status;
+  // Needs a look: deletions held for a person, and the health warnings that point at a page
+  const look = [
+    ...held.map((h) => `<tr><td style="width:36px"><span class="status-icon error">${icon('trash')}</span></td><td><b>${esc(h.names)}</b><div class="small muted">Deleted in Jellyfin; held, not removed from ${h.kind === 'movie' ? 'Radarr' : 'Sonarr'}: too many deletions at once. Confirm only if that was you.</div></td><td class="num nowrap"><button class="btn primary" data-confirm="${esc(h.id)}">Confirm</button> <button class="btn" data-dismiss="${esc(h.id)}">Keep</button></td></tr>`),
+    ...status.health.filter((x) => x.source !== 'Deletions' && x.level !== 'notice').map((x) => `<tr><td style="width:36px"><span class="status-icon ${x.level === 'error' ? 'error' : 'warning'}">${icon(x.level === 'error' ? 'error' : 'warning')}</span></td><td colspan="2">${esc(x.message)}</td></tr>`),
+  ].join('');
   const t = status.jobs.tracks;
   const d = status.jobs.downloads;
   const rows = items.map((e) => `<tr><td style="width:36px">${kindCell(e)}</td><td><b>${esc(e.subject)}</b><div class="small muted">${esc(e.text)}</div></td><td class="nowrap muted small" title="${esc(when(e.at))}">${esc(ago(e.at))}</td></tr>`).join('');
   el.innerHTML = `
+    ${look ? `<div class="section"><div class="legend">Needs a look</div><table><tbody>${look}</tbody></table></div>` : ''}
     <div class="section"><div class="legend">Queue</div>
       <h3 style="margin:0 0 4px;font-size:15px">Library pass</h3>${passBlock(t?.pass, !!t, t?.waiting)}
       ${t ? `<p class="small muted" style="margin-top:10px">${t.trimmed ? `${plural(t.trimmed, 'file')} trimmed so far, ${size(t.freed)} freed.` : 'Nothing trimmed yet.'}${t.next ? ` Next pass ${inTime(t.next)}.` : ''}</p>` : ''}
@@ -261,6 +267,22 @@ async function activityPage(el) {
     <div class="section"><div class="legend">History</div>
       ${items.length ? `<table><tbody>${rows}</tbody></table>` : '<div class="empty">Nothing yet: what Courierr does shows up here.</div>'}
     </div>`;
+  el.querySelectorAll('button[data-confirm]').forEach((b) => (b.onclick = async () => {
+    if (!confirm('Remove it from Radarr/Sonarr (after checking it again)?')) return;
+    b.disabled = true;
+    try {
+      await api('/deletions/confirm', { method: 'POST', body: { ids: [b.dataset.confirm] } });
+      toast('Confirmed: checked again and removed');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+    show();
+  }));
+  el.querySelectorAll('button[data-dismiss]').forEach((b) => (b.onclick = async () => {
+    await api('/deletions/dismiss', { method: 'POST', body: { ids: [b.dataset.dismiss] } }).catch((e) => toast(e.message, 'error'));
+    toast('Kept in Radarr/Sonarr');
+    show();
+  }));
 }
 
 // ---- Library
@@ -297,7 +319,7 @@ async function libraryPage(el) {
     </div>
     <div class="section"><div class="legend">Library pass</div>${passBlock(lib.pass?.pass, lib.on, lib.pass?.waiting)}</div>
     <div class="section"><div class="legend">Trimmed</div>
-      <p class="small muted">Each file keeps the subtitles in its Bazarr profile’s languages and the audio in the original language plus those. Red: audio dropped; orange: subtitles dropped; green: kept.${(lib.pass?.trimmed ?? 0) > lib.trimmed.length ? ` ${lib.pass.trimmed - lib.trimmed.length} trimmed before this list began (Courierr 2.3) are counted above, not listed.` : ''}</p>
+      <p class="small muted">Each file keeps the subtitles in its Bazarr profile’s languages and the audio in the original language plus those. Red: audio dropped; orange: subtitles dropped; green: kept.${(lib.pass?.trimmed ?? 0) > lib.trimmed.length ? ` ${lib.pass.trimmed - lib.trimmed.length} trimmed earlier are counted above, not listed.` : ''}</p>
       ${rows ? `<table><thead><tr><th>Title</th><th class="hide-phone">Dropped</th><th class="hide-phone">Kept</th><th class="num">Freed</th><th class="hide-phone">When</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="empty">Nothing trimmed yet.</div>'}
     </div>
     ${failed ? `<div class="section"><div class="legend">Couldn’t be trimmed</div><p class="small muted">Left exactly as they were. Each is tried again once the file changes (an upgrade).</p><table><thead><tr><th>File</th><th>Why</th><th>When</th></tr></thead><tbody>${failed}</tbody></table></div>` : ''}`;
@@ -349,10 +371,12 @@ async function generalPage(el) {
   const s = await api('/settings');
   const g = s.general;
   let auth = g.authRequired;
+  let checkUpdates = g.checkUpdates;
+  let frameFrom = (g.frameFrom ?? []).join(', ');
   state.dirty = false;
   const save = async () => {
     try {
-      await api('/settings', { method: 'PUT', body: { general: { authRequired: auth } } });
+      await api('/settings', { method: 'PUT', body: { general: { authRequired: auth, checkUpdates, frameFrom } } });
       state.dirty = false;
       toast('Settings saved');
       show();
@@ -367,7 +391,11 @@ async function generalPage(el) {
     <div class="section"><div class="legend">Security</div>
       ${row('Authentication', 'Jellyfin administrator (login page)', 'Only a Jellyfin administrator can sign in; Jellyfin checks the password.')}
       <div class="form-group"><label for="auth">Authentication Required</label><div><select id="auth"><option value="enabled">Enabled</option><option value="disabledForLocalAddresses">Disabled for Local Addresses</option></select><div class="help">Change which requests authentication is required for. Behind Docker’s port mapping every visitor may look local: do not change unless you understand the risks.</div></div></div>
-      <div class="form-group"><label for="apikey">API Key</label><div><div style="display:flex;gap:8px;max-width:520px"><input type="password" id="apikey" value="${esc(g.apiKey)}" readonly aria-label="API key"><button class="btn icon-only" id="show-key" title="Show">${icon('info')}</button><button class="btn icon-only danger" id="new-key" title="Regenerate">${icon('refresh')}</button></div><div class="help">For scripts: send it as the X-Api-Key header to /api/v1.</div></div></div>
+      <div class="form-group"><label for="frames">Allowed to embed</label><div><input type="text" id="frames" placeholder="http://192.168.1.5:8095" value="${esc(frameFrom)}"><div class="help">Dashboards that may show this page in a frame (Organizr, Homarr), comma separated. Empty: no site may.</div></div></div>
+      <div class="form-group"><label for="apikey">API Key</label><div><div style="display:flex;gap:8px;max-width:520px"><input type="password" id="apikey" value="${esc(g.apiKey ?? '')}" placeholder="${g.apiKey ? '' : 'Sign in to see it'}" readonly aria-label="API key"><button class="btn icon-only" id="show-key" title="Show">${icon('info')}</button><button class="btn icon-only danger" id="new-key" title="Regenerate">${icon('refresh')}</button></div><div class="help">For scripts: send it as the X-Api-Key header to /api/v1.</div></div></div>
+    </div>
+    <div class="section"><div class="legend">Updates</div>
+      <div class="form-group"><label for="updates">Check for updates</label><div><label class="check"><input type="checkbox" id="updates" ${checkUpdates ? 'checked' : ''}> Ask GitHub for a newer Courierr every 6 hours</label><div class="help">Only shows “update available” on System → Status; nothing is installed.</div></div></div>
     </div>
     <div class="section"><div class="legend">UI</div>
       <div class="form-group"><label for="theme">Theme</label><div><select id="theme"><option value="dark">Dark</option><option value="light">Light</option><option value="auto">Same as the system</option></select><div class="help">Kept in this browser.</div></div></div>
@@ -387,7 +415,10 @@ async function generalPage(el) {
   sel.onchange = () => setTheme(sel.value);
   const a = document.getElementById('auth');
   a.value = auth;
-  a.onchange = () => ((auth = a.value), (state.dirty = auth !== g.authRequired), bar());
+  const dirty = () => ((state.dirty = auth !== g.authRequired || checkUpdates !== g.checkUpdates || frameFrom !== (g.frameFrom ?? []).join(', ')), bar());
+  a.onchange = () => ((auth = a.value), dirty());
+  document.getElementById('updates').onchange = (e) => ((checkUpdates = e.target.checked), dirty());
+  document.getElementById('frames').oninput = (e) => ((frameFrom = e.target.value), dirty());
   const key = document.getElementById('apikey');
   document.getElementById('show-key').onclick = () => (key.type = key.type === 'password' ? 'text' : 'password');
   document.getElementById('new-key').onclick = async () => {

@@ -7,7 +7,8 @@
 //                                         than 10 minutes late is followed, not told
 //   AuthenticationFailed                  a failed login: a message
 //   SubtitleDownloadFailure               a message
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { saveJson } from './files.mjs';
 import { playbackTracker, playbackEvent, playbackNote } from './playback.mjs';
 import { record } from './library.mjs';
 import { itemTitle, watching, eventItem, pad, ago } from './text.mjs';
@@ -35,8 +36,7 @@ export function activityLog({ jellyfin, library, notify, event, log, file = null
   function save() {
     if (!file) return;
     try {
-      writeFileSync(`${file}.tmp`, JSON.stringify({ lastId }));
-      renameSync(`${file}.tmp`, file);
+      saveJson(file, { lastId });
     } catch (error) {
       log(`activity: couldn't keep where the log is (${error.message})`);
     }
