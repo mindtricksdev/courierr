@@ -1,4 +1,10 @@
 <p align="center"><img src="docs/logo.svg" width="96" height="96" alt="Courierr logo: a teal circle with a white arrow carrying an envelope"></p>
+<p align="center">
+<a href="https://github.com/mindtricksdev/courierr/actions/workflows/ci.yml"><img src="https://github.com/mindtricksdev/courierr/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+<a href="https://github.com/mindtricksdev/courierr/releases/latest"><img src="https://img.shields.io/github/v/release/mindtricksdev/courierr" alt="Latest release"></a>
+<a href="https://github.com/mindtricksdev/courierr/pkgs/container/courierr"><img src="https://img.shields.io/badge/image-ghcr.io-blue" alt="Image on ghcr.io"></a>
+<a href="LICENSE"><img src="https://img.shields.io/github/license/mindtricksdev/courierr" alt="MIT license"></a>
+</p>
 
 # Courierr
 
@@ -468,8 +474,11 @@ Seerr's settings. The others aren't looked at yet: their files aren't trimmed, a
 node --test      # fake Seerr, Radarr, Sonarr, Jellyfin, Bazarr, Transmission, qBittorrent and an MQTT broker
 ```
 
-A version tag (`git tag v1.2.3 && git push --tags`) builds the image for amd64 and arm64 and pushes it to
-`ghcr.io/mindtricksdev/courierr` (`1.2.3`, `1.2`, `1`, `latest`).
+To release, set the version in `package.json`, add its section to [CHANGELOG.md](CHANGELOG.md), then push a matching
+tag (`git tag v1.2.3 && git push --tags`). CI builds the image for amd64 and arm64 and pushes it to
+`ghcr.io/mindtricksdev/courierr` (`1.2.3`, `1.2`, `1`, `latest`), then makes the GitHub Release from the changelog.
+
+Found a security problem? See [SECURITY.md](SECURITY.md).
 
 ## License
 

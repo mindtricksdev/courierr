@@ -1,0 +1,166 @@
+# Changelog
+
+What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and versions follow [Semantic Versioning](https://semver.org/).
+
+## [3.1.2] - 2026-12-21
+
+No change in what Courierr does. Only how it's released:
+
+### Added
+- A GitHub Release for every version, with its notes from this changelog.
+- The image comes with an SBOM and build provenance.
+- SECURITY.md, issue templates, and Dependabot for the workflow and the base image.
+
+### Changed
+- CI checks that a version tag matches package.json, and labels the image with that version.
+
+## [3.1.1] - 2026-12-21
+
+### Fixed
+- The container stops right away: a stop no longer waits on ffmpeg (its copy is thrown away anyway).
+- ffmpeg reads at the lowest best-effort disk priority instead of idle, which a busy disk could starve for minutes.
+
+## [3.1.0] - 2026-12-21
+
+### Breaking
+- `TRANSMISSION_URL` is gone. Use `DOWNLOAD_CLIENT_URL` (for example `transmission://user:password@transmission:9091`)
+  or set the download client in Settings → Connections.
+
+### Added
+- qBittorrent, next to Transmission: Settings → Connections or `DOWNLOAD_CLIENT_URL`.
+- Its own logo and icons.
+
+### Changed
+- Deletions are never done many at once: a large batch waits for a person to confirm, and they're spaced out. An empty
+  root folder counts as "can't tell", so nothing is removed.
+- A download is removed only when every video in it was imported and it isn't cross-seeded.
+- A subtitle outside your Bazarr profile stays until one in the profile exists.
+- The library pass's time left leaves out files already done.
+- The healthcheck is about Courierr itself.
+- The README, in plain words.
+
+### Fixed
+- Track trimming: a failure of the machine is tried again, the new copy is synced to disk before it replaces the file,
+  and a file Courierr can't own is left alone.
+- Sign-in: attempts are counted before Jellyfin answers, a request through a proxy or by name is never "local", and
+  other sites can't frame the page.
+- Saved secrets aren't sent to a new address when a connection's address changes.
+- A silent Jellyfin socket is opened again.
+
+### Removed
+- The Seerr webhook stub and retired Home Assistant sensors.
+
+## [3.0.0] - 2026-12-21
+
+Includes 2.4.0, which was never released on its own.
+
+### Breaking
+- The feature switches in the environment are gone. Each job is now a checkbox on Courierr's page (Settings), kept in
+  `/config/settings.json` and applied live. `MQTT_URL` is optional.
+
+### Added
+- Courierr's own page on port 8484, like the *arr apps: sign in with a Jellyfin administrator (Authentication
+  Required), an API key and a JSON API, log files in `/config/logs`, and "update available".
+- Notification connections: ntfy, Discord, Telegram, Gotify, Apprise and a webhook.
+- `PUID` and `PGID`.
+
+### Changed
+- Jellyfin users are kept on Smart subtitles.
+- Track trimming skips what Janitorr is about to delete, and a file that's gone meanwhile isn't a failure.
+
+## [2.3.0] - 2026-12-21
+
+### Added
+- Tracks follow Bazarr's languages (`TRIM_TRACKS`).
+- Jellyfin's subtitle language follows Bazarr (`SET_JELLYFIN_SUBTITLES`).
+- Finished downloads don't pile up in Transmission (`CLEANUP_DOWNLOADS`).
+- The image carries ffmpeg.
+
+## [2.2.4] - 2026-12-17
+
+### Fixed
+- A stop right after Jellyfin drops an item no longer loses its cleanup.
+- Janitorr is named only for the exact item that was leaving soon.
+- *arr log folders match exactly (Far Meridian is not Far Meridian Girls).
+- The Seerr poller pages by `updatedAt` (about 5 calls a quiet minute), pages issues past 20, and prunes its state.
+
+## [2.2.3] - 2026-12-17
+
+### Changed
+- A deletion Janitorr did says so in its title: "Janitorr removed The Glass Orchard".
+
+## [2.2.2] - 2026-12-17
+
+### Changed
+- Numbers read the way people say them: sizes drop a trailing .0 (12 GB, 4.2 GB), durations round to their natural
+  unit (2 h 5 min, 3 days, 2 weeks).
+
+## [2.2.1] - 2026-12-17
+
+### Fixed
+- `library.json` keeps the sizes and Leaving Soon marks as soon as they're read, not only when items come or go.
+
+## [2.2.0] - 2026-12-17
+
+### Added
+- A deletion says who removed it (Janitorr, or by hand in Radarr/Sonarr) and the space freed.
+- `item_deleted` events carry `by` and `freed`.
+
+## [2.1.0] - 2026-12-17
+
+### Changed
+- `arr/notify` is exactly a Home Assistant notify action's data (`title`, `message`, `data`), poster included.
+- A stop never waits for a deletion check: the check is kept in `/config` and resumed at the next start.
+- Plain titles and sentences, no emoji.
+
+## [2.0.0] - 2026-12-17
+
+### Breaking
+- `SEND_NOTIFICATIONS` is now `MQTT_SEND_READABLE_NOTIFICATIONS` and `CREATE_HOME_ASSISTANT_SENSORS` is
+  `MQTT_SYNC_HA_SENSORS`. The 1.x names are gone.
+- The discovery prefix, timings, Seerr webhook port and token, and `CONFIG_DIR` are internal now; any other variable
+  is ignored.
+
+## [1.2.0] - 2026-12-17
+
+### Changed
+- Settings named for what they do: `NOTIFY` → `SEND_NOTIFICATIONS`, `MQTT_DISCOVERY` → `CREATE_HOME_ASSISTANT_SENSORS`,
+  `DRY_RUN` → `CLEANUP_DRY_RUN`, `SETTLE_SECONDS` → `JELLYFIN_DELETE_SETTLE_SECONDS`, `SENSORS_SECONDS` →
+  `SENSORS_REFRESH_SECONDS`. The old names still work in 1.x, with a warning in the log.
+
+## [1.1.0] - 2026-12-17
+
+### Changed
+- Jellyfin's library changes are the same events Jellyfin's Webhook plugin sends; a new show is told once.
+- State lives in `/config`, and a volume there is optional.
+- Messages in English throughout. The README, rewritten.
+
+### Removed
+- `TRANSMISSION_URL` and the torrents sensor (the Radarr/Sonarr queues cover any download client).
+- `AVAILABLE_SHORT_MESSAGE`.
+
+## [1.0.0] - 2026-12-17
+
+First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no inbound connections.
+
+- Three settings: Seerr's URL and key, and an MQTT URL. Radarr, Sonarr and Jellyfin are read from Seerr.
+- Playback, failed sign-ins and subtitle failures from Jellyfin; available, leaving soon and removed from its library.
+- Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
+- An admin's request for someone else counts as approved.
+
+[3.1.2]: https://github.com/mindtricksdev/courierr/compare/v3.1.1...v3.1.2
+[3.1.1]: https://github.com/mindtricksdev/courierr/compare/v3.1.0...v3.1.1
+[3.1.0]: https://github.com/mindtricksdev/courierr/compare/v3.0.0...v3.1.0
+[3.0.0]: https://github.com/mindtricksdev/courierr/compare/v2.3.0...v3.0.0
+[2.3.0]: https://github.com/mindtricksdev/courierr/compare/v2.2.4...v2.3.0
+[2.2.4]: https://github.com/mindtricksdev/courierr/compare/v2.2.3...v2.2.4
+[2.2.3]: https://github.com/mindtricksdev/courierr/compare/v2.2.2...v2.2.3
+[2.2.2]: https://github.com/mindtricksdev/courierr/compare/v2.2.1...v2.2.2
+[2.2.1]: https://github.com/mindtricksdev/courierr/compare/v2.2.0...v2.2.1
+[2.2.0]: https://github.com/mindtricksdev/courierr/compare/v2.1.0...v2.2.0
+[2.1.0]: https://github.com/mindtricksdev/courierr/compare/v2.0.0...v2.1.0
+[2.0.0]: https://github.com/mindtricksdev/courierr/compare/v1.2.0...v2.0.0
+[1.2.0]: https://github.com/mindtricksdev/courierr/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/mindtricksdev/courierr/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/mindtricksdev/courierr/releases/tag/v1.0.0
