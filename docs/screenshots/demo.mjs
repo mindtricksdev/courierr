@@ -25,7 +25,7 @@ const connections = [
 
 const pass = { at: 212, of: 315, since: at(108), running: true, eta: new Date(Date.now() + 66 * 60000).toISOString(), done: null };
 const status = {
-  version: '3.3.0',
+  version: JSON.parse(readFileSync(new URL('../../package.json', import.meta.url))).version,
   connections,
   health: [{ level: 'warning', source: 'Downloads', message: '2 downloads were never imported (Downloads)' }],
   status: { jellyfinSocket: 'connected', libraryOk: Date.now() - 20000, seerrOk: Date.now() - 40000 },

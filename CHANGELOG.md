@@ -3,7 +3,10 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [3.3.1] - 2026-12-22
+
+### Changed
+- The logo is drawn like the other \*arr icons: a light disc, a slate shape and one bright core.
 
 ### Fixed
 - A file someone is watching in Jellyfin (paused too) is no longer replaced under them: it waits for the next run.
@@ -227,6 +230,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.3.1]: https://github.com/mindtricksdev/courierr/compare/v3.3.0...v3.3.1
 [3.3.0]: https://github.com/mindtricksdev/courierr/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/mindtricksdev/courierr/compare/v3.1.2...v3.2.0
 [3.1.2]: https://github.com/mindtricksdev/courierr/compare/v3.1.1...v3.1.2

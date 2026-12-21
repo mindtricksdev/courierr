@@ -1,6 +1,6 @@
 {
   "name": "courierr",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "description": "Your *arr stack, in agreement: the glue between Sonarr, Radarr, Seerr, Bazarr, Jellyfin and your download client. It carries what one app wants to the others, keeps your library tidy, and tells you what happened.",
   "type": "module",
   "license": "MIT",

@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo.svg" width="96" height="96" alt="Courierr logo: two chain links locked together on a teal circle"></p>
+<p align="center"><img src="docs/logo.svg" width="96" height="96" alt="Courierr logo: two slate chain links joined by a teal core"></p>
 <p align="center">
 <a href="https://github.com/mindtricksdev/courierr/actions/workflows/ci.yml"><img src="https://github.com/mindtricksdev/courierr/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
 <a href="https://github.com/mindtricksdev/courierr/releases/latest"><img src="https://img.shields.io/github/v/release/mindtricksdev/courierr" alt="Latest release"></a>

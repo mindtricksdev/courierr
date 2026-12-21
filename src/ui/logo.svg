@@ -1,9 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Courierr">
-  <title>Courierr</title>
-  <circle cx="32" cy="32" r="31" fill="#14b8a6"/>
-  <g transform="rotate(-45 32 32)" fill="none" stroke-width="7" stroke-linecap="round">
-    <rect x="9" y="24" width="27" height="16" rx="8" stroke="#fff"/>
-    <rect x="28" y="24" width="27" height="16" rx="8" stroke="#ccfbf1"/>
-    <path d="M28 32h8" stroke="#fff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Courierr"><title>Courierr</title>
+  <circle cx="32" cy="32" r="32" fill="#eee"/>
+  <g transform="rotate(-45 32 32)" fill="none" stroke="#3a3f51" stroke-width="8.5">
+    <rect x="5" y="22.5" width="31" height="19" rx="9.5"/>
+    <rect x="28" y="22.5" width="31" height="19" rx="9.5"/>
+    <path d="M9 22.5h11M44 22.5h11M9 41.5h11M44 41.5h11" stroke="#14b8a6" stroke-width="1.6"/>
+    <circle cx="32" cy="32" r="9.5" fill="#14b8a6" stroke="#eee" stroke-width="2.5"/>
   </g>
 </svg>
