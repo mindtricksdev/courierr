@@ -26,7 +26,7 @@ export function preferenceChanges(users, code, done) {
 }
 
 /** { jellyfin, bazarr, log, file, now }. Returns { run(), start(), stop(), status() }. */
-export function subtitlePreference({ jellyfin, bazarr, log, file = null, now = () => Date.now() }) {
+export function subtitlePreference({ jellyfin, bazarr, log, journal = null, file = null, now = () => Date.now() }) {
   let done = null;
   try {
     if (file) done = JSON.parse(readFileSync(file, 'utf8'));
@@ -37,7 +37,8 @@ export function subtitlePreference({ jellyfin, bazarr, log, file = null, now = (
   let lastOk = 0;
   let lastError = null;
 
-  async function run() {
+  /** `all`: every user again, as if the language had just changed (the page's System → Tasks). */
+  async function run({ all = false } = {}) {
     const id = await bazarr.defaultProfile();
     const profile = (await bazarr.profiles()).find((p) => p.profileId === id);
     const first = profile?.items?.[0]?.language;
@@ -45,10 +46,11 @@ export function subtitlePreference({ jellyfin, bazarr, log, file = null, now = (
     const code = jellyfinCode(await jellyfin.get('/Localization/Cultures'), first.split('-')[0]);
     if (!code) throw new Error(`Jellyfin knows no language "${first}" (Bazarr's profile ${profile.name})`);
     const users = (await jellyfin.get('/Users')) ?? [];
-    const changes = preferenceChanges(users, code, done);
+    const changes = preferenceChanges(users, code, all ? null : done);
     for (const c of changes) {
       await jellyfin.post(`/Users/Configuration?userId=${c.id}`, c.config);
       log(`subtitles: ${c.name} now prefers ${code} subtitles (Bazarr's profile ${profile.name}; mode ${c.config.SubtitleMode})`);
+      journal?.add({ kind: 'subtitles', subject: c.name, text: `${c.name} now prefers ${code} subtitles in Jellyfin (Bazarr's profile ${profile.name})` });
     }
     done = { lang: code, profile: profile.name, users: users.map((u) => u.Id) };
     if (file) {
@@ -72,6 +74,7 @@ export function subtitlePreference({ jellyfin, bazarr, log, file = null, now = (
 
   return {
     run,
+    runNow: () => run({ all: true }),
     start() {
       tick();
       timer = setInterval(tick, EVERY);

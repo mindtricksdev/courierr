@@ -118,8 +118,9 @@ const inode = (st) => `${st.dev}:${st.ino}`;
  *   file (tracks.json, or null), now, sleep, run (exec, for the tests) }.
  * Returns { start(), stop(), nudge(payload), handle(file) (one file, for the tests), status(), pass() }.
  */
-export function trimmer({ radarr, sonarr, jellyfin, bazarr, transmission = null, library = null, notify, log, file = null, now = () => Date.now(), sleep = (ms) => new Promise((d) => setTimeout(d, ms)), run = exec, pauseMs = 5000, uid = process.getuid?.() ?? 0 }) {
-  let state = { done: {}, failed: {}, firstPass: null, trimmed: 0, freed: 0, passes: 0 };
+export function trimmer({ radarr, sonarr, jellyfin, bazarr, transmission = null, library = null, notify, log, journal = null, file = null, now = () => Date.now(), sleep = (ms) => new Promise((d) => setTimeout(d, ms)), run = exec, pauseMs = 5000, uid = process.getuid?.() ?? 0 }) {
+  // files: what was trimmed in each file (the page's Library), by path
+  let state = { done: {}, failed: {}, files: {}, firstPass: null, trimmed: 0, freed: 0, passes: 0 };
   try {
     if (file) state = { ...state, ...JSON.parse(readFileSync(file, 'utf8')) };
   } catch {
@@ -195,6 +196,8 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, transmission = null,
     const wanted = [...new Set((profile.items ?? []).map((i) => code(i.language)).filter(Boolean))];
     if (!wanted.length) return 'no profile';
     if (st.nlink > 1 || seeding.has(inode(st))) return 'seeding';
+    // Janitorr is about to delete it (its Leaving Soon copy): not worth a remux
+    if (jellyfinItem(f.path)?.soon) return 'leaving soon';
 
     const probe = await ffprobe(f.path);
     const { keep, drop } = chooseStreams(probe, { wanted, original: byName(f.original), code });
@@ -204,9 +207,12 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, transmission = null,
       return 'kept';
     }
     const fail = (why) => {
-      state.failed[f.path] = { key, why };
+      // Gone meanwhile (Janitorr, an upgrade): nothing failed
+      if (!existsSync(f.path)) return 'missing';
+      state.failed[f.path] = { key, why, title: f.title, kind: f.kind, at: new Date(now()).toISOString() };
       save();
       log(`tracks: "${basename(f.path)}" left as it is: ${why}`);
+      journal?.add({ kind: 'tracks', level: 'warn', subject: f.title, text: `${basename(f.path)} left as it is: ${why}` });
       return 'failed';
     };
     try {
@@ -261,6 +267,10 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, transmission = null,
     const freed = Math.max(0, st.size - fresh.size);
     state.done[f.path] = statKey(fresh);
     delete state.failed[f.path];
+    const langs = (type) => [...new Set(drop.filter((d) => d.type === type).map((d) => d.language))];
+    const keptLangs = (type) => [...new Set(probe.streams.filter((x) => x.codec_type === type && keep.includes(x.index)).map((x) => code(lang(x)) || 'untagged'))];
+    state.files[f.path] = { title: f.title, kind: f.kind, at: new Date(now()).toISOString(), freed, dropped: { audio: langs('audio'), subtitle: langs('subtitle'), count: drop.length }, kept: { audio: keptLangs('audio'), subtitle: keptLangs('subtitle') } };
+    journal?.add({ kind: 'tracks', subject: f.title, text: `${basename(f.path)}: dropped ${dropped(drop)} · ${sayBytes(freed)}` });
     state.trimmed++;
     state.freed += freed;
     if (state.firstPass && !state.firstPass.done) (state.firstPass.trimmed++, (state.firstPass.freed += freed));
@@ -306,6 +316,8 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, transmission = null,
       }
       counts[what] = (counts[what] ?? 0) + 1;
       progress.at++;
+      progress.bytesDone += f.size ?? 0;
+      if (what === 'seeding') progress.waiting++;
       if (what === 'trimmed') await sleep(pauseMs);
     }
   }
@@ -328,7 +340,7 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, transmission = null,
     await refresh();
     const files = await arrFiles({ radarr, sonarr });
     if (!state.firstPass) state.firstPass = { started: now(), done: false, trimmed: 0, freed: 0, files: files.length };
-    progress = { at: 0, of: files.length, started: now() };
+    progress = { at: 0, of: files.length, started: now(), bytesDone: 0, bytes: files.reduce((n, f) => n + (f.size ?? 0), 0), waiting: 0 };
     log(`tracks: looking at ${files.length} files${state.passes ? '' : ' (the first pass: each one is probed once, then remembered)'}`);
     const counts = {};
     await each(files, counts);
@@ -337,8 +349,9 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, transmission = null,
     const paths = new Set(files.map((f) => f.path));
     for (const p of Object.keys(state.done)) if (!paths.has(p)) delete state.done[p];
     for (const p of Object.keys(state.failed)) if (!paths.has(p)) delete state.failed[p];
+    for (const p of Object.keys(state.files)) if (!paths.has(p)) delete state.files[p];
     state.passes++;
-    progress.waiting = counts.seeding ?? 0;
+    progress.done = now();
     const said = Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ');
     log(`tracks: pass done (${said || 'nothing'})`);
     if (!state.firstPass.done) {
@@ -357,12 +370,14 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, transmission = null,
     save();
   }
 
+  let next = 0;
+  let passing = false;
   async function loop() {
-    let next = 0;
     while (!stopped) {
       if (urgent.length) await nudged();
       else if (now() >= next) {
         try {
+          passing = true;
           await pass();
           lastError = null;
           lastOk = now();
@@ -371,6 +386,8 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, transmission = null,
           if (lastError !== error.message) log(`tracks: ${error.message}; trying again in 10 minutes`);
           lastError = error.message;
           next = now() + RETRY_FAILED_PASS;
+        } finally {
+          passing = false;
         }
       } else {
         await new Promise((done) => {
@@ -395,6 +412,15 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, transmission = null,
       abort.abort();
       wake?.();
     },
+    /** A pass now (the page's System → Tasks); false when one is already running. */
+    runNow() {
+      if (passing) return false;
+      next = 0;
+      wake?.();
+      return true;
+    },
+    /** What was trimmed, file by file, and what couldn't be (the page's Library). */
+    files: () => ({ trimmed: Object.entries(state.files).map(([path, x]) => ({ path, ...x })), failed: Object.entries(state.failed).map(([path, x]) => ({ path, title: x.title, kind: x.kind, at: x.at, why: x.why })) }),
     /** A new import (Jellyfin's ItemAdded payload): its movie's or show's files go first. */
     nudge(p) {
       if (p.ItemType === 'Movie' && p.Provider_tmdb) urgent.push({ tmdb: p.Provider_tmdb });
@@ -409,9 +435,10 @@ export function trimmer({ radarr, sonarr, jellyfin, bazarr, transmission = null,
       trimmed: state.trimmed,
       freed: state.freed,
       failed: Object.keys(state.failed).length,
-      pass: progress.of ? { at: progress.at, of: progress.of, since: new Date(progress.started).toISOString() } : null,
+      pass: progress.of ? { at: progress.at, of: progress.of, since: new Date(progress.started).toISOString(), running: passing, eta: passing && progress.bytesDone > 0 && progress.bytes > progress.bytesDone ? new Date(now() + ((now() - progress.started) * (progress.bytes - progress.bytesDone)) / progress.bytesDone).toISOString() : null, done: progress.done ? new Date(progress.done).toISOString() : null } : null,
       firstPassDone: !!state.firstPass?.done,
       waiting: progress.waiting ?? 0,
+      next: !passing && next ? new Date(next).toISOString() : null,
       lastOk,
       problem: lastError ? `tracks: ${lastError}` : null,
     }),

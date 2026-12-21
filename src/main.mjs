@@ -17,7 +17,8 @@ try {
 }
 
 let connected = () => {};
-const mqtt = mqttClient({ ...cfg.mqtt, clientId: 'courierr', will: { topic: AVAILABILITY, payload: 'offline', qos: 1, retain: true }, onConnect: () => connected(), log });
+// MQTT is optional: without MQTT_URL, no sensors and no arr/notify (the page and the other connections still work)
+const mqtt = cfg.mqtt ? mqttClient({ ...cfg.mqtt, clientId: 'courierr', will: { topic: AVAILABILITY, payload: 'offline', qos: 1, retain: true }, onConnect: () => connected(), log }) : null;
 const app = courierr(cfg, { mqtt, log });
 // Every (re)connection: the sensors' configs and values again (a broker that restarted may have lost them)
 connected = () => app.sensors.announce();
@@ -29,8 +30,10 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
     await app.stop().catch(() => {});
     await app.idle();
     // Said before going (a clean disconnect doesn't send the last will)
-    mqtt.publish(AVAILABILITY, 'offline', { qos: 1, retain: true });
-    await mqtt.close();
+    if (mqtt) {
+      mqtt.publish(AVAILABILITY, 'offline', { qos: 1, retain: true });
+      await mqtt.close();
+    }
     process.exit(0);
   });
 }

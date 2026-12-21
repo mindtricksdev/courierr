@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { courierr } from '../src/app.mjs';
 import { readConfig } from '../src/config.mjs';
+import { settingsStore } from '../src/settings.mjs';
 import { packetReader, readPublish, packet, matches } from '../src/mqtt.mjs';
 
 const listen = (server) => new Promise((done) => server.listen(0, '127.0.0.1', () => done(server.address().port)));
@@ -83,13 +84,26 @@ function frameReader() {
  * `folders` (virtual folders), `activity` (its log, newest last), `users`, `sessions`, `userData` (itemId → UserData).
  * Its socket takes the key in the Authorization header; `push(entries)` sends ActivityLogEntry to subscribers.
  */
-export async function fakeJellyfin({ key = 'jellyfin-key', items = [], folders = FOLDERS, users = { u1: 'dan' } } = {}) {
-  const j = { key, items, folders, users, activity: [], sessions: [], userData: {}, calls: [], sockets: new Set(), subscribed: 0, refuse: false };
+export async function fakeJellyfin({ key = 'jellyfin-key', items = [], folders = FOLDERS, users = { u1: 'dan' }, accounts = { admin: { password: 'right', admin: true }, kid: { password: 'kidpw', admin: false } } } = {}) {
+  const j = { key, items, folders, users, accounts, activity: [], sessions: [], userData: {}, calls: [], sockets: new Set(), subscribed: 0, refuse: false, loggedOut: [] };
   const authorized = (headers) => (headers.authorization ?? '').includes(`Token="${j.key}"`);
   const server = createServer((req, res) => {
     const u = new URL(req.url, 'http://x');
     j.calls.push(`${req.method} ${u.pathname}${u.search}`);
     const reply = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(body === undefined ? '' : JSON.stringify(body));
+    // Signing in (the page's gate): a name and password, no token
+    if (u.pathname === '/Users/AuthenticateByName' && req.method === 'POST') {
+      let text = '';
+      req.on('data', (c) => (text += c));
+      req.on('end', () => {
+        const b = JSON.parse(text || '{}');
+        const a = j.accounts[b.Username];
+        if (!a || a.password !== b.Pw) return reply(401, {});
+        reply(200, { User: { Name: b.Username, Policy: { IsAdministrator: a.admin } }, AccessToken: `tok-${b.Username}` });
+      });
+      return;
+    }
+    if (u.pathname === '/Sessions/Logout') return j.loggedOut.push(req.headers.authorization.match(/Token="([^"]+)"/)?.[1]), reply(204);
     if (!authorized(req.headers)) return reply(401, {});
     const p = u.pathname;
     if (p === '/Library/VirtualFolders') return reply(200, j.folders);
@@ -106,6 +120,7 @@ export async function fakeJellyfin({ key = 'jellyfin-key', items = [], folders =
     if (p === '/Sessions') return reply(200, j.sessions);
     if (p === '/System/ActivityLog/Entries') return reply(200, { Items: [...j.activity].reverse(), TotalRecordCount: j.activity.length });
     if (p === '/System/Info') return reply(200, { Version: '12.4.0' });
+    if (p === '/Users') return reply(200, Object.entries(j.users).map(([Id, Name]) => ({ Id, Name })));
     return reply(404, {});
   });
   server.on('upgrade', (req, socket) => {
@@ -271,7 +286,7 @@ export function flat(call) {
   return { title: call.title, message: call.message, ...call.data, icon: call.data?.notification_icon };
 }
 
-export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, cfg: override = {}, dataDir, mqtt, start = true, now, sleep, itemBatchMs = 0 } = {}) {
+export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, features = {}, notifications = [], cfg: override = {}, dataDir, mqtt, start = true, now, sleep, itemBatchMs = 0, port = null, notifySend = null } = {}) {
   const apps = { radarr: await fakeApp(radarr), sonarr: await fakeApp(sonarr) };
   const jelly = await fakeJellyfin(jellyfin);
   // Its log's dates on the test's clock
@@ -291,19 +306,22 @@ export async function setup({ radarr, sonarr, seerr, jellyfin = {}, env = {}, cf
   const logs = [];
   const client = mqtt ?? fakeMqtt();
   const cfg = {
-    ...readConfig({ SEERR_URL: apps.seerr.url, SEERR_API_KEY: 'seerr-key', MQTT_URL: 'mqtt://courierr:secret@127.0.0.1:1', SEERR_PUBLIC_URL: 'https://seerr.example', JELLYFIN_PUBLIC_URL: 'https://watch.example', CLEANUP_ON_JELLYFIN_DELETE: 'true', ...env }),
+    ...readConfig({ SEERR_URL: apps.seerr.url, SEERR_API_KEY: 'seerr-key', MQTT_URL: 'mqtt://courierr:secret@127.0.0.1:1', SEERR_PUBLIC_URL: 'https://seerr.example', JELLYFIN_PUBLIC_URL: 'https://watch.example', ...env }),
     // The internal values a test sets: its own state directory, no settle time
     dataDir: dir,
     settleMs: 0,
     ...override,
   };
-  const app = courierr(cfg, { mqtt: client, log: (l) => logs.push(l), commandPollMs: 5, sensorsSoonMs: 3600000, socketBackoff: [0.05], stopDelayMs: 0, itemBatchMs, ...(now ? { now } : {}), ...(sleep ? { sleep } : {}) });
+  // The page's settings: the cleanup on (most tests are about it), the rest as a new install has them
+  const store = settingsStore({ initial: { features: { cleanupOnDelete: true, ...features }, notifications } });
+  const app = courierr(cfg, { mqtt: client, settings: store, port, notifySend, log: (l) => logs.push(l), commandPollMs: 5, sensorsSoonMs: 3600000, socketBackoff: [0.05], stopDelayMs: 0, itemBatchMs, ...(now ? { now } : {}), ...(sleep ? { sleep } : {}) });
   if (start) await app.start();
   const t = {
     ...apps,
     jellyfin: jelly,
     app,
     cfg,
+    store,
     dir,
     logs,
     mqtt: client,

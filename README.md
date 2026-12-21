@@ -18,10 +18,13 @@ you hear about it from four apps in four formats, or not at all.
 | Files full of subtitle languages and dubs nobody uses | **Tracks follow Bazarr's languages**: each file keeps the subtitles in its Bazarr profile's languages and the audio in the original language plus those; the rest is removed with a lossless remux, checked before it replaces the file ([how](#tracks-follow-bazarrs-languages)). |
 | Jellyfin doesn't know which subtitles your household reads | **Jellyfin's subtitle language follows Bazarr**: every user's preferred subtitle language is set from Bazarr's default profile ([how](#jellyfins-subtitle-language-follows-bazarr)). |
 | Finished torrents never leave Transmission | **Downloads don't pile up**: stopped or finished torrents already imported into the library are removed with their data; ones never imported are reported ([how](#downloads-dont-pile-up)). |
-| Seerr, Jellyfin and the arrs each notify in their own way | **One stream of news**: requests, availability (with the real wait time), new episodes, Leaving Soon, playback, failed logins, as **readable notifications** on `arr/notify`, **events** on `arr/event/...` and **Home Assistant sensors** with no YAML ([what it tells](#notifications-and-home-assistant)). |
+| Seerr, Jellyfin and the arrs each notify in their own way | **One stream of news**: requests, availability (with the real wait time), new episodes, Leaving Soon, playback, failed logins, as **readable notifications** (ntfy, Discord, Telegram, Gotify, Apprise, a webhook, or MQTT's `arr/notify`), **events** on `arr/event/...` and **Home Assistant sensors** with no YAML, all of it also on Courierr's own page ([what it tells](#notifications-and-home-assistant)). |
 
-Each job that changes something is a switch, off until you turn it on. Courierr only connects out: no port, no
-webhook to set up, no Jellyfin plugin.
+Everything shows on **its own page**, laid out like the *arr apps (Activity, Library, Downloads, Settings, System),
+so you see what it did even without Home Assistant or any notifications. Each job that changes files is a checkbox
+there, off until you tick it. Sign in with your **Jellyfin administrator** account: no new password.
+
+![Courierr's Activity page in the dark theme: the library pass at 67 % with its ETA, and a history of what Courierr did (tracks trimmed, a torrent removed after import, a deletion cleaned up, a request available)](docs/activity-dark.png)
 
 ## Quick start
 
@@ -35,33 +38,23 @@ services:
     container_name: courierr
     environment:
       - SEERR_URL=http://seerr:5055
-      - SEERR_API_KEY=your-seerr-api-key # Seerr > Settings > General > API Key
-      - MQTT_URL=mqtt://user:password@192.168.1.10:1883
+      - SEERR_API_KEY=your-seerr-api-key   # Seerr > Settings > General > API Key
+      - MQTT_URL=mqtt://user:password@192.168.1.10:1883   # optional: Home Assistant and arr/notify
+      - BAZARR_URL=http://bazarr:6767      # optional: tracks and subtitles follow Bazarr
+      - TRANSMISSION_URL=http://user:password@transmission:9091   # optional: downloads cleanup
+    ports:
+      - 8099:8099                          # the page
     volumes:
-      - ./courierr:/config # optional, see "State"
+      - ./courierr:/config                 # settings and state
+      - /path/to/media:/data               # optional: read-write, at the same path Radarr and Sonarr use
+      - ./bazarr/config:/bazarr:ro         # optional: the folder with Bazarr's config.yaml (its API key)
     restart: unless-stopped
 ```
 
-That's the minimum: notifications, events and the Home Assistant sensors. Radarr, Sonarr and Jellyfin (their
-addresses and API keys) are read from **Seerr's own settings**, so there's nothing else to configure. `docker logs
-courierr` shows what it found, and Home Assistant shows a new **arr** device.
-
-To let it keep the apps in step, turn on the jobs you want:
-
-```yaml
-    environment:
-      # ...the three above, then:
-      - CLEANUP_ON_JELLYFIN_DELETE=true   # a deletion in Jellyfin cleans up Radarr/Sonarr and Seerr
-      - TRIM_TRACKS=true                  # files keep only Bazarr's languages and the original audio
-      - SET_JELLYFIN_SUBTITLES=true       # Jellyfin users prefer Bazarr's subtitle language
-      - CLEANUP_DOWNLOADS=true            # imported torrents leave Transmission
-      - BAZARR_URL=http://bazarr:6767
-      - TRANSMISSION_URL=http://user:password@transmission:9091
-    volumes:
-      - ./courierr:/config
-      - /path/to/media:/data              # read-write, at the same path Radarr and Sonarr use (library and downloads)
-      - ./bazarr/config:/bazarr:ro        # the folder with Bazarr's config.yaml: its API key, no new secret
-```
+Then open **http://your-server:8099**, sign in with a **Jellyfin administrator** account, and tick what you want in
+**Settings → Features**. Radarr, Sonarr and Jellyfin (their addresses and API keys) are read from **Seerr's own
+settings**, so there's nothing else to configure. A new install sends readable notifications and publishes the Home
+Assistant sensors; everything that deletes or rewrites files stays off until you tick it.
 
 ## How it fits
 
@@ -89,30 +82,89 @@ flowchart LR
   B --> A
 ```
 
-Every arrow starts at Courierr. Plain Node 24 and ffmpeg, no npm packages, one non-root image for amd64 and arm64.
+Every arrow starts at Courierr, except your browser opening its page. Plain Node 24 and ffmpeg, no npm packages, no
+frontend framework, one non-root image for amd64 and arm64.
 
 ## Settings
 
-| Variable | Default | What it does |
+**What Courierr does** is chosen on its page, **Settings → Features**, and kept in `/config/settings.json`. A change
+applies at once, no restart:
+
+| Feature | New install | What it does |
+|---|---|---|
+| Readable notifications | on | Send what happened as ready-to-read messages: on MQTT (`arr/notify`) and to every [notification connection](#notification-connections). |
+| Home Assistant sensors | on | Publish the arr sensors to Home Assistant through MQTT discovery (needs `MQTT_URL`). |
+| Clean up after deletions in Jellyfin | off | A real deletion in Jellyfin removes the movie or show from Radarr/Sonarr and clears its Seerr request ([safety rules](#cleanup-after-a-deletion-in-jellyfin)). |
+| Rehearse that cleanup (dry run) | off | Every check runs, nothing is removed, the messages say what would have been. |
+| Tracks follow Bazarr's languages | off | Files keep only the audio and subtitles in Bazarr's languages, plus the original audio ([how](#tracks-follow-bazarrs-languages)). Needs `BAZARR_URL` and the media mounted read-write. |
+| Jellyfin subtitles follow Bazarr | off | Every Jellyfin user's preferred subtitle language is the first one of Bazarr's default profile ([how](#jellyfins-subtitle-language-follows-bazarr)). Needs `BAZARR_URL`. |
+| Clean up finished downloads | off | Stopped or finished torrents whose videos are in the library are removed with their data; ones never imported are reported ([how](#downloads-dont-pile-up)). Needs `TRANSMISSION_URL` and the downloads mounted. |
+
+**Where things are** is the environment, and only that:
+
+| Variable | Default | What it is |
 |---|---|---|
 | `SEERR_URL` | **required** | Seerr's address, e.g. `http://seerr:5055`. |
 | `SEERR_API_KEY` | **required** | Seerr > Settings > General > API Key. |
-| `MQTT_URL` | **required** | `mqtt://user:password@host:1883`. Percent-encode special characters in the password (`@` is `%40`). Plain MQTT only (no `mqtts://`). |
-| `CLEANUP_ON_JELLYFIN_DELETE` | `false` | `true`: a real deletion in Jellyfin removes the movie or show from Radarr/Sonarr and clears its Seerr entry ([safety rules](#cleanup-after-a-deletion-in-jellyfin)). `false`: a deletion is only reported. |
-| `CLEANUP_DRY_RUN` | `false` | With `CLEANUP_ON_JELLYFIN_DELETE=true`: every check runs, nothing is removed, the messages say what would have been ([try it first](#try-the-cleanup-first)). |
-| `TRIM_TRACKS` | `false` | `true`: video files keep only the audio and subtitles in Bazarr's languages, plus the original audio ([how](#tracks-follow-bazarrs-languages)). Needs `BAZARR_URL` and the media mounted read-write. |
-| `SET_JELLYFIN_SUBTITLES` | `false` | `true`: every Jellyfin user's preferred subtitle language is the first one of Bazarr's default profile ([how](#jellyfins-subtitle-language-follows-bazarr)). Needs `BAZARR_URL`. |
-| `CLEANUP_DOWNLOADS` | `false` | `true`: stopped or finished torrents whose videos are in the library are removed with their data; ones never imported are reported ([how](#downloads-dont-pile-up)). Needs `TRANSMISSION_URL` and the downloads mounted. |
+| `MQTT_URL` | none | `mqtt://user:password@host:1883` for Home Assistant and `arr/notify`. Percent-encode special characters in the password (`@` is `%40`). Plain MQTT only. Without it: no MQTT, everything else works. |
 | `BAZARR_URL` | none | Bazarr's address, e.g. `http://bazarr:6767`. Its API key is read from its own `config.yaml`: mount the folder that holds it at `/bazarr`, read-only (a new key is followed). |
 | `BAZARR_API_KEY` | from `/bazarr/config.yaml` | Bazarr's API key, if you'd rather not mount its config. |
-| `TRANSMISSION_URL` | none | Transmission's RPC with its login: `http://user:password@transmission:9091`. With `TRIM_TRACKS`, a file Transmission still seeds is left for later. |
-| `MQTT_SEND_READABLE_NOTIFICATIONS` | `true` | Publishes ready-to-send messages on `arr/notify`. `false`: only events and sensors (to word things yourself). |
-| `MQTT_SYNC_HA_SENSORS` | `true` | Publishes Home Assistant MQTT discovery for the sensors (the **arr** device). `false`: no discovery configs (values still go to `arr/state/...`). |
+| `TRANSMISSION_URL` | none | Transmission's RPC with its login: `http://user:password@transmission:9091`. While tracks are trimmed, a file Transmission still seeds is left for later. |
 | `TZ` | `UTC` | Your time zone, for times in messages and logs, e.g. `Europe/London`. |
 | `SEERR_PUBLIC_URL` | Seerr's Application URL | Where a message's "View" button points (`https://requests.example.com`), if Seerr's settings don't have it. |
 | `JELLYFIN_PUBLIC_URL` | Jellyfin's external URL in Seerr | Where posters in messages load from (`https://jellyfin.example.com`), if Seerr's settings don't have it. |
 
-Nothing else is a setting: timings and the state directory (`/config`) are fixed, and any other variable is ignored.
+Any other variable is ignored, the feature switches of 2.3 and earlier included.
+
+## The page
+
+Courierr serves its page on **port 8099**, laid out like Sonarr and Radarr (dark by default, a light theme in
+Settings → General, and it works on a phone):
+
+- **Activity**: the library pass (progress, ETA, files still seeding) and a history of what Courierr did, in sentences.
+- **Library**: each movie and show that was trimmed: the languages dropped and kept, the space freed, and the files
+  that couldn't be trimmed and why.
+- **Downloads**: every torrent in Transmission and what Courierr decided for it: removed after import, never imported,
+  left alone.
+- **Settings**: General (theme, where things are), Connections (each app and whether it answers), Features (the
+  checkboxes, saved with **Save Changes**), Notifications (the connections below, each with a **Test** button).
+- **System**: Status (health warnings, connections, version, a newer release), Tasks (run the library pass, re-apply
+  Jellyfin's subtitle language, check the downloads, read Jellyfin's library or Seerr's settings now), Logs (filterable).
+
+![Courierr's Library page in the light theme: per movie and show, the audio and subtitle languages dropped and kept, and the space freed](docs/library-light.png)
+
+**Signing in.** Only a **Jellyfin administrator** gets in: Courierr asks Jellyfin to check the name and password
+(and closes the Jellyfin session that creates right away). The session is an HttpOnly, SameSite=Strict cookie; five
+wrong passwords from one address make it wait 15 minutes. No key or password is ever shown on the page.
+
+**The API.** The page uses only Courierr's own JSON API, so anything it does can be scripted: send a Jellyfin API key
+(Dashboard → API Keys) as `X-Api-Key`.
+
+```sh
+curl -H "X-Api-Key: $JELLYFIN_API_KEY" http://your-server:8099/api/v1/status       # health, connections, jobs
+curl -H "X-Api-Key: $JELLYFIN_API_KEY" http://your-server:8099/api/v1/activity     # recent activity
+curl -H "X-Api-Key: $JELLYFIN_API_KEY" -X POST -H 'Content-Type: application/json' -d '{}' \
+  http://your-server:8099/api/v1/tasks/library-pass                                 # run the library pass now
+```
+
+Also `GET /api/v1/library`, `/downloads`, `/settings`, `/logs?filter=`, `/tasks`; `PUT /api/v1/settings`; and
+`GET /ping` (no sign-in, for health checks). A change must be sent as JSON.
+
+## Notification connections
+
+Every readable message goes to each enabled connection (Settings → Notifications), and to MQTT if `MQTT_URL` is set:
+
+| Connection | What you give it |
+|---|---|
+| **ntfy** | server (default ntfy.sh), topic, optional access token |
+| **Discord** | a channel's webhook URL |
+| **Telegram** | a bot token and a chat ID |
+| **Gotify** | the server and an app token |
+| **Apprise** | an [Apprise API](https://github.com/caronc/apprise-api) URL (and Apprise URLs if it has no saved config): e-mail, Slack, Pushover, Matrix and many more through one connection |
+| **Webhook** | a URL that receives the message as JSON (`{ title, message, data }`, as on `arr/notify`) |
+| **MQTT · Home Assistant** | `MQTT_URL`: `arr/notify`, `arr/event/...` and the sensors ([below](#notifications-and-home-assistant)) |
+
+Secrets (tokens, webhook URLs) are kept in `/config/settings.json` and never shown again on the page.
 
 ## Keeping the apps in step
 
@@ -123,7 +175,7 @@ again.
 ### Tracks follow Bazarr's languages
 
 Remove unwanted subtitle tracks and foreign audio dubs from your library, following the languages you already chose
-in Bazarr. With `TRIM_TRACKS=true`, every movie and episode file (mkv, mp4) keeps, for the language profile its movie
+in Bazarr. With **Tracks follow Bazarr's languages** ticked, every movie and episode file (mkv, mp4) keeps, for the language profile its movie
 or show has in Bazarr:
 
 - **Subtitles** in the profile's languages, forced and SDH ones included. Untagged subtitles only when the file has
@@ -163,7 +215,7 @@ another path: its item is found by folder and file name.
 
 ### Jellyfin's subtitle language follows Bazarr
 
-With `SET_JELLYFIN_SUBTITLES=true`, every Jellyfin user's **preferred subtitle language** becomes the first language of
+With **Jellyfin subtitles follow Bazarr** ticked, every Jellyfin user's **preferred subtitle language** becomes the first language of
 Bazarr's default profile (the one new movies and shows get), in the code Jellyfin itself uses (`ron` for Romanian,
 the way it tags the streams it reads). Each user's **subtitle mode** stays as they set it (an unset one becomes
 Smart). It's applied when the profile's first language changes and to each new user; someone who picks another
@@ -172,7 +224,7 @@ language afterwards is left alone. Checked every 10 minutes.
 ### Downloads don't pile up
 
 Radarr and Sonarr remove a torrent only once Transmission calls it finished by its seeding rules; a torrent stopped by
-hand, or one that never reached its ratio, stays forever with its data. With `CLEANUP_DOWNLOADS=true`, every 10
+hand, or one that never reached its ratio, stays forever with its data. With **Clean up finished downloads** ticked, every 10
 minutes:
 
 - A torrent that is **stopped or finished**, complete, in **Radarr's or Sonarr's download folder** (their category's
@@ -194,7 +246,7 @@ the library, which is what makes hardlinks possible).
 
 ### Cleanup after a deletion in Jellyfin
 
-With `CLEANUP_ON_JELLYFIN_DELETE=true`, something gone from Jellyfin is removed from the rest of the stack **only when
+With **Clean up after deletions in Jellyfin** ticked, something gone from Jellyfin is removed from the rest of the stack **only when
 it really was deleted**:
 
 - **A Leaving Soon copy is never a deletion.** A library whose name says "leaving soon" or whose folder is
@@ -223,10 +275,10 @@ gone from Jellyfin, after all the checks above.
 
 #### Try the cleanup first
 
-`CLEANUP_DRY_RUN=true` (with `CLEANUP_ON_JELLYFIN_DELETE=true`) runs the whole cleanup except the last step: every
+**Rehearse that cleanup (dry run)** (with the cleanup ticked) runs the whole cleanup except the last step: every
 check, the rescans, every decision, then **nothing removed**. The log and the message say what it **would** have done
 ("Radarr would remove it (dry run). Its Seerr entry would be removed (dry run)."). Watch a few deletions that way, then
-drop the line. To see what deleting one item would do, changing nothing:
+untick it. To see what deleting one item would do, changing nothing:
 `docker exec courierr node src/check.mjs deletion <jellyfin item id>`.
 
 ## Notifications and Home Assistant
@@ -247,8 +299,8 @@ them: "850 MB", "4.2 GB", "12 GB"; "42 min", "2 h 5 min", "3 days", "2 weeks", "
 | Subtitles that failed | **Subtitles for Harbor Lights S02E03 couldn't be downloaded**<br>Jellyfin couldn't download subtitles for Harbor Lights S02E03 "The Tide" from OpenSubtitles. | | `jellyfin/subtitle_failure` |
 | Something deleted in Jellyfin (cleanup on) | **The Glass Orchard was deleted**<br>Removed from Radarr. 2.1 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it. | Green when removed, grey when nothing was, red when it couldn't be checked (the text says why). A season or episode: "Sonarr stopped monitoring season 2, so it isn't downloaded again." | `jellyfin/item_deleted` |
 | Janitorr deleted it | **Janitorr removed The Glass Orchard**<br>4.2 GB freed. Its Seerr entry was removed, so it can be requested again. Ana had requested it. | When that very item had a copy in a Leaving Soon library; otherwise "The Glass Orchard was deleted" | `jellyfin/item_deleted` |
-| The first pass over the library is done (`TRIM_TRACKS`) | **Trimmed 37 files, 48 GB freed**<br>Courierr looked at all 315 files in the library. 37 had audio or subtitles in languages nobody uses … | Once | |
-| Downloads never imported (`CLEANUP_DOWNLOADS`) | **2 downloads were never imported**<br>• … (11 GB, finished 4 months ago) | Once per torrent | |
+| The first pass over the library is done (tracks) | **Trimmed 37 files, 48 GB freed**<br>Courierr looked at all 315 files in the library. 37 had audio or subtitles in languages nobody uses … | Once | |
+| Downloads never imported (downloads cleanup) | **2 downloads were never imported**<br>• … (11 GB, finished 4 months ago) | Once per torrent | |
 
 Every Seerr event also sets the **status** sensor (e.g. "The Glass Orchard (2024) was requested").
 
@@ -339,16 +391,16 @@ and a status file for the health check.
 - **Without a volume**, it works just the same, but after the container is **recreated** it starts from "now": events
   from the downtime are skipped, not replayed, and the track trimmer probes the library again.
 
-The volume must be writable by uid 1000 (the image's user), and so must the media, for `TRIM_TRACKS` and
-`CLEANUP_DOWNLOADS`.
+The volume must be writable by uid 1000 (the image's user), and so must the media, for trimming tracks and cleaning up
+downloads.
 
 ## Health and checks
 
 Courierr writes `/config/status.json` every 30 s, and the image's `HEALTHCHECK` reads it: healthy when Seerr was polled
 and Jellyfin's library read in the last 5 minutes, the broker is connected (or was, within 10 minutes), and no job is
 stuck (Bazarr or Transmission not answering). The jobs' results are there too: files trimmed and space freed, the
-pass's progress, the subtitle language set, torrents removed and never imported. `docker logs courierr` shows
-everything it does, one line each.
+pass's progress, the subtitle language set, torrents removed and never imported. The page's System → Status and
+System → Logs show the same, and `docker logs courierr` everything it does, one line each.
 
 Try it live, changing nothing and sending nothing:
 
@@ -384,12 +436,18 @@ subtitle streams are copied bit for bit into a new file, which is checked agains
 What it drops is gone for good, though: tracks in languages your Bazarr profile doesn't list and that aren't the
 original audio.
 
-**Why not a Jellyfin plugin, or webhooks?** Courierr reads every app over its normal API, so nothing has to reach it:
-no port, no webhook URLs to keep in sync, no plugin to update with Jellyfin. Seerr has a single webhook slot; polling
+**Why not a Jellyfin plugin, or webhooks?** Courierr reads every app over its normal API, so no app has to reach it:
+no webhook URLs to keep in sync, no plugin to update with Jellyfin (its only port is its own page). Seerr has a single webhook slot; polling
 leaves it free. If Courierr was your only use of the Jellyfin Webhook plugin, you can remove it.
 
 **Do I need Home Assistant?** No. Anything that reads MQTT can use the messages and events (Node-RED, a Discord or
-Telegram bridge, your own script); set `MQTT_SYNC_HA_SENSORS=false` to skip the discovery configs.
+Telegram bridge, your own script), and without MQTT at all, Courierr's page shows everything and the notification
+connections (ntfy, Discord, Telegram, Gotify, Apprise, a webhook) send the messages.
+
+**Is the page safe?** Only a Jellyfin administrator can sign in (Jellyfin checks the password; Courierr keeps no
+account of its own), sessions are HttpOnly SameSite=Strict cookies, every change must come as JSON from the page
+itself, wrong passwords are rate-limited, and no key or secret is ever shown. It's plain HTTP: keep it on your LAN, or
+put it behind your reverse proxy with HTTPS.
 
 **Will it delete my files?** Only the jobs you turn on, and only as described: Radarr/Sonarr remove what you already
 deleted in Jellyfin (after the [safety rules](#cleanup-after-a-deletion-in-jellyfin)); the track trimmer replaces a
@@ -397,13 +455,18 @@ file only with its own checked, lossless copy; the download cleanup removes a to
 its own link to every video in it.
 
 **What happens to a file that's still seeding?** It waits. Replacing a hardlinked file would leave the torrent's copy
-in place and double the space; once the torrent is gone (for example by `CLEANUP_DOWNLOADS`), a later pass trims it.
+in place and double the space; once the torrent is gone (for example by the downloads cleanup), a later pass trims it.
 
 **I don't use Janitorr / Bazarr / Transmission.** Nothing to set: without a Leaving Soon library that part never
 triggers, and the jobs that need Bazarr or Transmission stay off.
 
-**Can I change the wording?** Set `MQTT_SEND_READABLE_NOTIFICATIONS=false` and build your own messages from
+**Can I change the wording?** Untick Readable notifications and build your own messages from
 `arr/event/...`, which carry every fact the messages use.
+
+**Upgrading from 2.3?** The feature switches left the environment, with no fallback: `CLEANUP_ON_JELLYFIN_DELETE`,
+`CLEANUP_DRY_RUN`, `MQTT_SEND_READABLE_NOTIFICATIONS`, `MQTT_SYNC_HA_SENSORS`, `TRIM_TRACKS`, `SET_JELLYFIN_SUBTITLES`
+and `CLEANUP_DOWNLOADS` are now checkboxes (Settings → Features). Map port 8099, open the page, tick what you had.
+`MQTT_URL` is optional now.
 
 **Upgrading from 2.0?** `arr/notify` is now a notify action's data: `title` and `message` stay at the top, everything
 else moved into `data` (`icon` is `data.notification_icon`; `whatsapp_to`, `whatsapp_message`, `logbook` are in
@@ -417,7 +480,7 @@ still set). From 1.0, mount your state at `/config` instead of `/data`.
 ## Development
 
 ```sh
-node --test      # fake Seerr, Radarr, Sonarr, Jellyfin (with a real websocket), Bazarr, Transmission, an MQTT broker
+node --test      # fake Seerr, Radarr, Sonarr, Jellyfin (with a real websocket and sign-in), Bazarr, Transmission, an MQTT broker
 ```
 
 A version tag (`git tag v1.2.3 && git push --tags`) builds the image for amd64 and arm64 and pushes it to

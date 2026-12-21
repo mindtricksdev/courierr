@@ -1,5 +1,6 @@
 // Courierr, wired: Seerr's settings (where Radarr, Sonarr and Jellyfin are), Jellyfin's socket and library, the Seerr
-// poller, the MQTT side. No inbound connection at all (unless the internal seerrWebhookPort asks for one: config.mjs).
+// poller, the MQTT side, the jobs that keep the apps in step, and the page (web.mjs, its API: page.mjs). What it does
+// is the page's settings (settings.mjs), read when used, so a change applies at once.
 import { join } from 'node:path';
 import { services } from './services.mjs';
 import { outbox } from './outbox.mjs';
@@ -20,17 +21,28 @@ import { transmissionApi } from './transmission.mjs';
 import { trimmer } from './tracks.mjs';
 import { subtitlePreference } from './subtitles.mjs';
 import { downloadCleanup } from './downloads.mjs';
+import { settingsStore } from './settings.mjs';
+import { journal as makeJournal } from './journal.mjs';
+import { pageApi } from './page.mjs';
 
 /**
- * `cfg`: readConfig()'s settings; `mqtt`: an MQTT client ({ publish, downSince }); the rest for the tests (a clock,
- * sleep, the WebSocket class, shorter timings).
+ * `cfg`: readConfig()'s connections; `mqtt`: an MQTT client ({ publish, downSince }), or null without MQTT_URL;
+ * `settings`: the features and notification connections (settings.mjs; by default /config/settings.json); the rest for
+ * the tests (a clock, sleep, the WebSocket class, shorter timings, the page's port).
  */
-export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => Date.now(), sleep, WebSocketImpl, commandPollMs, sensorsSoonMs = 15000, socketBackoff, statusEveryMs = 30000, stopDelayMs, itemBatchMs } = {}) {
+export function courierr(cfg, { mqtt = null, settings = null, log: print = (l) => console.log(l), now = () => Date.now(), sleep, WebSocketImpl, commandPollMs, sensorsSoonMs = 15000, socketBackoff, statusEveryMs = 30000, stopDelayMs, itemBatchMs, port = cfg.port, notifySend = null } = {}) {
   const file = (name) => (cfg.dataDir ? join(cfg.dataDir, name) : null);
+  // Every log line is also kept for the page (System → Logs)
+  const journal = makeJournal({ file: file('journal.json'), now });
+  const log = (line) => (journal.log(line), print(line));
+  const store = settings ?? settingsStore({ file: file('settings.json'), log });
+  const feature = (name) => store.feature(name);
   const svc = services({ seerr: cfg.seerr, log, now });
-  const publish = (topic, payload, opts) => mqtt.publish(topic, payload, opts);
-  const { notify, event } = outbox({ publish, log, notify: cfg.notify, now });
-  const sensors = arrSensors({ radarr: svc.radarr, sonarr: svc.sonarr, seerr: svc.seerr, publish, log, everyMs: cfg.sensorsEveryMs, soonMs: sensorsSoonMs, stateFile: file('state.json'), discoveryPrefix: cfg.discoveryPrefix });
+  const publish = mqtt ? (topic, payload, opts) => mqtt.publish(topic, payload, opts) : null;
+  const box = outbox({ publish, log, notify: () => feature('notifications'), now, connections: () => store.get().notifications, journal, ...(notifySend ? { send: notifySend } : {}) });
+  const { notify, event } = box;
+  const discoveryPrefix = Object.assign(() => (feature('haSensors') ? cfg.discoveryPrefix : null), { base: cfg.discoveryPrefix });
+  const sensors = arrSensors({ radarr: svc.radarr, sonarr: svc.sonarr, seerr: svc.seerr, publish: publish ?? (() => {}), log, everyMs: cfg.sensorsEveryMs, soonMs: sensorsSoonMs, stateFile: file('state.json'), discoveryPrefix });
   const jellyfinPublic = () => cfg.jellyfinPublicUrl || svc.current().jellyfin?.externalHostname?.replace(/\/+$/, '') || '';
   const seerrPublic = () => cfg.seerrPublicUrl || svc.current().main?.applicationUrl?.replace(/\/+$/, '') || '';
 
@@ -47,7 +59,8 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
   // the Webhook plugin's payload (ItemAdded / ItemDeleted) to libraryItems.handle, the handler a webhook would feed
   let libraryItems = null;
   let removedItems = null;
-  let tracks = null;
+  // The jobs, each running while its feature is on (and its app is set up): { tracks, subtitles, downloads }
+  const jobs = {};
   const library = libraryIndex({
     jellyfin: svc.jellyfin,
     file: file('library.json'),
@@ -56,24 +69,39 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
     serverUrl: jellyfinPublic,
     onItem: (payload) => {
       // A new movie or episode: its tracks are looked at first
-      if (payload.NotificationType === 'ItemAdded') tracks?.nudge(payload);
+      if (payload.NotificationType === 'ItemAdded') jobs.tracks?.nudge(payload);
       return track(libraryItems.handle(payload));
     },
     onRemoved: (records) => removedItems.hold(records),
   });
   const announce = announcer({ library, notify, event, log, publicUrl: jellyfinPublic, changed: () => sensors.soon() });
-  removedItems = deletions({ radarr: svc.radarr, sonarr: svc.sonarr, seerr: svc.seerr, library, notify, event, log, cleanup: cfg.cleanup, dryRun: cfg.dryRun, settleMs: cfg.settleMs, changed: () => sensors.soon(), now, ...(sleep ? { sleep } : {}), ...(commandPollMs ? { commandPollMs } : {}), file: file('deletions.json') });
+  removedItems = deletions({ radarr: svc.radarr, sonarr: svc.sonarr, seerr: svc.seerr, library, notify, event, log, cleanup: () => feature('cleanupOnDelete'), dryRun: () => feature('cleanupDryRun'), settleMs: cfg.settleMs, changed: () => sensors.soon(), now, ...(sleep ? { sleep } : {}), ...(commandPollMs ? { commandPollMs } : {}), file: file('deletions.json') });
   libraryItems = libraryEvents({ library, announce, deletions: removedItems, log, now, ...(itemBatchMs !== undefined ? { batchMs: itemBatchMs } : {}) });
   const activity = activityLog({ jellyfin: svc.jellyfin, library, notify, event, log, file: file('activity.json'), publicUrl: jellyfinPublic, now, ...(sleep ? { sleep } : {}), ...(stopDelayMs !== undefined ? { stopDelayMs } : {}) });
   const seerr = seerrEvents({ seerr: svc.seerr, radarr: svc.radarr, sonarr: svc.sonarr, notify, event, setStatus: sensors.setStatus, changed: () => sensors.soon(), log, publicUrl: seerrPublic, now });
   const poller = cfg.seerrWebhookPort != null ? null : seerrPoller({ seerr: svc.seerr, handle: (p) => track(seerr.handle(p)), log, file: file('seerr.json'), now });
   const webhook = cfg.seerrWebhookPort != null ? seerrWebhook({ port: cfg.seerrWebhookPort, token: cfg.seerrWebhookToken, handle: (p) => track(seerr.handle(p)), log }) : null;
-  // The jobs that make the apps agree with each other's intent (each off unless its setting says so)
+  // The jobs that make the apps agree with each other's intent: started and stopped with their feature
   const bazarr = cfg.bazarr ? bazarrApi(cfg.bazarr) : null;
   const transmission = cfg.transmissionUrl ? transmissionApi(cfg.transmissionUrl) : null;
-  tracks = cfg.trimTracks ? trimmer({ radarr: svc.radarr, sonarr: svc.sonarr, jellyfin: svc.jellyfin, bazarr, transmission, library, notify, log, file: file('tracks.json'), now }) : null;
-  const subtitles = cfg.setSubtitles ? subtitlePreference({ jellyfin: svc.jellyfin, bazarr, log, file: file('subtitles.json'), now }) : null;
-  const downloads = cfg.cleanupDownloads ? downloadCleanup({ transmission, radarr: svc.radarr, sonarr: svc.sonarr, notify, log, file: file('downloads.json'), now }) : null;
+  const makers = {
+    tracks: { feature: 'trimTracks', needs: bazarr, make: () => trimmer({ radarr: svc.radarr, sonarr: svc.sonarr, jellyfin: svc.jellyfin, bazarr, transmission, library, notify, log, journal, file: file('tracks.json'), now }) },
+    subtitles: { feature: 'setSubtitles', needs: bazarr, make: () => subtitlePreference({ jellyfin: svc.jellyfin, bazarr, log, journal, file: file('subtitles.json'), now }) },
+    downloads: { feature: 'cleanupDownloads', needs: transmission, make: () => downloadCleanup({ transmission, radarr: svc.radarr, sonarr: svc.sonarr, notify, log, journal, file: file('downloads.json'), now }) },
+  };
+  let started = false;
+  /** Each job running exactly while its feature is on (and its app is set up). */
+  function applyJobs() {
+    for (const [name, m] of Object.entries(makers)) {
+      const want = started && feature(m.feature) && !!m.needs;
+      if (want && !jobs[name]) (jobs[name] = m.make()), jobs[name].start();
+      else if (!want && jobs[name]) jobs[name].stop(), delete jobs[name];
+    }
+  }
+  store.onChange((next, before) => {
+    applyJobs();
+    if (next.features.haSensors !== before.features.haSensors && mqtt?.connected?.()) sensors.announce();
+  });
   const socket = jellyfinSocket({
     target: () => svc.current().jellyfin,
     log,
@@ -95,7 +123,7 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
         log,
         now,
         everyMs: statusEveryMs,
-        parts: () => ({ version: VERSION, mqttDownSince: mqtt.downSince?.() ?? null, jellyfinSocket: socket.status(), libraryOk: library.lastOk(), seerrPolling: !!poller, seerrOk: poller?.lastOk() ?? 0, cleanup: cfg.cleanup, dryRun: cfg.dryRun, tracks: tracks?.status() ?? null, subtitles: subtitles?.status() ?? null, downloads: downloads?.status() ?? null }),
+        parts: () => ({ version: VERSION, mqttDownSince: mqtt ? (mqtt.downSince?.() ?? null) : null, jellyfinSocket: socket.status(), libraryOk: library.lastOk(), seerrPolling: !!poller, seerrOk: poller?.lastOk() ?? 0, features: store.get().features, tracks: jobs.tracks?.status() ?? null, subtitles: jobs.subtitles?.status() ?? null, downloads: jobs.downloads?.status() ?? null }),
       })
     : null;
 
@@ -115,7 +143,13 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
     timers.push(t);
   };
 
+  const page = pageApi({ cfg, store, svc, mqtt, bazarr, transmission, jobs, journal, box, status: () => status?.body() ?? null, library, port, log, now });
+
   return {
+    page,
+    settings: store,
+    journal,
+    jobs,
     sensors,
     library,
     items: libraryItems,
@@ -127,15 +161,14 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
     seerr,
     announce,
     deletions: removedItems,
-    tracks,
-    subtitles,
-    downloads,
     async start() {
-      log(`courierr ${VERSION}: starting${cfg.dryRun ? ' (dry run: nothing is removed)' : ''}; cleanup on Jellyfin deletes ${cfg.cleanup ? 'on' : 'off'}; tracks trimmed ${cfg.trimTracks ? 'on' : 'off'}; Jellyfin's subtitles set ${cfg.setSubtitles ? 'on' : 'off'}; downloads cleaned up ${cfg.cleanupDownloads ? 'on' : 'off'}`);
+      const f = store.get().features;
+      log(`courierr ${VERSION}: starting; ${Object.entries(f).filter(([, on]) => on).map(([k]) => k).join(', ') || 'no features'} on${mqtt ? '' : '; no MQTT (MQTT_URL not set)'}`);
+      if (port != null) log(`page: http://<this host>:${await page.listen()} (sign in with a Jellyfin administrator)`);
       await svc.refresh();
       svc.start();
       // Already connected (the client's onConnect came first): the configs and values now
-      if (mqtt.connected?.()) sensors.announce();
+      if (mqtt?.connected?.()) sensors.announce();
       sensors.start();
       await quietly('library', () => library.refresh());
       // Deletions a stop cut short in their check: checked again (what's left of their settle time first)
@@ -157,9 +190,8 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
       if (poller) every(cfg.seerrPollMs, () => quietly('seerr', () => poller.poll()));
       status?.write();
       status?.start();
-      subtitles?.start();
-      downloads?.start();
-      tracks?.start();
+      started = true;
+      applyJobs();
     },
     /** Resolves once everything in hand has been handled. */
     async idle() {
@@ -168,9 +200,10 @@ export function courierr(cfg, { mqtt, log = (l) => console.log(l), now = () => D
     async stop() {
       // A deletion being checked isn't waited for: it's kept in /config and resumed at the next start
       removedItems.stop();
-      tracks?.stop();
-      subtitles?.stop();
-      downloads?.stop();
+      started = false;
+      applyJobs();
+      journal.flush();
+      await page.close();
       for (const t of timers) clearInterval(t);
       sensors.stop();
       svc.stop();

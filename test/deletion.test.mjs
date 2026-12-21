@@ -36,7 +36,7 @@ const COPY = jf.movie('ls-rage', 'Glass Comet', 2024, 1001, { path: '/data/leavi
 
 /** Courierr with Glass Comet in Jellyfin (and its Leaving Soon copy); `gone`: the ids Jellyfin then drops. */
 async function withRage(gone, opts = {}) {
-  const t = await setup({ radarr: radarrWith(RAGE, opts.radarr), seerr: seerrWith('movie', 1001, { id: 55, requests: [{ id: 3, requestedBy: { email: 'ana@example.com', displayName: 'Ana' } }] }), jellyfin: { items: [...OTHER, REAL, COPY] }, env: opts.env });
+  const t = await setup({ radarr: radarrWith(RAGE, opts.radarr), seerr: seerrWith('movie', 1001, { id: 55, requests: [{ id: 3, requestedBy: { email: 'ana@example.com', displayName: 'Ana' } }] }), jellyfin: { items: [...OTHER, REAL, COPY] }, features: opts.features });
   t.jellyfin.items = t.jellyfin.items.filter((i) => !gone.includes(i.Id));
   if (opts.then) opts.then(t);
   await t.rescan();
@@ -277,8 +277,8 @@ test("Radarr still knew its size → Radarr's, not the index's", async () => {
   }
 });
 
-test('CLEANUP_ON_JELLYFIN_DELETE off (the default) → nothing asked, nothing removed, the event says so', async () => {
-  const t = await withRage(['m-rage'], { env: { CLEANUP_ON_JELLYFIN_DELETE: '' } });
+test('the cleanup off (the default) → nothing asked, nothing removed, the event says so', async () => {
+  const t = await withRage(['m-rage'], { features: { cleanupOnDelete: false } });
   try {
     assert.deepEqual(asked(t.radarr), []);
     assert.deepEqual(t.notes(), []);
@@ -288,8 +288,8 @@ test('CLEANUP_ON_JELLYFIN_DELETE off (the default) → nothing asked, nothing re
   }
 });
 
-test('CLEANUP_DRY_RUN: the whole check, nothing removed, the message says what would be', async () => {
-  const t = await withRage(['m-rage'], { env: { CLEANUP_DRY_RUN: 'true' } });
+test('the dry run: the whole check, nothing removed, the message says what would be', async () => {
+  const t = await withRage(['m-rage'], { features: { cleanupDryRun: true } });
   try {
     assert.deepEqual(t.radarr.changes(), []);
     assert.deepEqual(t.seerr.changes(), []);

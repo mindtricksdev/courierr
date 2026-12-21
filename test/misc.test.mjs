@@ -12,21 +12,19 @@ import { AVAILABILITY, discovery } from '../src/sensors.mjs';
 import { fromSettings } from '../src/services.mjs';
 import { setup, fakeBroker, until } from './fakes.mjs';
 
-test('settings: the three needed, the rest defaulted; URLs with logins parsed (encoded passwords too)', () => {
+test('settings: only connections; Seerr needed, MQTT optional; URLs with logins parsed (encoded passwords too)', () => {
   assert.throws(() => readConfig({ SEERR_URL: 'http://seerr:5055', MQTT_URL: 'mqtt://a:b@h' }), /SEERR_API_KEY isn't set/);
   const c = readConfig({ SEERR_URL: 'http://seerr:5055/', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://courierr:p%40ss@192.168.1.103' });
-  assert.deepEqual([c.seerr.url, c.cleanup, c.dryRun, c.notify, c.discoveryPrefix, c.dataDir, c.seerrPollMs, c.settleMs, c.seerrWebhookPort], ['http://seerr:5055', false, false, true, 'homeassistant', '/config', 60000, 30000, null]);
+  assert.deepEqual([c.seerr.url, c.discoveryPrefix, c.dataDir, c.port, c.seerrPollMs, c.settleMs, c.seerrWebhookPort], ['http://seerr:5055', 'homeassistant', '/config', 8099, 60000, 30000, null]);
   assert.deepEqual(c.mqtt, { host: '192.168.1.103', port: 1883, username: 'courierr', password: 'p@ss' });
-  assert.equal(readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://h', MQTT_SYNC_HA_SENSORS: 'false' }).discoveryPrefix, null);
+  assert.equal(readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k' }).mqtt, null);
   assert.throws(() => parseMqttUrl('mqtts://h'), ConfigError);
-  assert.throws(() => readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://h', CLEANUP_ON_JELLYFIN_DELETE: 'maybe' }), ConfigError);
-  assert.throws(() => readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://h', MQTT_SEND_READABLE_NOTIFICATIONS: 'maybe' }), /MQTT_SEND_READABLE_NOTIFICATIONS: "maybe"/);
-  assert.equal(readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://h', MQTT_SEND_READABLE_NOTIFICATIONS: 'off' }).notify, false);
+  assert.throws(() => readConfig({ SEERR_URL: 'x', SEERR_API_KEY: 'k', BAZARR_URL: 'bazarr' }), /BAZARR_URL is not a URL/);
 });
 
-test('settings that are gone (1.x names, the timings, the paths) are simply ignored', () => {
+test('settings that are gone (feature switches now on the page, 1.x names, the timings, the paths) are simply ignored', () => {
   const base = { SEERR_URL: 'x', SEERR_API_KEY: 'k', MQTT_URL: 'mqtt://h' };
-  const gone = { NOTIFY: 'false', SEND_NOTIFICATIONS: 'false', MQTT_DISCOVERY: 'false', CREATE_HOME_ASSISTANT_SENSORS: 'false', HOME_ASSISTANT_DISCOVERY_PREFIX: 'ha', DRY_RUN: 'true', SETTLE_SECONDS: '1', JELLYFIN_DELETE_SETTLE_SECONDS: '1', SENSORS_REFRESH_SECONDS: '1', SEERR_POLL_SECONDS: 'x', LIBRARY_POLL_SECONDS: '1', SEERR_WEBHOOK_PORT: '8080', SEERR_WEBHOOK_TOKEN: 't', CONFIG_DIR: '/tmp' };
+  const gone = { CLEANUP_ON_JELLYFIN_DELETE: 'true', CLEANUP_DRY_RUN: 'maybe', MQTT_SEND_READABLE_NOTIFICATIONS: 'false', MQTT_SYNC_HA_SENSORS: 'false', TRIM_TRACKS: 'true', SET_JELLYFIN_SUBTITLES: 'true', CLEANUP_DOWNLOADS: 'true', NOTIFY: 'false', SEND_NOTIFICATIONS: 'false', MQTT_DISCOVERY: 'false', CREATE_HOME_ASSISTANT_SENSORS: 'false', HOME_ASSISTANT_DISCOVERY_PREFIX: 'ha', DRY_RUN: 'true', SETTLE_SECONDS: '1', JELLYFIN_DELETE_SETTLE_SECONDS: '1', SENSORS_REFRESH_SECONDS: '1', SEERR_POLL_SECONDS: 'x', LIBRARY_POLL_SECONDS: '1', SEERR_WEBHOOK_PORT: '8080', SEERR_WEBHOOK_TOKEN: 't', CONFIG_DIR: '/tmp' };
   assert.deepEqual(readConfig({ ...base, ...gone }), readConfig(base));
 });
 
