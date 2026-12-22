@@ -1,14 +1,12 @@
-// The first start's discovery: on the same Docker network the apps answer by their usual container names, so Courierr
-// tries those (and the usual ports) and offers what answers, already filled in. Kept simple and safe:
+// Discovery: on the same Docker network the apps answer by their usual container names, so Courierr tries those (and the
+// usual ports). The page offers what answers, already filled in; auto.mjs connects it by itself when its key is known.
+// Kept simple and safe:
 //   - only names that resolve to a private address (a Docker network, the LAN), never the internet;
-//   - a short timeout, every try at once, and nothing but unauthenticated "are you there" requests: no key, no
-//     password is ever sent to a host found this way (a person confirms it first, then the setup saves and tests it);
-//   - keys only from files mounted read-only: Seerr's settings.json (/seerr/settings.json) and Bazarr's config.yaml
-//     (/bazarr/config.yaml). Their presence is said, the keys themselves never leave Courierr.
+//   - a short timeout, every try at once, and nothing but unauthenticated "are you there" requests: no key and no
+//     password is ever sent from here;
+//   - whether an app's key is known (its config folder mounted: keys.mjs) is said, the key itself never.
 import { lookup } from 'node:dns/promises';
-import { readFileSync, statSync } from 'node:fs';
 import { isIP } from 'node:net';
-import { keyFromConfig } from './bazarr.mjs';
 import { mqttProbe } from './mqtt.mjs';
 
 /** Where the apps usually are, in the order they're preferred. */
@@ -35,31 +33,11 @@ export function isPrivate(ip) {
 }
 
 /**
- * Seerr's own API key from its settings.json (main.apiKey), or null. Read again only when the file changed (it's asked
- * for at every use of the connection).
- */
-const read = new Map();
-export function seerrKeyFrom(file) {
-  try {
-    const st = statSync(file);
-    const stamp = `${st.size}:${st.mtimeMs}`;
-    const hit = read.get(file);
-    if (hit?.stamp === stamp) return hit.key;
-    const key = JSON.parse(readFileSync(file, 'utf8'))?.main?.apiKey;
-    const value = typeof key === 'string' && key ? key : null;
-    read.set(file, { stamp, key: value });
-    return value;
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Tries every usual place at once. Returns { seerr, bazarr, downloadClient, mqtt }, each null (nothing answered) or
  * { url, ... }: seerr { url, version, keyFromFile }, bazarr { url, keyFromFile }, downloadClient { type, url,
  * needsLogin }, mqtt { url, needsLogin }. Never throws.
  */
-export async function discover({ seerrSettings = '/seerr/settings.json', bazarrConfig = '/bazarr/config.yaml', timeout = 1500, resolve = (h) => lookup(h, { all: true }), fetchImpl = fetch, probe = mqttProbe, candidates = CANDIDATES } = {}) {
+export async function discover({ keys = { seerr: () => null, bazarr: () => null }, timeout = 1500, resolve = (h) => lookup(h, { all: true }), fetchImpl = fetch, probe = mqttProbe, candidates = CANDIDATES } = {}) {
   /** The name resolves, and only to private addresses. */
   const near = async (host) => {
     try {
@@ -101,19 +79,13 @@ export async function discover({ seerrSettings = '/seerr/settings.json', bazarrC
     } catch {
       return null;
     }
-    return { url, version, keyFromFile: !!seerrKeyFrom(seerrSettings) };
+    return { url, version, keyFromFile: !!keys.seerr() };
   });
   const bazarr = first(candidates.bazarr, async (host, port) => {
     const url = `http://${host}:${port}`;
     const r = await get(`${url}/api/system/ping`);
     if (r?.status !== 200 || !/"status"\s*:\s*"OK"/.test(r.text)) return null;
-    let keyFromFile = false;
-    try {
-      keyFromFile = !!keyFromConfig(readFileSync(bazarrConfig, 'utf8'));
-    } catch {
-      // Not mounted: its key is asked for
-    }
-    return { url, keyFromFile };
+    return { url, keyFromFile: !!keys.bazarr() };
   });
   const transmission = first(candidates.transmission, async (host, port) => {
     const url = `http://${host}:${port}`;

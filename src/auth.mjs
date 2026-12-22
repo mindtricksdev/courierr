@@ -6,7 +6,8 @@
 //   A script: X-Api-Key with Courierr's own API key (Settings → General, like the *arr apps), or a Jellyfin API key
 //     (Jellyfin is asked whether it opens its user list, administrators only; the answer is kept 5 minutes).
 //   Settings → General → Authentication Required "Disabled for Local Addresses": a request from a private address
-//     (10/8, 172.16/12, 192.168/16, loopback, fc00::/7, fe80::/10) needs no sign-in, like the *arr apps.
+//     (10/8, 172.16/12, 192.168/16, loopback, fc00::/7, fe80::/10) needs no sign-in, like the *arr apps, when the page
+//     was opened by its address or a local name (hostIsLocal).
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 
 export const COOKIE = 'courierr_session';
@@ -20,8 +21,11 @@ const INFLIGHT_ALL = 10;
 
 /** A request that came through a proxy says so in one of these: never "local" then. */
 const PROXIED = ['x-forwarded-for', 'forwarded', 'x-real-ip', 'x-forwarded-host', 'cf-connecting-ip'];
-/** A Host that is an address (192.168.1.5:8484, [::1]:8484), not a name: a DNS-rebinding page can't use one. */
-export const hostIsAddress = (host = '') => /^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:.]+\]|localhost)(:\d+)?$/i.test(String(host));
+/**
+ * A Host no outside site can own: an address (192.168.1.5:8484, [::1]:8484), a bare name (courierr, nas) or one under a
+ * local-only ending (nas.local). A DNS-rebinding page sends its own name, so there's no list of allowed hosts to fill in.
+ */
+export const hostIsLocal = (host = '') => /^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:.]+\]|[a-z0-9_-]+|[a-z0-9_.-]+\.(local|lan|home|home\.arpa|internal|localdomain))(:\d+)?$/i.test(String(host));
 /** A user name as a log line can hold it. */
 const plain = (s) => String(s).replace(/[\r\n\t]+/g, ' ').slice(0, 100);
 
@@ -159,9 +163,9 @@ export function authGate({ jellyfin, apiKey = () => null, localOk = () => false,
       }
       failures.get(ip)?.push(now());
     }
-    // Local: the address is private, nothing says the request came through a proxy, and the Host is an address (a page
-    // on some other site, rebinding its name to this address, sends its own name as Host)
-    if (localOk() && isLocal(req.socket?.remoteAddress) && !PROXIED.some((h) => req.headers[h]) && hostIsAddress(req.headers.host)) return LOCAL;
+    // Local: the address is private, nothing says the request came through a proxy, and the Host is a local one (a
+    // page on some other site, rebinding its name to this address, sends its own name as Host)
+    if (localOk() && isLocal(req.socket?.remoteAddress) && !PROXIED.some((h) => req.headers[h]) && hostIsLocal(req.headers.host)) return LOCAL;
     return null;
   }
 

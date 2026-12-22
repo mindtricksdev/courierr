@@ -286,7 +286,7 @@ export function flat(call) {
   return { title: call.title, message: call.message, ...call.data, icon: call.data?.notification_icon };
 }
 
-export async function setup({ radarr, sonarr, radarr4k, sonarr4k, seerr, jellyfin = {}, env = {}, settings: pageSettings = {}, features = {}, notifications = [], cfg: override = {}, dataDir, mqtt, start = true, now, sleep, itemBatchMs = 0, port = null, notifySend = null, discover = async () => ({}), seerrKey = () => null } = {}) {
+export async function setup({ radarr, sonarr, radarr4k, sonarr4k, seerr, jellyfin = {}, env = {}, settings: pageSettings = {}, features = {}, notifications = [], cfg: override = {}, dataDir, mqtt, start = true, now, sleep, itemBatchMs = 0, port = null, notifySend = null, discover = async () => ({}), keys = {} } = {}) {
   const apps = { radarr: await fakeApp(radarr), sonarr: await fakeApp(sonarr) };
   // A second, 4K instance of each when asked for (`radarr4k`, `sonarr4k`: its routes)
   if (radarr4k) apps.radarr4k = await fakeApp(radarr4k);
@@ -318,7 +318,7 @@ export async function setup({ radarr, sonarr, radarr4k, sonarr4k, seerr, jellyfi
   };
   // The page's settings: the cleanup on (most tests are about it), the rest as a new install has them
   // Seerr and the links set as on the page (`env`: the environment's COURIERR__… overrides, `settings`: more of the page's)
-  const store = settingsStore({ initial: { features: { cleanupOnDelete: true, ...features }, notifications, seerr: { url: apps.seerr.url, apiKey: 'seerr-key' }, general: { seerrPublicUrl: 'https://seerr.example', jellyfinPublicUrl: 'https://watch.example' }, ...pageSettings }, overrides: cfg.overrides, seerrKey });
+  const store = settingsStore({ initial: { features: { cleanupOnDelete: true, ...features }, notifications, seerr: { url: apps.seerr.url, apiKey: 'seerr-key' }, general: { seerrPublicUrl: 'https://seerr.example', jellyfinPublicUrl: 'https://watch.example' }, ...pageSettings }, overrides: cfg.overrides, keys: { seerr: () => null, bazarr: () => null, ...keys } });
   const app = courierr(cfg, { mqtt: client, settings: store, port, notifySend, discover, log: (l) => logs.push(l), commandPollMs: 5, sensorsSoonMs: 3600000, socketBackoff: [0.05], stopDelayMs: 0, itemBatchMs, ...(now ? { now } : {}), ...(sleep ? { sleep } : {}) });
   if (start) await app.start();
   const t = {

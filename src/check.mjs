@@ -18,13 +18,13 @@ import { libraryIndex } from './library.mjs';
 import { deletions } from './deletion.mjs';
 import { seerrEvents } from './seerr.mjs';
 import { seerrPoller } from './seerr-poll.mjs';
-import { seerrKeyFrom } from './discover.mjs';
+import { mountedKeys } from './keys.mjs';
 
 const [command, ...args] = process.argv.slice(2);
 const cfg = readConfig();
 const log = (line) => console.log(line);
 // The connections as Courierr uses them (settings.json and the environment); never written from here
-const conn = settingsStore({ file: join(cfg.dataDir, 'settings.json'), overrides: cfg.overrides, readOnly: true, log, seerrKey: () => seerrKeyFrom(cfg.seerrSettings) }).connections();
+const conn = settingsStore({ file: join(cfg.dataDir, 'settings.json'), overrides: cfg.overrides, readOnly: true, log, keys: mountedKeys(cfg.keyFiles) }).connections();
 const svc = services({ seerr: conn.seerr, log });
 const { notify, event } = outbox({ publish: () => {}, log, notify: false });
 
@@ -74,7 +74,7 @@ if (command === 'status') {
   const f = read.files.find((x) => x.path === args[0]);
   if (!f) throw new Error(`${args[0]} isn't a file Radarr or Sonarr has`);
   // The trimmer's own choice, nothing written
-  const t = trimmer({ radarrs: svc.radarrs, sonarrs: svc.sonarrs, jellyfin: svc.jellyfin, bazarr: bazarrApi({ ...conn.bazarr, configFile: cfg.bazarrConfig }), notify, log });
+  const t = trimmer({ radarrs: svc.radarrs, sonarrs: svc.sonarrs, jellyfin: svc.jellyfin, bazarr: bazarrApi({ conn: () => conn.bazarr }), notify, log });
   await t.refresh();
   const p = await t.plan(f);
   if (!p.profile) throw new Error(`${f.title} has no Bazarr language profile: nothing would be done`);

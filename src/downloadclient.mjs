@@ -2,7 +2,8 @@
 // check (tracks.mjs) don't care which client it is. Supported: Transmission and qBittorrent (not yet: Deluge, SABnzbd,
 // NZBGet). Where it is and its login: Settings → Connections (settings.json), or COURIERR__DOWNLOADCLIENT__URL in the
 // environment (transmission://user:password@host:9091, qbittorrent://user:password@host:8080) for a login kept with
-// your other secrets. Radarr's and Sonarr's own download client settings can't be used: their APIs hide the password.
+// your other secrets. Radarr's and Sonarr's own settings give everything but the password (their APIs hide it): the page
+// fills the rest in (fromArr).
 //
 // Every client gives:
 //   torrents()       [{ id, name, active, complete, folder, files: [{ name, size }], size, done (ms or null),
@@ -23,6 +24,25 @@ export function fromUrl(text) {
   const type = u.protocol.replace(/:$/, '');
   if (!CLIENTS[type]) throw new Error(`unknown download client "${type}" (transmission:// or qbittorrent://)`);
   return { type, url: `http://${u.host}${u.pathname.replace(/\/+$/, '')}`, username: decodeURIComponent(u.username), password: decodeURIComponent(u.password) };
+}
+
+/**
+ * The client Radarr or Sonarr downloads with, from its /api/v3/downloadclient: { type, url, username, needsLogin }, the
+ * enabled one it prefers; null when it isn't one of ours, or is on the arr's own localhost (not ours).
+ */
+export function fromArr(list) {
+  const value = (c, name) => c.fields?.find((f) => f.name === name)?.value;
+  for (const c of (list ?? []).filter((x) => x.enable).sort((a, b) => a.priority - b.priority)) {
+    const type = Object.keys(ARR_NAME).find((k) => ARR_NAME[k] === c.implementation);
+    const host = value(c, 'host');
+    if (!type || !host || /^(localhost|127\..*|::1|\[::1\])$/i.test(host)) continue;
+    // Transmission's usual path is ours too: left out
+    const path = String(value(c, 'urlBase') ?? '').replace(/^\/+|\/+$/g, '');
+    const url = `${value(c, 'useSsl') ? 'https' : 'http'}://${host}:${value(c, 'port')}${path && !(type === 'transmission' && path === 'transmission') ? `/${path}` : ''}`;
+    const username = value(c, 'username') ?? '';
+    return { type, url, username, needsLogin: !!username };
+  }
+  return null;
 }
 
 /** { type, url, username, password } → the client; null when it isn't set up. */

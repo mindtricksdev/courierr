@@ -72,7 +72,7 @@ const torrents = [
 ].map(([name, size, state, action, why, folder, instance, outside]) => ({ name, size, state, complete: state !== 'downloading', folder, ...(instance ? { instance } : {}), action, why, outside: !!outside, missing: 0 }));
 
 const found = {
-  seerr: { url: 'http://seerr:5055', version: '3.5.2', keyFromFile: true },
+  seerr: { url: 'http://seerr:5055', version: '3.5.2', keyFromFile: false },
   bazarr: { url: 'http://bazarr:6767', keyFromFile: true },
   downloadClient: { type: 'qbittorrent', url: 'http://qbittorrent:8080', needsLogin: true },
   mqtt: { url: 'mqtt://mosquitto:1883', needsLogin: false },
@@ -85,7 +85,9 @@ const API = {
   'GET /api/v1/deletions/held': () => [],
   'GET /api/v1/library': () => library,
   'GET /api/v1/downloads': () => ({ on: true, at: at(4), client: 'qBittorrent', torrents, status: status.jobs.downloads, history: activity.filter((e) => e.kind === 'downloads') }),
-  'POST /api/v1/setup/check': () => ({ ...empty, keyFiles: { seerr: true }, locked: [], general: {}, clientTypes: { transmission: 'Transmission', qbittorrent: 'qBittorrent' }, found }),
+  'GET /api/v1/settings': () => ({ keyFiles: { seerr: true, bazarr: true }, locked: [], general: {}, features: {}, notifications: [], clientTypes: { transmission: 'Transmission', qbittorrent: 'qBittorrent' }, ...empty, seerr: { url: 'http://seerr:5055', apiKey: '' }, bazarr: { url: 'http://bazarr:6767', apiKey: '' } }),
+  'GET /api/v1/connections/found': () => ({ downloadClient: { ...found.downloadClient, username: 'admin', from: 'Radarr' }, mqtt: found.mqtt }),
+  'POST /api/v1/setup/check': () => ({ ...empty, keyFiles: { seerr: false, bazarr: true }, locked: [], general: {}, clientTypes: { transmission: 'Transmission', qbittorrent: 'qBittorrent' }, found }),
 };
 
 // The theme from ?theme= (kept by the page in localStorage), and the setup page at /setup

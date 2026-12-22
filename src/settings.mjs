@@ -63,7 +63,7 @@ export function cleanSeerr(c, old = null, { fileKey = false } = {}) {
   return { url, apiKey };
 }
 
-/** Bazarr: { url, apiKey } (an empty key: read from its config.yaml); null: none. */
+/** Bazarr: { url, apiKey } (an empty key: read from its mounted config.yaml); null: none. */
 export function cleanBazarr(c, old = null) {
   if (!c || !String(c.url ?? '').trim()) return null;
   const url = httpUrl(c.url, 'Bazarr: the URL');
@@ -129,11 +129,11 @@ const PUBLIC = ['seerrPublicUrl', 'jellyfinPublicUrl'];
 
 /**
  * { file (settings.json or null), log, overrides (config.mjs's readOverrides), readOnly (never writes: for check.mjs),
- *   seerrKey() (Seerr's key from its mounted settings.json, or null) }.
+ *   keys: { seerr(), bazarr() } (each one's own key from its mounted config folder, or null: keys.mjs) }.
  * Returns { get(), connections(), locked(), feature(name), save(next) → saved, view(), onChange(fn) }.
  */
-export function settingsStore({ file = null, log = () => {}, initial = null, overrides = {}, readOnly = false, seerrKey = () => null }) {
-  const seerrClean = (c, old) => cleanSeerr(c, old, { fileKey: !!seerrKey() });
+export function settingsStore({ file = null, log = () => {}, initial = null, overrides = {}, readOnly = false, keys = { seerr: () => null, bazarr: () => null } }) {
+  const seerrClean = (c, old) => cleanSeerr(c, old, { fileKey: !!keys.seerr() });
   const env = { seerr: overrides.seerr ?? {}, bazarr: overrides.bazarr ?? {}, general: overrides.general ?? {}, mqtt: overrides.mqtt ?? null, downloadClient: overrides.downloadClient ?? null };
   /** What the environment sets: 'seerr.url', 'mqtt' (a whole section), 'general.seerrPublicUrl', … */
   const locked = [
@@ -208,9 +208,9 @@ export function settingsStore({ file = null, log = () => {}, initial = null, ove
     const b = merged('bazarr', state);
     const m = env.mqtt ?? state.mqtt;
     return {
-      // No key given: Seerr's own, from its settings.json (read at each use: a new key is followed)
-      seerr: s.url && (s.apiKey || seerrKey()) ? { url: s.url, key: s.apiKey || seerrKey() } : null,
-      bazarr: b.url ? { url: b.url, key: b.apiKey || null } : null,
+      // No key given: the app's own, from its mounted config folder (read at each use: a new key is followed)
+      seerr: s.url && (s.apiKey || keys.seerr()) ? { url: s.url, key: s.apiKey || keys.seerr() } : null,
+      bazarr: b.url ? { url: b.url, key: b.apiKey || keys.bazarr() } : null,
       downloadClient: env.downloadClient ?? state.downloadClient,
       mqtt: m ? mqttTarget(m) : null,
       seerrPublicUrl: env.general.seerrPublicUrl || state.general.seerrPublicUrl || '',
@@ -284,7 +284,7 @@ export function settingsStore({ file = null, log = () => {}, initial = null, ove
       const b = merged('bazarr');
       const general = { authRequired: current.general.authRequired, checkUpdates: current.general.checkUpdates, frameFrom: current.general.frameFrom };
       for (const f of PUBLIC) general[f] = env.general[f] || current.general[f] || '';
-      return { keyFiles: { seerr: !!seerrKey() }, general, features: current.features, notifications: current.notifications.map(masked), downloadClient: mask(env.downloadClient ?? current.downloadClient), seerr: s.url || s.apiKey ? mask(s) : null, bazarr: b.url ? mask(b) : null, mqtt: mask(env.mqtt ?? current.mqtt), locked };
+      return { keyFiles: { seerr: !!keys.seerr(), bazarr: !!keys.bazarr() }, general, features: current.features, notifications: current.notifications.map(masked), downloadClient: mask(env.downloadClient ?? current.downloadClient), seerr: s.url || s.apiKey ? mask(s) : null, bazarr: b.url ? mask(b) : null, mqtt: mask(env.mqtt ?? current.mqtt), locked };
     },
     apiKey: () => current.general.apiKey,
     /** A new API key (the old one stops working at once). */

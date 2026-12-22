@@ -414,7 +414,7 @@ async function generalPage(el) {
     <div class="section"><div class="legend">Security</div>
       ${row('Authentication', 'Jellyfin administrator (login page)', 'Only a Jellyfin administrator can sign in; Jellyfin checks the password.')}
       <div class="form-group"><label for="auth">Authentication Required</label><div><select id="auth"><option value="enabled">Enabled</option><option value="disabledForLocalAddresses">Disabled for Local Addresses</option></select><div class="help">Change which requests authentication is required for. Behind Docker’s port mapping every visitor may look local: do not change unless you understand the risks.</div></div></div>
-      <div class="form-group"><label for="frames">Allowed to embed</label><div><input type="text" id="frames" placeholder="http://192.168.1.5:8095" value="${esc(frameFrom)}"><div class="help">Dashboards that may show this page in a frame (Organizr, Homarr), comma separated. Empty: no site may.</div></div></div>
+      <div class="form-group"><label for="frames">Allowed to embed</label><div><input type="text" id="frames" placeholder="http://192.168.1.5:8095" value="${esc(frameFrom)}"><div class="help">Dashboards on another host that may show this page in a frame (Organizr, Homarr), comma separated. One on this same host always may.</div></div></div>
       <div class="form-group"><label for="apikey">API Key</label><div><div style="display:flex;gap:8px;max-width:520px"><input type="password" id="apikey" value="${esc(g.apiKey ?? '')}" placeholder="${g.apiKey ? '' : 'Sign in to see it'}" readonly aria-label="API key"><button class="btn icon-only" id="show-key" title="Show">${icon('info')}</button><button class="btn icon-only danger" id="new-key" title="Regenerate">${icon('refresh')}</button></div><div class="help">For scripts: send it as the X-Api-Key header to /api/v1.</div></div></div>
     </div>
     <div class="section"><div class="legend">Updates</div>
@@ -466,9 +466,9 @@ const CONN = {
   ] },
   bazarr: { title: 'Bazarr', help: 'Its language profiles decide which tracks a file keeps and which subtitles Jellyfin prefers.', fields: [
     { name: 'url', label: 'URL', placeholder: 'http://bazarr:6767' },
-    { name: 'apiKey', label: 'API Key', secret: true, help: 'Empty: read from Bazarr’s config.yaml (mount its folder at /bazarr, read-only), so a new key is followed.' },
+    { name: 'apiKey', label: 'API Key', secret: true, help: 'Empty: read from Bazarr’s config.yaml (mount Bazarr’s config folder at /bazarr, read-only), so a new key is followed.' },
   ] },
-  downloadClient: { title: 'Download Client', help: 'The client Radarr and Sonarr download with: for cleaning up finished downloads, and so a file still seeding isn’t touched. Transmission and qBittorrent work today. Radarr’s and Sonarr’s own settings can’t be reused: they hide the password.', fields: [
+  downloadClient: { title: 'Download Client', help: 'The client Radarr and Sonarr download with: for cleaning up finished downloads, and so a file still seeding isn’t touched. Transmission and qBittorrent work today.', fields: [
     { name: 'type', label: 'Client', select: true },
     { name: 'url', label: 'URL', placeholder: 'http://transmission:9091 or http://qbittorrent:8080' },
     { name: 'username', label: 'Username' },
@@ -494,12 +494,12 @@ function connForm(s, section, { optional = false } = {}) {
     const id = `${section}-${f.name}`;
     const input = f.select
       ? `<select id="${id}" ${lock ? 'disabled' : ''}><option value="">None</option>${Object.entries(s.clientTypes).map(([k, n]) => `<option value="${k}" ${v.type === k ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`
-      : `<input type="${f.secret ? 'password' : 'text'}" id="${id}" value="${esc(v[f.name] ?? '')}" placeholder="${esc(f.placeholder ?? '')}" autocomplete="${f.secret ? 'new-password' : 'off'}" ${lock ? 'disabled' : ''}>`;
+      : `<input type="${f.secret ? 'password' : 'text'}" id="${id}" value="${esc(v[f.name] ?? '')}" placeholder="${esc(f.name === 'apiKey' && s.keyFiles[section] ? `Read from ${c.title}’s own settings` : (f.placeholder ?? ''))}" autocomplete="${f.secret ? 'new-password' : 'off'}" ${lock ? 'disabled' : ''}>`;
     const help = lock ? `Set by the environment (${envName(section, f.name)}).` : esc(f.help ?? '');
     return `<div class="form-group"><label for="${id}">${f.label}</label><div>${input}${help ? `<div class="help">${help}</div>` : ''}</div></div>`;
   }).join('');
   const buttons = `<div class="form-group"><label></label><div style="display:flex;gap:10px"><button class="btn" data-test="${section}">Test</button>${allLocked(s, section) ? '' : `<button class="btn primary" data-save="${section}">Save</button>`}</div></div>`;
-  return `<div class="section"><div class="legend">${c.title}${optional ? ' <span class="label ghost">optional</span>' : ''}</div><p class="small muted">${esc(c.help)}</p>${rows}${buttons}</div>`;
+  return `<div class="section" data-conn="${section}"><div class="legend">${c.title}${optional ? ' <span class="label ghost">optional</span>' : ''}</div><p class="small muted">${esc(c.help)}</p>${rows}${buttons}</div>`;
 }
 
 /** What a form says (the environment's fields left out: they stay as it sets them); null for an optional app left empty. */
@@ -509,6 +509,20 @@ function readConn(s, section) {
   if (section === 'downloadClient' && !isLocked(s, section, 'type') && !out.type) return null;
   if (['bazarr', 'mqtt'].includes(section) && !isLocked(s, section, 'url') && !out.url.trim()) return null;
   return out;
+}
+
+/** What Courierr found for the apps not set yet, filled into their forms: only a password is left to type. */
+async function fillFound(el, s) {
+  const found = await api('/connections/found').catch(() => ({}));
+  for (const [section, f] of Object.entries(found)) {
+    const box = el.querySelector(`[data-conn="${section}"]`);
+    // Gone (another page by now), or already being typed in
+    if (!f || !box?.isConnected || [...box.querySelectorAll('input, select')].some((i) => i.value)) continue;
+    for (const name of ['type', 'url', 'username']) if (f[name]) box.querySelector(`#${section}-${name}`).value = f[name];
+    const what = section === 'downloadClient' ? s.clientTypes[f.type] : CONN[section].title;
+    const left = section === 'bazarr' ? (f.keyFromFile ? 'Press Save to use it.' : 'Type its API key and press Save.') : f.needsLogin ? 'Type its login and press Save.' : 'Press Save to use it.';
+    box.querySelector('p').insertAdjacentHTML('afterend', `<p class="small"><span class="label success">Found</span> ${esc(what)} ${f.from ? `in ${esc(f.from)}’s settings` : 'on your network'}. ${left}</p>`);
+  }
 }
 
 async function connectionsPage(el) {
@@ -539,6 +553,7 @@ async function connectionsPage(el) {
       toast(error.message, 'error');
     }
   }));
+  fillFound(el, s);
 }
 
 // ---- the first start: Seerr isn't set up, so nobody can sign in yet. The token from Courierr's log opens the setup
@@ -550,7 +565,7 @@ function renderSetup(message = '') {
       <div class="panel">
         <div class="top"><img src="/logo.svg" alt="Courierr logo"><span>Courierr</span></div>
         <form id="token">
-          <div class="why" style="text-align:left">Welcome. Courierr isn’t set up yet. To show it’s you, enter the setup token from Courierr’s log: <code>docker logs courierr</code>.</div>
+          <div class="why" style="text-align:left">Welcome. Courierr isn’t set up yet. To show it’s you, enter the setup token from Courierr’s log: <code>docker logs courierr</code>. (With Seerr’s config folder mounted at <code>/seerr</code>, it sets itself up.)</div>
           <input type="text" name="token" placeholder="Setup token" autocomplete="off" required autofocus aria-label="Setup token">
           <button class="btn primary" type="submit">Continue</button>
           <div class="err" id="err">${esc(message)}</div>

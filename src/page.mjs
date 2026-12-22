@@ -1,24 +1,24 @@
 // What the page shows and does, as Courierr's JSON API (/api/v1/...): the same data as its status file, the recent
 // activity, what each job did, the settings, the logs, and the tasks. Served by web.mjs behind auth.mjs.
 //
-// The first start: Seerr isn't set up, so nobody can sign in yet (Jellyfin, which checks the password, is found through
-// Seerr). Until it is, the page offers a setup that asks for a one-time setup token, printed in Courierr's log (`docker
-// logs courierr`): only someone who runs the container can read it, whatever address they come from. The setup can
-// only save connections, and closes for good once Seerr answers with a Jellyfin server; from then on, sign in.
+// The first start: with Seerr's config folder mounted, Courierr connects by itself (auto.mjs) and there's only the
+// sign-in. Without it nobody can sign in yet (Jellyfin, which checks the password, is found through Seerr): the page
+// offers a setup that asks for a one-time setup token, printed in Courierr's log (`docker logs courierr`): only someone
+// who runs the container can read it, whatever address they come from. The setup can only save connections, and closes
+// for good once Seerr answers with a Jellyfin server; from then on, sign in.
 import { readFileSync } from 'node:fs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
 import { authGate, AuthError, LOCAL } from './auth.mjs';
 import { webServer } from './web.mjs';
 import { FEATURES, cleanConnection } from './settings.mjs';
-import { CLIENTS, downloadClient } from './downloadclient.mjs';
+import { CLIENTS, downloadClient, fromArr } from './downloadclient.mjs';
 import { NOTIFIERS, sendTo } from './notifiers.mjs';
 import { VERSION } from './config.mjs';
 import { api as appApi } from './api.mjs';
 import { bazarrApi } from './bazarr.mjs';
 import { mqttProbe, REFUSED } from './mqtt.mjs';
 import { CAP } from './deletion.mjs';
-import { discover } from './discover.mjs';
 import { plainReason } from './tracks.mjs';
 
 const CHECK_MS = 30000;
@@ -33,7 +33,7 @@ export const newer = (a, b) => {
   return false;
 };
 
-export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!bazarr, client = () => null, deletions = null, jobs, journal, box, status, library, port, log, now = () => Date.now(), fetchImpl = fetch, find = discover }) {
+export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!bazarr, client = () => null, deletions = null, jobs, journal, box, status, library, port, log, now = () => Date.now(), fetchImpl = fetch, find }) {
   const gate = authGate({ jellyfin: () => svc.current().jellyfin, apiKey: () => store.apiKey(), localOk: () => store.get().general.authRequired === 'disabledForLocalAddresses', log, now, fetchImpl });
 
   // ---- the apps' health, asked at most every 30 s
@@ -168,7 +168,8 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!baz
     try {
       jellyfin = await seerr.get('/api/v1/settings/jellyfin');
     } catch (error) {
-      throw new Error(error.status === 401 || error.status === 403 ? 'Seerr refused the API key' : error.message);
+      if (error.status === 401 || error.status === 403) throw new Error('Seerr refused the API key', { cause: error });
+      throw error;
     }
     if (!jellyfin?.ip) throw new Error("Seerr answers, but has no Jellyfin server set up: Courierr finds Jellyfin through it (and you sign in with Jellyfin)");
     return `Seerr ${status?.version ?? ''} answers; Jellyfin is at ${jellyfin.ip}${jellyfin.port ? `:${jellyfin.port}` : ''}`.replace('  ', ' ');
@@ -177,7 +178,7 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!baz
     seerr: testSeerr,
     bazarr: async (c) => {
       if (!c) throw new Error('Bazarr: its URL is needed');
-      const v = (await bazarrApi({ url: c.url, key: c.key, configFile: cfg.bazarrConfig, timeout: 15000 }).get('/api/system/status'))?.data?.bazarr_version;
+      const v = (await bazarrApi({ conn: () => c, timeout: 15000 }).get('/api/system/status'))?.data?.bazarr_version;
       return `Bazarr ${v ?? ''} answers`.replace('  ', ' ');
     },
     mqtt: async (c) => {
@@ -198,6 +199,26 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!baz
     } catch (error) {
       throw new AuthError(400, error.message);
     }
+  }
+
+  /**
+   * What the page can fill in for what isn't set yet: { bazarr, downloadClient, mqtt }, each null or as discover.mjs gives
+   * it. The download client: the one Radarr and Sonarr use (`from`: which of them says so), else one that answers.
+   */
+  async function offers() {
+    const set = store.view();
+    const wanted = ['bazarr', 'downloadClient', 'mqtt'].filter((k) => !set[k]);
+    if (!wanted.length) return {};
+    const theirs = async () => {
+      if (!wanted.includes('downloadClient') || !svc.current().jellyfin) return null;
+      for (const app of [...svc.radarrs(), ...svc.sonarrs()]) {
+        const c = fromArr(await app.get('/api/v3/downloadclient').catch(() => null));
+        if (c) return { ...c, from: app.name };
+      }
+      return null;
+    };
+    const [found, arr] = await Promise.all([find(), theirs()]);
+    return Object.fromEntries(wanted.map((k) => [k, (k === 'downloadClient' && arr) || (found[k] ?? null)]));
   }
 
   // ---- the first start: open while Seerr isn't set up, with the token from the log
@@ -229,7 +250,7 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!baz
       const view = store.view();
       let found = {};
       try {
-        found = await find({ seerrSettings: cfg.seerrSettings, bazarrConfig: cfg.bazarrConfig });
+        found = await find();
       } catch (error) {
         log(`setup: looking for the apps failed (${error.message})`);
       }
@@ -288,6 +309,7 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!baz
       log(`page: ${user} made a new API key`);
       return settingsView(user);
     },
+    'GET /api/v1/connections/found': () => offers(),
     'POST /api/v1/connections/test': async ({ body, user }) => {
       // It connects where it's told: a signed-in administrator only
       if (user === LOCAL) throw new AuthError(403, 'Sign in to test a connection');
@@ -343,5 +365,5 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!baz
 
   const server = port != null ? webServer({ port, gate, api, open: setupApi, authInfo: () => ({ setup: setupOpen() }), log, frameFrom: () => store.get().general.frameFrom }) : null;
   let bound = null;
-  return { api, setupApi, setupOpen, setupToken: () => setupToken, setupNotice, gate, listen: async () => (bound = (await server?.listen()) ?? null), port: () => bound, close: () => server?.close() ?? Promise.resolve() };
+  return { api, find, test: (kind, c) => TESTS[kind](c), setupApi, setupOpen, setupToken: () => setupToken, setupNotice, gate, listen: async () => (bound = (await server?.listen()) ?? null), port: () => bound, close: () => server?.close() ?? Promise.resolve() };
 }

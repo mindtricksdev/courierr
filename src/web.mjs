@@ -20,14 +20,15 @@ const MAX_BODY = 256 * 1024;
  * Returns { listen() → port, close() }.
  */
 export function webServer({ port, gate, api, open = {}, authInfo = () => ({}), frameFrom = () => [], log = () => {} }) {
-  // Never inside another site's frame (clickjacking), unless Settings → General names it (a dashboard like Organizr)
-  const security = () => {
-    const from = frameFrom();
-    return { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'Content-Security-Policy': `frame-ancestors ${from.length ? `'self' ${from.join(' ')}` : "'none'"}`, ...(from.length ? {} : { 'X-Frame-Options': 'DENY' }) };
+  // Never inside another site's frame (clickjacking), except a dashboard on this same host (any port: Organizr, Homarr)
+  // or one that Settings → General names
+  const security = (host = '') => {
+    const name = /^([a-z0-9_.-]+)(:\d+)?$/i.exec(host)?.[1];
+    return { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'Content-Security-Policy': ["frame-ancestors 'self'", ...(name ? [`http://${name}:*`, `https://${name}:*`] : []), ...frameFrom()].join(' ') };
   };
   const send = (res, status, body, headers = {}) => {
     const json = typeof body === 'string' ? body : JSON.stringify(body);
-    res.writeHead(status, { 'Content-Type': typeof body === 'string' ? 'text/plain; charset=utf-8' : 'application/json', 'Cache-Control': 'no-store', ...security(), ...headers });
+    res.writeHead(status, { 'Content-Type': typeof body === 'string' ? 'text/plain; charset=utf-8' : 'application/json', 'Cache-Control': 'no-store', ...security(res.req.headers.host), ...headers });
     res.end(json);
   };
 
@@ -36,7 +37,7 @@ export function webServer({ port, gate, api, open = {}, authInfo = () => ({}), f
     if (!path.startsWith(UI)) return send(res, 404, { error: 'not found' });
     try {
       const data = readFileSync(path);
-      res.writeHead(200, { 'Content-Type': TYPES[extname(path)] ?? 'application/octet-stream', 'Cache-Control': 'no-cache', ...security() });
+      res.writeHead(200, { 'Content-Type': TYPES[extname(path)] ?? 'application/octet-stream', 'Cache-Control': 'no-cache', ...security(res.req.headers.host) });
       res.end(data);
     } catch {
       send(res, 404, { error: 'not found' });

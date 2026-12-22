@@ -10,7 +10,7 @@ import { chooseStreams, verifyRemux, keptEndFrom, dropped, trimmer, externalLang
 import { languages } from '../src/languages.mjs';
 import { jellyfinCode, preferenceChanges, subtitlePreference } from '../src/subtitles.mjs';
 import { decide, reportNote } from '../src/downloads.mjs';
-import { keyFromConfig } from '../src/bazarr.mjs';
+import { bazarrKey } from '../src/keys.mjs';
 
 const LIST = [
   { name: 'Spanish', code2: 'es', code3: 'spa' },
@@ -354,9 +354,9 @@ test('downloads: removed only when stopped, complete, in an arr folder, every vi
 });
 
 test("Bazarr's key is read from its config.yaml's auth section", () => {
-  assert.equal(keyFromConfig('analytics:\n  enabled: false\nauth:\n  apikey: abc123\n  password: x\nsonarr:\n  apikey: nope\n'), 'abc123');
-  assert.equal(keyFromConfig("sonarr:\n  apikey: nope\nauth:\n  type: null\n  apikey: 'q1'\n"), 'q1');
-  assert.equal(keyFromConfig('auth:\n  apikey: \n'), null);
+  assert.equal(bazarrKey('analytics:\n  enabled: false\nauth:\n  apikey: abc123\n  password: x\nsonarr:\n  apikey: nope\n'), 'abc123');
+  assert.equal(bazarrKey("sonarr:\n  apikey: nope\nauth:\n  type: null\n  apikey: 'q1'\n"), 'q1');
+  assert.equal(bazarrKey('auth:\n  apikey: \n'), null);
 });
 
 test('tracks: a failure of the machine (no space, a disk error, a stop) is tried again; only a copy that didn\'t check out is remembered', async () => {

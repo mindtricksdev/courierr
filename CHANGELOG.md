@@ -3,7 +3,23 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
-## [3.3.3] - 2026-12-22
+## [3.4.0] - 2026-12-22
+
+Nothing to set up: mount Seerr's config folder, open the page, sign in.
+
+### Added
+- With Seerr's config folder mounted at `/seerr`, Courierr finds Seerr and connects by itself: no setup token, no
+  addresses, no keys. Bazarr too, with its folder at `/bazarr`, and a download client or MQTT broker that needs no
+  password. An app that starts later is picked up within half a minute.
+- Settings → Connections fills in what it finds for the apps that aren't set yet. The download client's address and
+  username come from Radarr's or Sonarr's settings, so only its password is left to type.
+- "Disabled for Local Addresses" also works when the page is opened by a local name (`http://nas:8484`, `nas.local`),
+  not only by its address.
+
+### Changed
+- A dashboard on the same host (Organizr, Homarr) can show Courierr in a frame without being listed. "Allowed to embed"
+  is only for dashboards on another host.
+- Bazarr's config folder can be mounted as it is: `config.yaml` is also found in its `config` folder.
 
 ### Fixed
 - Courierr starting before Seerr or Bazarr (a restart of the whole server, or an update) no longer fills the log and
@@ -249,7 +265,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
-[3.3.3]: https://github.com/mindtricksdev/courierr/compare/v3.3.2...v3.3.3
+[3.4.0]: https://github.com/mindtricksdev/courierr/compare/v3.3.2...v3.4.0
 [3.3.2]: https://github.com/mindtricksdev/courierr/compare/v3.3.1...v3.3.2
 [3.3.1]: https://github.com/mindtricksdev/courierr/compare/v3.3.0...v3.3.1
 [3.3.0]: https://github.com/mindtricksdev/courierr/compare/v3.2.0...v3.3.0

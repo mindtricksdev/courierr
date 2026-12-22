@@ -1,41 +1,15 @@
 // Bazarr: its language profiles are the intent for which languages a file keeps (tracks.mjs) and which subtitle
 // language Jellyfin prefers (subtitles.mjs). Its address and key: Settings → Connections (or COURIERR__BAZARR__URL and
-// COURIERR__BAZARR__APIKEY); without a key, it's read from Bazarr's own config.yaml (mounted read-only at /bazarr, the
-// folder that holds it, so a new key is followed) at every call.
-import { readFileSync } from 'node:fs';
+// COURIERR__BAZARR__APIKEY; without one, Bazarr's own from its mounted config folder: keys.mjs).
 import { api } from './api.mjs';
 
-/** Bazarr's own key from its config.yaml: the `apikey` of its `auth:` section. */
-export function keyFromConfig(text) {
-  let inAuth = false;
-  for (const line of String(text).split('\n')) {
-    if (/^\S/.test(line)) inAuth = /^auth:\s*$/.test(line);
-    else if (inAuth) {
-      const m = line.match(/^\s+apikey:\s*['"]?([^'"\s]*)['"]?\s*$/);
-      if (m) return m[1] || null;
-    }
-  }
-  return null;
-}
-
-/**
- * { url, key (or null: read from `configFile`), configFile }, or `conn()` giving { url, key } at each call (null: not set
- * up) → Bazarr's API, with its profiles and items.
- */
-export function bazarrApi({ url, key = null, conn = null, configFile = '/bazarr/config.yaml', timeout = 30000 }) {
+/** `conn()` → { url, key } at each call (null: not set up) → Bazarr's API, with its profiles and items. */
+export function bazarrApi({ conn, timeout = 30000 }) {
   const target = () => {
-    const c = conn ? conn() : { url, key };
+    const c = conn();
     if (!c?.url) throw Object.assign(new Error("Bazarr isn't set up (Settings → Connections)"), { status: 0 });
-    let k = c.key;
-    if (!k) {
-      try {
-        k = keyFromConfig(readFileSync(configFile, 'utf8'));
-      } catch {
-        k = null;
-      }
-    }
-    if (!k) throw Object.assign(new Error(`Bazarr: no API key (Settings → Connections, or its config.yaml mounted at ${configFile})`), { status: 0 });
-    return { base: c.url, key: k };
+    if (!c.key) throw Object.assign(new Error('Bazarr: no API key (Settings → Connections, or its config folder mounted at /bazarr)'), { status: 0 });
+    return { base: c.url, key: c.key };
   };
   const http = api('Bazarr', target, { timeout });
   return {

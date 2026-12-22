@@ -25,7 +25,9 @@ import { downloadCleanup } from './downloads.mjs';
 import { settingsStore } from './settings.mjs';
 import { journal as makeJournal } from './journal.mjs';
 import { pageApi } from './page.mjs';
-import { seerrKeyFrom } from './discover.mjs';
+import { mountedKeys } from './keys.mjs';
+import { autoConnect } from './auto.mjs';
+import { discover } from './discover.mjs';
 import { trouble } from './trouble.mjs';
 
 /**
@@ -33,12 +35,13 @@ import { trouble } from './trouble.mjs';
  * `mqtt` instead: one fixed client, for the tests); `settings`: settings.mjs's store (by default /config/settings.json);
  * the rest for the tests (a clock, sleep, the WebSocket class, shorter timings, the page's port).
  */
-export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, settings = null, log: print = (l) => console.log(l), now = () => Date.now(), sleep, WebSocketImpl, commandPollMs, sensorsSoonMs = 15000, socketBackoff, statusEveryMs = 30000, stopDelayMs, itemBatchMs, port = cfg.port, notifySend = null, discover: find } = {}) {
+export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, settings = null, log: print = (l) => console.log(l), now = () => Date.now(), sleep, WebSocketImpl, commandPollMs, sensorsSoonMs = 15000, socketBackoff, statusEveryMs = 30000, stopDelayMs, itemBatchMs, port = cfg.port, notifySend = null, discover: find = null } = {}) {
   const file = (name) => (cfg.dataDir ? join(cfg.dataDir, name) : null);
   // Every log line is also kept for the page (System → Logs)
   const journal = makeJournal({ file: file('journal.json'), logDir: file('logs'), now });
   const log = (line) => (journal.log(line), print(line));
-  const store = settings ?? settingsStore({ file: file('settings.json'), log, overrides: cfg.overrides, seerrKey: () => (cfg.seerrSettings ? seerrKeyFrom(cfg.seerrSettings) : null) });
+  const keys = mountedKeys(cfg.keyFiles, log);
+  const store = settings ?? settingsStore({ file: file('settings.json'), log, overrides: cfg.overrides, keys });
   const feature = (name) => store.feature(name);
   const conn = () => store.connections();
   const svc = services({ seerr: () => conn().seerr, log, now });
@@ -96,7 +99,7 @@ export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, sett
   const poller = seerrPoller({ seerr: svc.seerr, handle: (p) => track(seerr.handle(p)), log, file: file('seerr.json'), now });
   // The jobs that make the apps agree with each other's intent: started and stopped with their feature
   // Bazarr: where it is read at each call (Settings → Connections)
-  const bazarr = bazarrApi({ conn: () => conn().bazarr, configFile: cfg.bazarrConfig });
+  const bazarr = bazarrApi({ conn: () => conn().bazarr });
   const hasBazarr = () => !!conn().bazarr;
   // The download client (Settings → Connections, or the environment's): made again when its connection changes
   let dcFor = null;
@@ -179,7 +182,8 @@ export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, sett
     timers.push(t);
   };
 
-  const page = pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr, client, deletions: removedItems, jobs, journal, box, status: () => status?.body() ?? null, library, port, log, now, ...(find ? { find } : {}) });
+  const page = pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr, client, deletions: removedItems, jobs, journal, box, status: () => status?.body() ?? null, library, port, log, now, find: find ?? (() => discover({ keys })) });
+  const auto = autoConnect({ store, find: page.find, test: page.test, log, now });
 
   return {
     page,
@@ -204,6 +208,7 @@ export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, sett
       for (const note of cfg.notes ?? []) log(`settings: ${note}`);
       if (store.locked().length) log(`settings: set by the environment: ${store.locked().join(', ')}`);
       if (port != null) log(`page: http://<this host>:${await page.listen()} (sign in with a Jellyfin administrator)`);
+      await auto.start();
       page.setupNotice();
       await svc.refresh();
       svc.start();
@@ -238,6 +243,7 @@ export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, sett
     },
     async stop() {
       // A deletion being checked isn't waited for: it's kept in /config and resumed at the next start
+      auto.stop();
       removedItems.stop();
       started = false;
       applyJobs();

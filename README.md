@@ -65,19 +65,22 @@ services:
 
 Then run `docker compose up -d courierr` and open **http://your-server:8484**:
 
-1. Paste the **setup token** from `docker logs courierr` (only someone who runs the container can set it up).
-2. Courierr shows what it found on your network: Seerr, Bazarr, your download client, your MQTT broker. Fill in
-   what's missing (a download client's password, say) and press **Looks good**.
-3. Sign in with your **Jellyfin administrator** account, and tick what you want in **Settings → Features**.
+1. Sign in with your **Jellyfin administrator** account. There's no account to make.
+2. Tick what you want in **Settings → Features**.
+3. If your download client or MQTT broker has a password, type it in **Settings → Connections**. The rest is already
+   filled in.
 
-That's it. Radarr, Sonarr and Jellyfin (every Radarr and Sonarr, 4K ones too) and their API keys come from Seerr's
-own settings. Nothing found? **Set up by hand** asks for each address instead. Everything can be changed later in
-**Settings → Connections**.
+That's it. Courierr finds Seerr and Bazarr on your network by itself. Radarr, Sonarr and Jellyfin (every Radarr and
+Sonarr, 4K ones too) and their API keys come from Seerr's own settings, and the download client from Radarr's.
 
-![The first start's setup: Seerr, Bazarr, qBittorrent and an MQTT broker found on the network, only qBittorrent's login asked for, and a Looks good button](docs/setup-dark.png)
+**Without Seerr's folder mounted**, or if Seerr has an unusual container name, the page asks for a **setup token**
+first. It's in `docker logs courierr`, so only someone who runs the container can set it up. Then you confirm what was
+found and type what's missing:
 
-The mounts are optional: without `/seerr` you type Seerr's API key (Seerr → Settings → General), without `/bazarr`
-Bazarr's, and without `/data` the jobs that change files stay off.
+![The first start's setup: Seerr, Bazarr, qBittorrent and an MQTT broker found on the network, only Seerr's API key and qBittorrent's login asked for, and a Looks good button](docs/setup-dark.png)
+
+The other mounts are optional too: without `/bazarr` you type Bazarr's API key, and without `/data` the jobs that change
+files can't run.
 
 ## How it fits
 
@@ -150,8 +153,8 @@ Write `@` in a password as `%40`. And for the container itself:
 
 A saved key or password only goes to the address it was saved for. Change the address, and type it again.
 
-**Download clients.** Transmission and qBittorrent work today. Deluge, SABnzbd and NZBGet don't yet. (Courierr can't
-borrow the client from Radarr's or Sonarr's settings: their API hides the password.)
+**Download clients.** Transmission and qBittorrent work today. Deluge, SABnzbd and NZBGet don't yet. The address and the
+username are filled in from Radarr's or Sonarr's settings. The password isn't: their API hides it.
 
 ## The page
 
@@ -182,25 +185,29 @@ digits, and no other \*arr app uses it. It looks and works like the \*arr apps: 
 **Signing in.** Only a Jellyfin administrator can sign in. Jellyfin checks the password, so Courierr keeps no accounts
 of its own. Five wrong passwords make that address wait 15 minutes.
 
-**The first start.** Courierr finds Jellyfin through Seerr, so nobody can sign in before Seerr is set up. Until then,
-the page offers a setup instead, and it asks for a one-time token that only `docker logs courierr` shows. So only
-someone who runs the container can set it up, wherever they open the page from. Then it shows what answered on the
-usual container names (`seerr`, `jellyseerr`, `overseerr`, `bazarr`, `transmission`, `qbittorrent`, `mosquitto`) and
-asks only for what's missing. It only tries names that point to a private address, with a short timeout, and sends no
-key or password to anything it found until you press **Looks good**. The setup closes for good once Seerr answers
-with a Jellyfin server.
+**The first start.** Courierr looks for the apps on their usual container names (`seerr`, `jellyseerr`, `overseerr`,
+`bazarr`, `transmission`, `qbittorrent`, `mosquitto`, `mqtt`, `emqx`), and only where a name points to a private address.
+With Seerr's config folder mounted, it uses the key in it and connects by itself; the same goes for Bazarr. An app that
+starts later is picked up within half a minute.
+
+Without that folder it sends no key or password to anything it found. Nobody can sign in yet (Jellyfin is found through
+Seerr), so the page offers the setup with the token instead. It closes for good once Seerr answers with a Jellyfin
+server.
 
 Like the \*arr apps, Settings → General → **Authentication Required** can be set to **Disabled for Local Addresses**.
 Be careful with it:
 
 - Behind Docker's port mapping, everyone may look local to Courierr.
-- A request through a reverse proxy (it sends `X-Forwarded-For`) never counts as local, and neither does one that
-  reaches Courierr by a name instead of an address (that's how a "DNS rebinding" web page would try it). Open it as
-  `http://192.168.x.x:8484`.
+- A request through a reverse proxy (it sends `X-Forwarded-For`) never counts as local.
+- Neither does one by a public name, like `courierr.example.com` (that's how a "DNS rebinding" web page would try it). An
+  address, a bare name (`http://nas:8484`) and local endings like `nas.local` or `nas.lan` are fine. So there's no list
+  of allowed hosts to fill in.
 - A visitor let in that way never sees the API key.
 
-Leave it on **Enabled** unless you're sure. The page also refuses to be shown inside another site's frame, unless you
-list that site in Settings → General → **Allowed to embed** (for a dashboard like Organizr).
+Leave it on **Enabled** unless you're sure.
+
+**In a dashboard.** Organizr, Homarr and the like can show Courierr in a frame when they run on the same host. For one
+on another host, add its address in Settings → General → **Allowed to embed**. Any other site is refused.
 
 **The API.** The page only uses Courierr's own API, so you can script anything it does. Use the **API key** from
 Settings → General in the `X-Api-Key` header, just like with the \*arr apps:

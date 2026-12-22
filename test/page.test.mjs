@@ -198,21 +198,18 @@ test('settings: a saved secret is never sent to a new address (ntfy server, down
   assert.equal(s.get().downloadClient.password, '');
 });
 
-test('the page: never framed by another site unless Settings → General names it; a proxied or rebinding request is never "local"; a local visitor never sees the API key', async () => {
-  const { hostIsAddress } = await import('../src/auth.mjs');
-  assert.equal(hostIsAddress('192.168.1.102:8484'), true);
-  assert.equal(hostIsAddress('[::1]:8484'), true);
-  assert.equal(hostIsAddress('evil.example:8484'), false);
+test('the page: framed only by this same host, or a site Settings → General names; a proxied or rebinding request is never "local"; a local visitor never sees the API key', async () => {
+  const { hostIsLocal } = await import('../src/auth.mjs');
+  for (const host of ['192.168.1.102:8484', '[::1]:8484', 'localhost:8484', 'nas:8484', 'nas.local', 'media.home.arpa:8484']) assert.equal(hostIsLocal(host), true, host);
+  for (const host of ['evil.example:8484', 'nas.local.evil.example', '192.168.1.102.evil.example', '', undefined]) assert.equal(hostIsLocal(host), false, host);
   const { t, call, signIn, base } = await withPage();
   try {
     let r = await call('/');
-    assert.equal(r.headers.get('x-frame-options'), 'DENY');
-    assert.match(r.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+    assert.equal(r.headers.get('content-security-policy'), "frame-ancestors 'self' http://127.0.0.1:* https://127.0.0.1:*", 'this same host, any port');
     const { cookie } = await signIn();
     await call('/api/v1/settings', { method: 'PUT', cookie, body: { general: { authRequired: 'disabledForLocalAddresses', frameFrom: ['http://192.168.1.102:8095'] } }, headers: { Origin: base } });
     r = await call('/');
-    assert.equal(r.headers.get('x-frame-options'), null);
-    assert.match(r.headers.get('content-security-policy'), /frame-ancestors 'self' http:\/\/192\.168\.1\.102:8095/);
+    assert.equal(r.headers.get('content-security-policy'), "frame-ancestors 'self' http://127.0.0.1:* https://127.0.0.1:* http://192.168.1.102:8095");
     assert.equal((await call('/api/v1/status')).status, 200, 'local, by address');
     assert.equal((await call('/api/v1/status', { headers: { 'X-Forwarded-For': '203.0.113.9' } })).status, 401, 'through a proxy');
     const { request } = await import('node:http');
