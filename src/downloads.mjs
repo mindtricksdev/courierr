@@ -20,6 +20,7 @@ import { join, extname } from 'node:path';
 import { arrFiles } from './media.mjs';
 import { ARR_NAME } from './downloadclient.mjs';
 import { size as sayBytes, duration } from './format.mjs';
+import { rounds, together, trouble } from './trouble.mjs';
 
 const EVERY = 10 * 60000;
 const VIDEO = new Set(['.mkv', '.mp4', '.m4v', '.avi', '.ts', '.m2ts', '.mov', '.wmv', '.webm']);
@@ -121,14 +122,11 @@ export function downloadCleanup({ client, radarr, sonarr, radarrs = () => (radar
       log(`downloads: couldn't keep ${file} (${error.message})`);
     }
   };
-  let timer = null;
-  let first = null;
-  let lastOk = 0;
-  let lastError = null;
   let last = { torrents: 0, notImported: 0, decisions: [], at: 0, client: null };
   let saidFolders = '';
+  // Some instances not answering: the others' torrents are still looked at
   let partial = null;
-  let saidPartial = null;
+  const missing = trouble({ name: 'downloads', log, now });
 
   /**
    * Every instance's download folders in the client: their directory (Transmission), else their category's folder.
@@ -146,10 +144,10 @@ export function downloadCleanup({ client, radarr, sonarr, radarrs = () => (radar
           if (dir) out.push({ dir, app: app.name, ...(several ? { instance: app.name } : {}) });
         }
       } catch (error) {
-        failed.push({ name: app.name, error: error.message });
+        failed.push({ name: app.name, error: error.message, status: error.status });
       }
     }
-    if (failed.length && failed.length === apps.length) throw new Error(failed.map((x) => x.error).join('; '));
+    if (failed.length && failed.length === apps.length) throw together(failed);
     for (const { dir } of out) if (!stat(dir) && !stat(dir.replace(/\/[^/]+$/, ''))) throw new Error(`${dc.name}'s download folder ${dir} isn't mounted in Courierr at that path`);
     const said = [...new Set(out.map((f) => (f.instance ? `${f.dir} (${f.instance})` : f.dir)))].join(', ');
     if (said !== saidFolders && !failed.length) log(`downloads: Radarr's and Sonarr's torrents are in ${said || `no folder of their own (no category set in their ${dc.name} client): nothing is removed`}`);
@@ -166,14 +164,14 @@ export function downloadCleanup({ client, radarr, sonarr, radarrs = () => (radar
     const ss = sonarrs();
     const apps = [...rs.map((a) => [a, 'movie', rs.length > 1]), ...ss.map((a) => [a, 'tv', ss.length > 1])];
     const [torrents, read] = await Promise.all([dc.torrents(), arrFiles({ radarrs: rs, sonarrs: ss }, { maxAge: 30 * 60000 })]);
-    if (read.failed.length && read.failed.length === apps.length) throw new Error(read.failed.map((x) => x.error).join('; '));
+    if (read.failed.length && read.failed.length === apps.length) throw together(read.failed);
     const files = read.files;
     const { folders: where, failed: folderFailed } = await folders(dc, apps);
     // An instance that didn't answer: its torrents look added by hand and its imports missing, so nothing is told
     const down = [...new Set([...read.failed, ...folderFailed].map((x) => x.name))];
     partial = down.length ? `${down.join(', ')} couldn't be read (${[...read.failed, ...folderFailed].map((x) => x.error).join('; ')}): nothing reported until ${down.length > 1 ? 'they answer' : 'it answers'}` : null;
-    if (partial && partial !== saidPartial) log(`downloads: ${partial}`);
-    saidPartial = partial;
+    if (partial) missing.failed(together([...read.failed, ...folderFailed], partial));
+    else missing.ok();
     const library = new Set();
     for (const f of files) {
       const st = stat(f.path);
@@ -208,34 +206,21 @@ export function downloadCleanup({ client, radarr, sonarr, radarrs = () => (radar
     return decisions;
   }
 
-  async function tick() {
-    try {
-      await run();
-      lastOk = now();
-      if (lastError) log('downloads: works again');
-      lastError = null;
-    } catch (error) {
-      if (lastError !== error.message) log(`downloads: ${error.message}`);
-      lastError = error.message;
-    }
-  }
-
+  const job = rounds({ name: 'downloads', run, every: EVERY, first: 60000, log, now });
   return {
     run,
-    /** A round now (the page's System → Tasks). */
-    runNow: () => tick(),
+    /** A round now (the page's System → Tasks): what's wrong is said to whoever asked, at once. */
+    async runNow() {
+      const error = await job.tick();
+      if (error) throw error;
+    },
     /** The torrents as last seen and what was decided for each (the page's Downloads). */
     decisions: () => ({ at: last.at ? new Date(last.at).toISOString() : null, client: last.client, torrents: last.decisions }),
-    start() {
-      first = setTimeout(tick, 60000);
-      first.unref?.();
-      timer = setInterval(tick, EVERY);
-      timer.unref?.();
+    start: job.start,
+    stop: job.stop,
+    status() {
+      const problem = job.problem() ?? missing.problem();
+      return { client: last.client, removed: state.removed, torrents: last.torrents, notImported: last.notImported, lastOk: job.lastOk(), problem: problem && `downloads: ${problem}` };
     },
-    stop() {
-      clearTimeout(first);
-      clearInterval(timer);
-    },
-    status: () => ({ client: last.client, removed: state.removed, torrents: last.torrents, notImported: last.notImported, lastOk, problem: lastError ? `downloads: ${lastError}` : partial ? `downloads: ${partial}` : null }),
   };
 }

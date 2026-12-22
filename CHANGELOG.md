@@ -3,6 +3,15 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.3.3] - 2026-12-22
+
+### Fixed
+- Courierr starting before Seerr or Bazarr (a restart of the whole server, or an update) no longer fills the log and
+  System → Status with warnings. An app that doesn't answer is asked again every 30 seconds, not after 10 minutes, and
+  is a problem only after 5 minutes. A refused key or a missing setting is still said at once.
+- "Unused languages" waits a few minutes for a Radarr or Sonarr that is still starting, instead of leaving its files for
+  the next run, 6 hours later.
+
 ## [3.3.2] - 2026-12-22
 
 ### Changed
@@ -240,6 +249,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.3.3]: https://github.com/mindtricksdev/courierr/compare/v3.3.2...v3.3.3
 [3.3.2]: https://github.com/mindtricksdev/courierr/compare/v3.3.1...v3.3.2
 [3.3.1]: https://github.com/mindtricksdev/courierr/compare/v3.3.0...v3.3.1
 [3.3.0]: https://github.com/mindtricksdev/courierr/compare/v3.2.0...v3.3.0

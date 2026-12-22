@@ -24,7 +24,7 @@ export async function arrFiles({ radarrs = [], sonarrs = [] }, { maxAge = 0, now
   };
   const jobs = [...radarrs.map((app, i) => [app, 'movie', i, radarrs.length > 1]), ...sonarrs.map((app, i) => [app, 'series', i, sonarrs.length > 1])];
   const lists = await Promise.allSettled(jobs.map((j) => one(...j)));
-  lists.forEach((r, n) => (r.status === 'fulfilled' ? files.push(...r.value) : failed.push({ name: jobs[n][0].name, error: r.reason?.message ?? String(r.reason) })));
+  lists.forEach((r, n) => (r.status === 'fulfilled' ? files.push(...r.value) : failed.push({ name: jobs[n][0].name, error: r.reason?.message ?? String(r.reason), status: r.reason?.status })));
   return { files, failed };
 }
 

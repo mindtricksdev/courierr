@@ -26,9 +26,9 @@ import { languages } from './languages.mjs';
 import { saveJson, inode } from './files.mjs';
 import { arrFiles, arrFilesOf } from './media.mjs';
 import { size as sayBytes } from './format.mjs';
+import { together, trouble } from './trouble.mjs';
 
 const PASS_EVERY = 6 * 3600000;
-const RETRY_FAILED_PASS = 10 * 60000;
 const EXTENSIONS = { '.mkv': 'matroska', '.mp4': 'mp4', '.m4v': 'mp4' };
 // The video stream's properties a remux must not change
 const VIDEO_SAME = ['codec_name', 'profile', 'width', 'height', 'pix_fmt', 'level', 'field_order', 'color_range', 'color_space', 'color_transfer', 'color_primaries', 'avg_frame_rate'];
@@ -219,8 +219,9 @@ export function trimmer({ radarr, sonarr, radarrs = () => (radarr ? [radarr] : [
   let wake = null;
   const urgent = [];
   let progress = { at: 0, of: 0, started: 0, waiting: 0 };
-  let lastError = null;
-  let partial = null;
+  const wrong = trouble({ name: 'languages', log, now });
+  // Some instances not answering
+  const missing = trouble({ name: 'languages', log, now });
   let lastOk = 0;
   let intent = null;
   let seeding = new Set();
@@ -506,10 +507,11 @@ export function trimmer({ radarr, sonarr, radarrs = () => (radarr ? [radarr] : [
     await refresh();
     const apps = { radarrs: radarrs(), sonarrs: sonarrs() };
     const { files, failed } = await arrFiles(apps);
-    // Every instance failing: the pass fails (tried again in 10 minutes); some: the others' files are looked at
-    if (failed.length && failed.length === apps.radarrs.length + apps.sonarrs.length) throw new Error(failed.map((x) => x.error).join('; '));
-    partial = failed.length ? `${failed.map((x) => x.name).join(', ')} couldn't be read (${failed.map((x) => x.error).join('; ')}): ${failed.length > 1 ? 'their' : 'its'} files wait for the next pass` : null;
-    if (partial) log(`languages: ${partial}`);
+    // Every instance failing, or one that may be back in a minute: the pass fails (tried again soon). One that stays
+    // away: the others' files are looked at
+    if (failed.length === 0) missing.ok();
+    else if (failed.length === apps.radarrs.length + apps.sonarrs.length) throw together(failed);
+    else if (missing.failed(together(failed, `${failed.map((x) => x.name).join(', ')} couldn't be read (${failed.map((x) => x.error).join('; ')}): ${failed.length > 1 ? 'their' : 'its'} files wait for the next pass`))) throw together(failed);
     if (!state.firstPass) state.firstPass = { started: now(), done: false, trimmed: 0, freed: 0, files: files.length };
     progress = { at: 0, of: files.length, started: now(), bytesDone: 0, bytes: files.reduce((n, f) => n + (f.size ?? 0), 0), waiting: 0 };
     log(`languages: looking at ${files.length} files${state.passes ? '' : ' (the first run: each one is read once, then remembered)'}`);
@@ -558,13 +560,12 @@ export function trimmer({ radarr, sonarr, radarrs = () => (radarr ? [radarr] : [
         try {
           passing = true;
           await pass();
-          lastError = null;
+          wrong.ok();
           lastOk = now();
-          next = now() + PASS_EVERY;
+          next = now() + (missing.failing() ? missing.retryIn() : PASS_EVERY);
         } catch (error) {
-          if (lastError !== error.message) log(`languages: ${error.message}; trying again in 10 minutes`);
-          lastError = error.message;
-          next = now() + RETRY_FAILED_PASS;
+          wrong.failed(error);
+          next = now() + wrong.retryIn();
         } finally {
           passing = false;
         }
@@ -620,7 +621,7 @@ export function trimmer({ radarr, sonarr, radarrs = () => (radarr ? [radarr] : [
       waiting: progress.waiting ?? 0,
       next: !passing && next ? new Date(next).toISOString() : null,
       lastOk,
-      problem: lastError ? `Unused languages: ${lastError}` : partial ? `Unused languages: ${partial}` : null,
+      problem: (wrong.problem() ?? missing.problem()) && `Unused languages: ${wrong.problem() ?? missing.problem()}`,
     }),
   };
 }

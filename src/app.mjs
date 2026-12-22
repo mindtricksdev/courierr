@@ -26,6 +26,7 @@ import { settingsStore } from './settings.mjs';
 import { journal as makeJournal } from './journal.mjs';
 import { pageApi } from './page.mjs';
 import { seerrKeyFrom } from './discover.mjs';
+import { trouble } from './trouble.mjs';
 
 /**
  * `cfg`: readConfig()'s overrides and timings; `mqttConnect(opts)`: makes an MQTT client for the broker set up (main.mjs;
@@ -55,7 +56,7 @@ export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, sett
   const box = outbox({ publish, log, notify: () => feature('notifications'), now, connections: () => store.get().notifications, journal, ...(notifySend ? { send: notifySend } : {}) });
   const { notify, event } = box;
   const discoveryPrefix = Object.assign(() => (feature('haSensors') ? cfg.discoveryPrefix : null), { base: cfg.discoveryPrefix });
-  sensors = arrSensors({ radarr: svc.radarr, sonarr: svc.sonarr, seerr: svc.seerr, publish, log, everyMs: cfg.sensorsEveryMs, soonMs: sensorsSoonMs, stateFile: file('state.json'), discoveryPrefix });
+  sensors = arrSensors({ radarr: svc.radarr, sonarr: svc.sonarr, seerr: svc.seerr, publish, log, everyMs: cfg.sensorsEveryMs, soonMs: sensorsSoonMs, stateFile: file('state.json'), discoveryPrefix, now });
   const jellyfinPublic = () => conn().jellyfinPublicUrl || svc.current().jellyfin?.externalHostname?.replace(/\/+$/, '') || '';
   const seerrPublic = () => conn().seerrPublicUrl || svc.current().main?.applicationUrl?.replace(/\/+$/, '') || '';
 
@@ -163,13 +164,13 @@ export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, sett
     : null;
 
   // A timer's failure is said once (until it works again), not every round
-  const failing = new Map();
+  const wrong = Object.fromEntries(['library', 'activity', 'seerr'].map((name) => [name, trouble({ name, log, now })]));
   const quietly = (name, fn) =>
     Promise.resolve()
       .then(fn)
       .then(
-        () => failing.has(name) && (failing.delete(name), log(`${name}: works again`)),
-        (error) => failing.get(name) !== error.message && (failing.set(name, error.message), log(`${name}: ${error.message}`)),
+        () => wrong[name].ok(),
+        (error) => wrong[name].failed(error),
       );
   const timers = [];
   const every = (ms, fn) => {

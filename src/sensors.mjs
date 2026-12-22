@@ -9,6 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { saveJson } from './files.mjs';
 import { VERSION } from './config.mjs';
+import { together, trouble } from './trouble.mjs';
 
 export const AVAILABILITY = 'arr/status';
 
@@ -40,11 +41,11 @@ export function discovery(key) {
 }
 
 /**
- * { radarr, sonarr, seerr (api.mjs), publish, log, everyMs, stateFile,
+ * { radarr, sonarr, seerr (api.mjs), publish, log, everyMs, stateFile, now,
  *   discoveryPrefix (null: no discovery configs; a function: read at each announce, so the page can turn it off) }
  * Returns { start(), stop(), refresh(), soon(), setStatus(text), announce(), values }.
  */
-export function arrSensors({ radarr, sonarr, seerr, publish, log, everyMs = 300000, soonMs = 15000, stateFile = null, discoveryPrefix = 'homeassistant' }) {
+export function arrSensors({ radarr, sonarr, seerr, publish, log, everyMs = 300000, soonMs = 15000, stateFile = null, discoveryPrefix = 'homeassistant', now = () => Date.now() }) {
   const values = {};
   let saved = {};
   try {
@@ -56,6 +57,7 @@ export function arrSensors({ radarr, sonarr, seerr, publish, log, everyMs = 3000
   let timer = null;
   let soonTimer = null;
   let running = null;
+  const wrong = trouble({ name: 'sensors', log, now });
 
   const put = (key, value) => {
     values[key] = value;
@@ -82,7 +84,7 @@ export function arrSensors({ radarr, sonarr, seerr, publish, log, everyMs = 3000
         try {
           return await read();
         } catch (error) {
-          failed.push(`${label} (${error.message})`);
+          failed.push({ error: `${label} (${error.message})`, status: error.status });
           return undefined;
         }
       };
@@ -98,7 +100,8 @@ export function arrSensors({ radarr, sonarr, seerr, publish, log, everyMs = 3000
       if (sq) put('sonarr_queue', sq.totalRecords ?? 0);
       if (rq) put('radarr_queue', rq.totalRecords ?? 0);
       if (counts) put('requests', counts.total ?? 0), put('requests_processing', counts.processing ?? 0);
-      if (failed.length) log(`sensors: couldn't read ${failed.join(', ')}`);
+      if (failed.length) wrong.failed(together(failed, `couldn't read ${failed.map((x) => x.error).join(', ')}`));
+      else wrong.ok();
     })().finally(() => (running = null));
     return running;
   }

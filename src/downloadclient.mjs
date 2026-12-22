@@ -34,7 +34,7 @@ export function downloadClient(conn, { timeout = 30000 } = {}) {
 }
 
 import { trimSlash as trim } from './files.mjs';
-const noAnswer = (name, error) => new Error(`${name} doesn't answer (${error.cause?.code ?? error.name})`);
+const noAnswer = (name, error) => Object.assign(new Error(`${name} doesn't answer (${error.cause?.code ?? error.name})`), { status: 0 });
 
 // ---- Transmission: its RPC (/transmission/rpc); its CSRF guard answers 409 with the session id to use
 function transmission({ url, username, password }, timeout) {

@@ -14,6 +14,7 @@
 import { readFileSync } from 'node:fs';
 import { saveJson } from './files.mjs';
 import { languages, languageName } from './languages.mjs';
+import { rounds } from './trouble.mjs';
 
 const EVERY = 10 * 60000;
 
@@ -55,9 +56,6 @@ export function subtitlePreference({ jellyfin, bazarr, log, journal = null, file
   } catch {
     // None yet
   }
-  let timer = null;
-  let lastOk = 0;
-  let lastError = null;
 
   /** `all`: every user again, as if the language had just changed (the page's System → Tasks). */
   async function run({ all = false } = {}) {
@@ -79,27 +77,12 @@ export function subtitlePreference({ jellyfin, bazarr, log, journal = null, file
     return changes;
   }
 
-  async function tick() {
-    try {
-      await run();
-      lastOk = now();
-      if (lastError) log('subtitles: works again');
-      lastError = null;
-    } catch (error) {
-      if (lastError !== error.message) log(`subtitles: ${error.message}`);
-      lastError = error.message;
-    }
-  }
-
+  const job = rounds({ name: 'subtitles', run: () => run(), every: EVERY, log, now });
   return {
     run,
     runNow: () => run({ all: true }),
-    start() {
-      tick();
-      timer = setInterval(tick, EVERY);
-      timer.unref?.();
-    },
-    stop: () => clearInterval(timer),
-    status: () => ({ language: done?.lang ?? null, users: done?.users?.length ?? 0, lastOk, problem: lastError ? `subtitles: ${lastError}` : null }),
+    start: job.start,
+    stop: job.stop,
+    status: () => ({ language: done?.lang ?? null, users: done?.users?.length ?? 0, lastOk: job.lastOk(), problem: job.problem() && `subtitles: ${job.problem()}` }),
   };
 }

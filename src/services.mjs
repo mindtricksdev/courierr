@@ -5,6 +5,7 @@
 // the default non-4K one first, each named as in Seerr when there's more than one ("Radarr 4K"), else just "Radarr".
 // `radarr` and `sonarr` are that default one alone (the sensors, the request messages).
 import { api } from './api.mjs';
+import { trouble } from './trouble.mjs';
 
 const EVERY = 10 * 60000;
 const AT_MOST = 60000;
@@ -52,6 +53,7 @@ export function services({ seerr: seerrCfg, log, now = () => Date.now(), timeout
   let lastAsked = -Infinity;
   let reading = null;
   let timer = null;
+  const wrong = trouble({ name: 'services', log, now });
   const said = new Map();
 
   /** Reads Seerr's settings again; resolves to whether anything changed. Never throws (says why in the log). */
@@ -84,10 +86,11 @@ export function services({ seerr: seerrCfg, log, now = () => Date.now(), timeout
         }
         current = next;
         read = true;
+        wrong.ok();
         return changed;
       } catch (error) {
         if (JSON.stringify(seerrAt()) !== asked) return ((reading = null), refresh());
-        log(`services: couldn't read Seerr's settings (${error.message})`);
+        wrong.failed(Object.assign(new Error(`couldn't read Seerr's settings (${error.message})`), { status: error.status }));
         return false;
       } finally {
         if (reading === mine) reading = null;
