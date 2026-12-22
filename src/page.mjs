@@ -203,7 +203,8 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!baz
 
   /**
    * What the page can fill in for what isn't set yet: { bazarr, downloadClient, mqtt }, each null or as discover.mjs gives
-   * it. The download client: the one Radarr and Sonarr use (`from`: which of them says so), else one that answers.
+   * it. The download client: the one Radarr and Sonarr use (`from`: which of them says so; its login known when their
+   * folder is mounted), else one that answers.
    */
   async function offers() {
     const set = store.view();
@@ -218,7 +219,7 @@ export function pageApi({ cfg, store, svc, mqtt, bazarr, hasBazarr = () => !!baz
       return null;
     };
     const [found, arr] = await Promise.all([find(), theirs()]);
-    return Object.fromEntries(wanted.map((k) => [k, (k === 'downloadClient' && arr) || (found[k] ?? null)]));
+    return Object.fromEntries(wanted.map((k) => [k, (k === 'downloadClient' && !found[k]?.from && arr) || (found[k] ?? null)]));
   }
 
   // ---- the first start: open while Seerr isn't set up, with the token from the log

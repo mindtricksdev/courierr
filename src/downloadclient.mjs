@@ -27,8 +27,9 @@ export function fromUrl(text) {
 }
 
 /**
- * The client Radarr or Sonarr downloads with, from its /api/v3/downloadclient: { type, url, username, needsLogin }, the
- * enabled one it prefers; null when it isn't one of ours, or is on the arr's own localhost (not ours).
+ * The client Radarr or Sonarr downloads with, from its /api/v3/downloadclient (the password hidden) or its database
+ * (keys.mjs): { type, url, username, password?, needsLogin }, the enabled one it prefers; null when it isn't one of ours,
+ * or is on the arr's own localhost (not ours).
  */
 export function fromArr(list) {
   const value = (c, name) => c.fields?.find((f) => f.name === name)?.value;
@@ -40,7 +41,9 @@ export function fromArr(list) {
     const path = String(value(c, 'urlBase') ?? '').replace(/^\/+|\/+$/g, '');
     const url = `${value(c, 'useSsl') ? 'https' : 'http'}://${host}:${value(c, 'port')}${path && !(type === 'transmission' && path === 'transmission') ? `/${path}` : ''}`;
     const username = value(c, 'username') ?? '';
-    return { type, url, username, needsLogin: !!username };
+    const password = value(c, 'password') ?? '';
+    const hidden = /^\*+$/.test(password);
+    return { type, url, username, ...(password && !hidden ? { password } : {}), needsLogin: !!username && (hidden || !password) };
   }
   return null;
 }

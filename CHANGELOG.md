@@ -9,10 +9,13 @@ Nothing to set up: mount Seerr's config folder, open the page, sign in.
 
 ### Added
 - With Seerr's config folder mounted at `/seerr`, Courierr finds Seerr and connects by itself: no setup token, no
-  addresses, no keys. Bazarr too, with its folder at `/bazarr`, and a download client or MQTT broker that needs no
-  password. An app that starts later is picked up within half a minute.
+  addresses, no keys. Bazarr too, with its folder at `/bazarr`, and an MQTT broker that needs no password. An app that
+  starts later is picked up within half a minute.
+- The download client's password doesn't have to be typed either: with Radarr's config folder mounted at `/radarr` (or
+  Sonarr's at `/sonarr`), Courierr reads the client and its login from there, each time. Nothing is written to Radarr's
+  folder, and a password you change there is followed.
 - Settings → Connections fills in what it finds for the apps that aren't set yet. The download client's address and
-  username come from Radarr's or Sonarr's settings, so only its password is left to type.
+  username come from Radarr's or Sonarr's settings, also without their folders mounted.
 - "Disabled for Local Addresses" also works when the page is opened by a local name (`http://nas:8484`, `nas.local`),
   not only by its address.
 

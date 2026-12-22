@@ -1,10 +1,13 @@
-// The keys nobody has to type: Seerr's, from its settings.json, and Bazarr's, from its config.yaml, when their config
-// folders are mounted read-only at /seerr and /bazarr. Asked for at each use, so a new key is followed; never copied
-// into Courierr's own settings, never shown.
-import { readFileSync, statSync } from 'node:fs';
+// The keys nobody has to type: Seerr's, from its settings.json, Bazarr's, from its config.yaml, and the download client's
+// login, from Radarr's (or Sonarr's) database, when their config folders are mounted read-only at /seerr, /bazarr and
+// /radarr (or /sonarr). Asked for at each use, so a new key is followed; never copied into Courierr's own settings,
+// never shown.
+import { existsSync, readFileSync, statSync, accessSync, constants } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { fromArr } from './downloadclient.mjs';
 
 /** Where each is looked for (Bazarr keeps its config.yaml in config/ inside its config folder: either folder works). */
-export const KEY_FILES = { seerr: ['/seerr/settings.json'], bazarr: ['/bazarr/config.yaml', '/bazarr/config/config.yaml'] };
+export const KEY_FILES = { seerr: ['/seerr/settings.json'], bazarr: ['/bazarr/config.yaml', '/bazarr/config/config.yaml'], radarr: ['/radarr/radarr.db'], sonarr: ['/sonarr/sonarr.db'] };
 
 /** Seerr's: main.apiKey. */
 export const seerrKey = (text) => JSON.parse(text)?.main?.apiKey;
@@ -22,11 +25,30 @@ export function bazarrKey(text) {
   return null;
 }
 
-/** { seerr(), bazarr() }: each app's key now, or null. A file is read again only when it changed; one that's there but not
- * ours to read is said once. */
+/**
+ * The download client in Radarr's or Sonarr's database, its password too (their API hides it): fromArr's shape, or null.
+ * Only read, also while the app writes to it. Stopped, it leaves no -wal file, and SQLite would want to make one on the
+ * read-only mount: then the file is read as it is (immutable).
+ */
+export function arrClient(file) {
+  const db = new DatabaseSync(existsSync(`${file}-wal`) ? file : `file:${file}?immutable=1`, { readOnly: true });
+  try {
+    const rows = db.prepare('SELECT Enable, Priority, Implementation, Settings FROM DownloadClients').all();
+    return fromArr(rows.map((r) => ({ enable: !!r.Enable, priority: r.Priority, implementation: r.Implementation, fields: Object.entries(JSON.parse(r.Settings)).map(([name, value]) => ({ name, value })) })));
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * { seerr(), bazarr(), downloadClient() }: each app's key now, or null; the client as { type, url, username, password,
+ * from: 'Radarr' }. A key file is read again only when it changed; one that's there but not ours to read is said once.
+ */
 export function mountedKeys(files = KEY_FILES, log = () => {}) {
   const read = new Map();
-  const denied = new Set();
+  const said = new Set();
+  const once = (file, line) => said.has(file) || (said.add(file), log(line));
+  const refused = (file) => once(file, `setup: ${file} is there, but this user may not read it (PUID: the user that app runs as)`);
   const from = (file, parse) => {
     try {
       const st = statSync(file);
@@ -37,10 +59,26 @@ export function mountedKeys(files = KEY_FILES, log = () => {}) {
       }
       return read.get(file).key;
     } catch (error) {
-      if (error.code === 'EACCES' && !denied.has(file)) denied.add(file), log(`setup: ${file} is there, but this user may not read it (PUID: the user that app runs as)`);
+      if (error.code === 'EACCES') refused(file);
       return null;
     }
   };
   const first = (list, parse) => list.reduce((key, file) => key ?? from(file, parse), null);
-  return { seerr: () => first(files.seerr, seerrKey), bazarr: () => first(files.bazarr, bazarrKey) };
+  /** Radarr's client, else Sonarr's. */
+  function client() {
+    for (const [app, name] of [['radarr', 'Radarr'], ['sonarr', 'Sonarr']]) {
+      for (const file of files[app] ?? []) {
+        try {
+          accessSync(file, constants.R_OK);
+          const { needsLogin, ...c } = arrClient(file) ?? {};
+          if (c.url) return { ...c, password: c.password ?? '', from: name };
+        } catch (error) {
+          if (error.code === 'EACCES') refused(file);
+          else if (error.code !== 'ENOENT') once(file, `setup: ${file} can't be read (${error.message}): the download client's login has to be typed`);
+        }
+      }
+    }
+    return null;
+  }
+  return { seerr: () => first(files.seerr, seerrKey), bazarr: () => first(files.bazarr, bazarrKey), downloadClient: client };
 }

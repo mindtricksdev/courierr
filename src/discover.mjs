@@ -35,9 +35,10 @@ export function isPrivate(ip) {
 /**
  * Tries every usual place at once. Returns { seerr, bazarr, downloadClient, mqtt }, each null (nothing answered) or
  * { url, ... }: seerr { url, version, keyFromFile }, bazarr { url, keyFromFile }, downloadClient { type, url,
- * needsLogin }, mqtt { url, needsLogin }. Never throws.
+ * needsLogin } (Radarr's own, when its folder is mounted: with its username and `from`), mqtt { url, needsLogin }. Never
+ * throws.
  */
-export async function discover({ keys = { seerr: () => null, bazarr: () => null }, timeout = 1500, resolve = (h) => lookup(h, { all: true }), fetchImpl = fetch, probe = mqttProbe, candidates = CANDIDATES } = {}) {
+export async function discover({ keys = { seerr: () => null, bazarr: () => null, downloadClient: () => null }, timeout = 1500, resolve = (h) => lookup(h, { all: true }), fetchImpl = fetch, probe = mqttProbe, candidates = CANDIDATES } = {}) {
   /** The name resolves, and only to private addresses. */
   const near = async (host) => {
     try {
@@ -114,5 +115,6 @@ export async function discover({ keys = { seerr: () => null, bazarr: () => null 
     return null;
   });
   const [s, b, t, q, m] = await Promise.all([seerr, bazarr, transmission, qbittorrent, mqtt]);
-  return { seerr: s, bazarr: b, downloadClient: t ?? q, mqtt: m };
+  const own = keys.downloadClient();
+  return { seerr: s, bazarr: b, downloadClient: own ? { type: own.type, url: own.url, username: own.username, needsLogin: false, from: own.from } : (t ?? q), mqtt: m };
 }

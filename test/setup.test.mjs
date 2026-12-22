@@ -2,10 +2,11 @@
 // mounted, connected by itself; without, one "Looks good" step.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, chmodSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { discover, isPrivate } from '../src/discover.mjs';
+import { DatabaseSync } from 'node:sqlite';
 import { mountedKeys } from '../src/keys.mjs';
 import { autoConnect } from '../src/auto.mjs';
 import { settingsStore } from '../src/settings.mjs';
@@ -169,4 +170,76 @@ test('Settings → Connections is offered what is not set yet, the client from R
   } finally {
     await t.stop();
   }
+});
+
+/** A Radarr database with one Transmission in it; returns it open (as a running Radarr has it). */
+function arrDb(file, settings) {
+  const db = new DatabaseSync(file);
+  db.exec('PRAGMA journal_mode = WAL; CREATE TABLE DownloadClients (Id INTEGER PRIMARY KEY, Enable INTEGER, Name TEXT, Implementation TEXT, Settings TEXT, ConfigContract TEXT, Priority INTEGER)');
+  db.prepare("INSERT INTO DownloadClients (Enable, Name, Implementation, Settings, Priority) VALUES (1, 'T', 'Transmission', ?, 1)").run(JSON.stringify(settings));
+  return db;
+}
+
+test("the download client's login from Radarr's own database, while it runs and stopped: read at each use, kept nowhere, sent only to that client", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-'));
+  const file = join(dir, 'radarr.db');
+  const settings = { host: 'transmission', port: 9091, useSsl: false, urlBase: '/transmission/', username: 'me', password: 'pw' };
+  try {
+    const logs = [];
+    const keys = mountedKeys({ seerr: [], bazarr: [], radarr: [file], sonarr: [join(dir, 'sonarr.db')] }, (l) => logs.push(l));
+    assert.equal(keys.downloadClient(), null, 'not mounted: not a word');
+    assert.deepEqual(logs, []);
+    const db = arrDb(file, settings);
+    const own = { type: 'transmission', url: 'http://transmission:9091', username: 'me', password: 'pw', from: 'Radarr' };
+    assert.deepEqual(keys.downloadClient(), own, 'Radarr running (the row still in its -wal)');
+    const store = settingsStore({ initial: { downloadClient: { type: own.type, url: own.url } }, keys });
+    const used = () => store.connections().downloadClient;
+    assert.deepEqual(used(), { type: own.type, url: own.url, username: 'me', password: 'pw' });
+    assert.equal(store.get().downloadClient.password, '', 'never copied into settings.json');
+    assert.equal(store.view().keyFiles.downloadClient, 'Radarr');
+    assert.equal(JSON.stringify(store.view()).includes('"pw"'), false, 'never shown');
+    db.prepare('UPDATE DownloadClients SET Settings = ?').run(JSON.stringify({ ...settings, password: 'new' }));
+    assert.equal(used().password, 'new', 'a new password is followed');
+    db.close();
+    chmodSync(dir, 0o555);
+    assert.deepEqual(readdirSync(dir), ['radarr.db'], 'Radarr stopped: no -wal left');
+    assert.equal(used().password, 'new');
+    chmodSync(dir, 0o755);
+    // Another address, another user or a typed password: as given
+    store.save({ downloadClient: { type: 'transmission', url: 'http://elsewhere:9091' } });
+    assert.equal(used().password, '', "Radarr's password never goes to another address");
+    assert.equal(store.view().keyFiles.downloadClient, null);
+    store.save({ downloadClient: { type: own.type, url: own.url, username: 'other' } });
+    assert.equal(used().password, '');
+    store.save({ downloadClient: { type: own.type, url: own.url, username: 'me', password: 'typed' } });
+    assert.equal(used().password, 'typed');
+    writeFileSync(file, 'not a database');
+    assert.equal(keys.downloadClient(), null);
+    keys.downloadClient();
+    assert.equal(logs.length, 1, 'said once');
+    assert.match(logs[0], /radarr\.db can't be read/);
+  } finally {
+    chmodSync(dir, 0o755);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("with Radarr's folder mounted the download client connects by itself, tried with its login first", async () => {
+  const own = { type: 'transmission', url: 'http://transmission:9091', username: 'me', password: 'pw', from: 'Radarr' };
+  const keys = { seerr: () => 's', downloadClient: () => own };
+  const store = settingsStore({ initial: { seerr: { url: 'http://seerr:5055', apiKey: '' } }, keys });
+  const logs = [];
+  const tested = [];
+  let refuse = true;
+  const find = () => discover({ keys: { bazarr: () => null, ...keys }, resolve: async () => Promise.reject(new Error('ENOTFOUND')) });
+  assert.deepEqual((await find()).downloadClient, { type: own.type, url: own.url, username: 'me', needsLogin: false, from: 'Radarr' }, 'the password never leaves with it');
+  const auto = autoConnect({ store, find, test: async (k, c) => (tested.push([k, c.password]), refuse && Promise.reject(new Error('Transmission refused the login'))), log: (l) => logs.push(l), now: () => 0 });
+  await auto.look();
+  assert.equal(store.connections().downloadClient, null, "a login that doesn't work isn't kept");
+  refuse = false;
+  await auto.look();
+  assert.deepEqual(tested, [['downloadClient', 'pw'], ['downloadClient', 'pw']]);
+  assert.equal(store.connections().downloadClient.password, 'pw');
+  assert.equal(store.get().downloadClient.password, '');
+  assert.ok(logs.some((l) => /connected by itself: the download client at http:\/\/transmission:9091/.test(l)), logs.join('; '));
 });

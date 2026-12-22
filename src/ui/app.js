@@ -472,7 +472,7 @@ const CONN = {
     { name: 'type', label: 'Client', select: true },
     { name: 'url', label: 'URL', placeholder: 'http://transmission:9091 or http://qbittorrent:8080' },
     { name: 'username', label: 'Username' },
-    { name: 'password', label: 'Password', secret: true },
+    { name: 'password', label: 'Password', secret: true, help: 'Empty: read from Radarr’s own settings (mount Radarr’s config folder at /radarr, or Sonarr’s at /sonarr, read-only), so a new one is followed.' },
   ] },
   mqtt: { title: 'MQTT', help: 'For Home Assistant: readable messages on arr/notify, events on arr/event/…, and the arr sensors (Settings → Features).', fields: [
     { name: 'url', label: 'URL', placeholder: 'mqtt://192.168.1.10:1883' },
@@ -494,7 +494,7 @@ function connForm(s, section, { optional = false } = {}) {
     const id = `${section}-${f.name}`;
     const input = f.select
       ? `<select id="${id}" ${lock ? 'disabled' : ''}><option value="">None</option>${Object.entries(s.clientTypes).map(([k, n]) => `<option value="${k}" ${v.type === k ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`
-      : `<input type="${f.secret ? 'password' : 'text'}" id="${id}" value="${esc(v[f.name] ?? '')}" placeholder="${esc(f.name === 'apiKey' && s.keyFiles[section] ? `Read from ${c.title}’s own settings` : (f.placeholder ?? ''))}" autocomplete="${f.secret ? 'new-password' : 'off'}" ${lock ? 'disabled' : ''}>`;
+      : `<input type="${f.secret ? 'password' : 'text'}" id="${id}" value="${esc(v[f.name] ?? '')}" placeholder="${esc(f.secret && s.keyFiles[section] ? `Read from ${section === 'downloadClient' ? s.keyFiles[section] : c.title}’s own settings` : (f.placeholder ?? ''))}" autocomplete="${f.secret ? 'new-password' : 'off'}" ${lock ? 'disabled' : ''}>`;
     const help = lock ? `Set by the environment (${envName(section, f.name)}).` : esc(f.help ?? '');
     return `<div class="form-group"><label for="${id}">${f.label}</label><div>${input}${help ? `<div class="help">${help}</div>` : ''}</div></div>`;
   }).join('');
@@ -598,7 +598,7 @@ function setupFound(token, s) {
   else if (f.seerr) parts.push(row('seerr', `Found at <b>${esc(f.seerr.url)}</b>${f.seerr.version ? ` (version ${esc(f.seerr.version)})` : ''}.${s.keyFiles?.seerr ? ' Its API key is read from its settings.json.' : ''}`, s.keyFiles?.seerr ? '' : input('lg-seerr-key', 'API Key', { secret: true, placeholder: 'Seerr → Settings → General' }), false));
   else parts.push(row('seerr', 'Not found on the usual names.', `${input('lg-seerr-url', 'URL', { placeholder: 'http://seerr:5055' })}${s.keyFiles?.seerr ? '' : input('lg-seerr-key', 'API Key', { secret: true, placeholder: 'Seerr → Settings → General' })}`, false));
   if (f.bazarr) parts.push(row('bazarr', `Found at <b>${esc(f.bazarr.url)}</b>.${f.bazarr.keyFromFile ? ' Its API key is read from its config.yaml.' : ''}`, f.bazarr.keyFromFile ? '' : input('lg-bazarr-key', 'API Key', { secret: true, placeholder: 'Bazarr → Settings → General' })));
-  if (f.downloadClient) parts.push(row('downloadClient', `${esc(s.clientTypes[f.downloadClient.type] ?? f.downloadClient.type)} found at <b>${esc(f.downloadClient.url)}</b>.`, f.downloadClient.needsLogin ? input('lg-dc-user', 'Username') + input('lg-dc-pass', 'Password', { secret: true }) : ''));
+  if (f.downloadClient) parts.push(row('downloadClient', `${esc(s.clientTypes[f.downloadClient.type] ?? f.downloadClient.type)} found at <b>${esc(f.downloadClient.url)}</b>.${f.downloadClient.from ? ` Its login is read from ${esc(f.downloadClient.from)}’s settings.` : ''}`, f.downloadClient.needsLogin ? input('lg-dc-user', 'Username') + input('lg-dc-pass', 'Password', { secret: true }) : ''));
   if (f.mqtt) parts.push(row('mqtt', `A broker found at <b>${esc(f.mqtt.url.replace(/^mqtt:\/\//, ''))}</b>.`, f.mqtt.needsLogin ? input('lg-mqtt-user', 'Username') + input('lg-mqtt-pass', 'Password', { secret: true }) : ''));
   const missing = Object.keys(NAMES).filter((k) => k !== 'seerr' && !f[k] && !set(k)).map((k) => NAMES[k]);
   $app.innerHTML = `<div class="login"><div class="panel wide"><div class="top"><img src="/logo.svg" alt="Courierr logo"><span>Found on your network</span></div><div class="steps">

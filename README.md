@@ -59,6 +59,7 @@ services:
       - ./courierr:/config
       - ./seerr/config:/seerr:ro       # Seerr's config folder: its API key, no typing
       - ./bazarr/config:/bazarr:ro     # Bazarr's config folder (config.yaml): its API key, no typing
+      - ./radarr/config:/radarr:ro     # Radarr's config folder (radarr.db): your download client and its login
       - /path/to/media:/data           # your library and downloads, at the same path Radarr and Sonarr use
     restart: unless-stopped
 ```
@@ -67,11 +68,11 @@ Then run `docker compose up -d courierr` and open **http://your-server:8484**:
 
 1. Sign in with your **Jellyfin administrator** account. There's no account to make.
 2. Tick what you want in **Settings → Features**.
-3. If your download client or MQTT broker has a password, type it in **Settings → Connections**. The rest is already
-   filled in.
+3. Only if you use an MQTT broker with a password: type it in **Settings → Connections**.
 
 That's it. Courierr finds Seerr and Bazarr on your network by itself. Radarr, Sonarr and Jellyfin (every Radarr and
-Sonarr, 4K ones too) and their API keys come from Seerr's own settings, and the download client from Radarr's.
+Sonarr, 4K ones too) and their API keys come from Seerr's own settings, and the download client and its login from
+Radarr's.
 
 **Without Seerr's folder mounted**, or if Seerr has an unusual container name, the page asks for a **setup token**
 first. It's in `docker logs courierr`, so only someone who runs the container can set it up. Then you confirm what was
@@ -79,8 +80,8 @@ found and type what's missing:
 
 ![The first start's setup: Seerr, Bazarr, qBittorrent and an MQTT broker found on the network, only Seerr's API key and qBittorrent's login asked for, and a Looks good button](docs/setup-dark.png)
 
-The other mounts are optional too: without `/bazarr` you type Bazarr's API key, and without `/data` the jobs that change
-files can't run.
+The other mounts are optional too: without `/bazarr` you type Bazarr's API key, without `/radarr` the download client's
+password, and without `/data` the jobs that change files can't run. No Radarr? Mount Sonarr's folder at `/sonarr`.
 
 ## How it fits
 
@@ -138,7 +139,7 @@ Names are `COURIERR__SECTION__KEY`:
 | `COURIERR__SEERR__APIKEY` | Seerr → Settings → General → API Key. Not needed with Seerr's config folder mounted at `/seerr` (read-only): its key is read from its `settings.json` each time. |
 | `COURIERR__BAZARR__URL` | Bazarr's address, like `http://bazarr:6767`. |
 | `COURIERR__BAZARR__APIKEY` | Bazarr's API key. Not needed if Bazarr's config folder is mounted at `/bazarr`: the key is read from its `config.yaml`. |
-| `COURIERR__DOWNLOADCLIENT__URL` | Your download client: `transmission://user:password@transmission:9091` or `qbittorrent://user:password@qbittorrent:8080`. |
+| `COURIERR__DOWNLOADCLIENT__URL` | Your download client: `transmission://user:password@transmission:9091` or `qbittorrent://user:password@qbittorrent:8080`. Not needed with Radarr's config folder mounted at `/radarr` (read-only). |
 | `COURIERR__MQTT__URL` | Your broker, for Home Assistant: `mqtt://user:password@192.168.1.10:1883`. |
 | `COURIERR__GENERAL__SEERRPUBLICURL` | Where a message's "View" button points, if Seerr doesn't know its own public address. |
 | `COURIERR__GENERAL__JELLYFINPUBLICURL` | Where posters in messages come from, if Seerr doesn't know Jellyfin's public address. |
@@ -154,7 +155,8 @@ Write `@` in a password as `%40`. And for the container itself:
 A saved key or password only goes to the address it was saved for. Change the address, and type it again.
 
 **Download clients.** Transmission and qBittorrent work today. Deluge, SABnzbd and NZBGet don't yet. The address and the
-username are filled in from Radarr's or Sonarr's settings. The password isn't: their API hides it.
+login come from Radarr's or Sonarr's own settings: from their database, only read, when their config folder is mounted at
+`/radarr` or `/sonarr`. Without it, only the password is left to type: their API hides it.
 
 ## The page
 
@@ -187,8 +189,8 @@ of its own. Five wrong passwords make that address wait 15 minutes.
 
 **The first start.** Courierr looks for the apps on their usual container names (`seerr`, `jellyseerr`, `overseerr`,
 `bazarr`, `transmission`, `qbittorrent`, `mosquitto`, `mqtt`, `emqx`), and only where a name points to a private address.
-With Seerr's config folder mounted, it uses the key in it and connects by itself; the same goes for Bazarr. An app that
-starts later is picked up within half a minute.
+With Seerr's config folder mounted, it uses the key in it and connects by itself; the same goes for Bazarr, and for
+the download client with Radarr's. An app that starts later is picked up within half a minute.
 
 Without that folder it sends no key or password to anything it found. Nobody can sign in yet (Jellyfin is found through
 Seerr), so the page offers the setup with the token instead. It closes for good once Seerr answers with a Jellyfin
