@@ -22,7 +22,7 @@ export const listed = (list) => (list.length > 1 ? `${list.slice(0, -1).join(', 
 
 /**
  * When what arrived was released, from now: list of { at (its moment, ms: Sonarr's), date (its day, when that's all that's
- * known) } → "Released 2 h ago.", "Released 3 weeks ago.", "Will be released in 2 h."; each once; '' when nothing is known.
+ * known) } → "Released 2 hours ago.", "Released 3 weeks ago.", "Will be released in 2 hours."; each once; '' when nothing is known.
  */
 export function released(list, now) {
   const past = new Set();

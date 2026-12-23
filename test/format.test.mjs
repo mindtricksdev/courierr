@@ -31,11 +31,11 @@ test('sizes: whole MB under a gigabyte, one decimal only when it is not .0 and u
 test('durations: the natural unit', () => {
   assert.equal(duration(0), 'under a minute');
   assert.equal(duration(59), 'under a minute');
-  assert.equal(duration(60), '1 min');
-  assert.equal(duration(42 * MIN), '42 min');
-  assert.equal(duration(H - 1), '1 h');
-  assert.equal(duration(2 * H + 5 * MIN), '2 h 5 min');
-  assert.equal(duration(23 * H), '23 h');
+  assert.equal(duration(60), '1 minute');
+  assert.equal(duration(42 * MIN), '42 minutes');
+  assert.equal(duration(H - 1), '1 hour');
+  assert.equal(duration(2 * H + 5 * MIN), '2 hours 5 minutes');
+  assert.equal(duration(23 * H), '23 hours');
   assert.equal(duration(D), '1 day');
   assert.equal(duration(3 * D + 4 * H), '3 days');
   assert.equal(duration(13 * D), '13 days');
@@ -48,8 +48,8 @@ test('durations: the natural unit', () => {
 });
 
 test('ago, and how long a request took', () => {
-  assert.equal(ago(3 * MIN), '3 min ago');
+  assert.equal(ago(3 * MIN), '3 minutes ago');
   assert.equal(ago(10), 'under a minute ago');
   assert.equal(took(0), 'unknown');
-  assert.equal(took(5100), '1 h 25 min');
+  assert.equal(took(5100), '1 hour 25 minutes');
 });

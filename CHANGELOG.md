@@ -3,6 +3,11 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.6.2] - 2026-12-23
+
+### Changed
+- Messages say hours and minutes in full: "Released 2 hours ago.", "It took 1 hour 25 minutes."
+
 ## [3.6.1] - 2026-12-23
 
 ### Changed
@@ -299,6 +304,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.6.2]: https://github.com/mindtricksdev/courierr/compare/v3.6.1...v3.6.2
 [3.6.1]: https://github.com/mindtricksdev/courierr/compare/v3.6.0...v3.6.1
 [3.6.0]: https://github.com/mindtricksdev/courierr/compare/v3.5.0...v3.6.0
 [3.5.0]: https://github.com/mindtricksdev/courierr/compare/v3.4.0...v3.5.0

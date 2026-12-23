@@ -97,7 +97,7 @@ test('a play read more than 10 minutes late (Courierr stopped meanwhile) is foll
   try {
     await until(() => t.jellyfin.connectedSockets() === 1);
     t.jellyfin.log([{ ...playing, Date: new Date(Date.now() - 3600000).toISOString() }]);
-    await until(() => t.logs.some((l) => /1 h ago: too late to tell/.test(l)));
+    await until(() => t.logs.some((l) => /1 hour ago: too late to tell/.test(l)));
     assert.deepEqual(playback(t), []);
     assert.deepEqual(t.notes(), []);
   } finally {

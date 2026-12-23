@@ -41,11 +41,11 @@ const activity = [
   { kind: 'tracks', subject: 'Harbor Lights', text: 'Harbor Lights - S02E03 - Low Water: removed 11 subtitles, 1 audio track (296 MB)', at: at(24) },
   { kind: 'tracks', subject: 'Harbor Lights', text: 'Harbor Lights - S02E04 - Salt Marsh: removed 7 subtitles, 1 audio track (284 MB)', at: at(30) },
   { kind: 'tracks', subject: 'The Quiet Harbor (2021)', text: 'The Quiet Harbor (2021): removed 14 subtitles, 2 audio tracks (1.8 GB)', at: at(72) },
-  { kind: 'jellyfin', subject: 'New episode of Harbor Lights', text: 'S2E4 "Salt Marsh" is ready to watch. Released 2 h ago.', at: at(130) },
+  { kind: 'jellyfin', subject: 'New episode of Harbor Lights', text: 'S2E4 "Salt Marsh" is ready to watch. Released 2 hours ago.', at: at(130) },
   { kind: 'downloads', subject: 'The.Glass.Orchard.2024.1080p.BluRay.x264', text: 'The.Glass.Orchard.2024.1080p.BluRay.x264: removed from qBittorrent after import (9.1 GB)', at: at(190) },
   { kind: 'jellyfin_deleted', subject: 'Northern Signal was deleted', text: 'Removed from Radarr and Radarr 4K, 11 GB freed. You can request it again.', at: at(250) },
   { kind: 'downloads', level: 'warn', subject: 'Paper.Lanterns.S01.COMPLETE.720p', text: 'Paper.Lanterns.S01.COMPLETE.720p: never imported', at: at(310) },
-  { kind: 'jellyseerr', subject: 'The Glass Orchard (2024) is now available', text: 'Requested by Ana. It took 2 h 5 min.', at: at(370) },
+  { kind: 'jellyseerr', subject: 'The Glass Orchard (2024) is now available', text: 'Requested by Ana. It took 2 hours 5 minutes.', at: at(370) },
   { kind: 'subtitles', subject: 'ana', text: 'ana: Spanish subtitles when the audio is in another language', at: at(540) },
 ];
 

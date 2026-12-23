@@ -1,4 +1,4 @@
-// Numbers as people say them: sizes ("12 GB", "4.2 GB", "850 MB") and durations ("2 h 5 min", "3 days", "2 weeks",
+// Numbers as people say them: sizes ("12 GB", "4.2 GB", "850 MB") and durations ("2 hours 5 minutes", "3 days", "2 weeks",
 // "11 months", "a year"). Every size and duration in Courierr's messages and events' text comes from here.
 
 const UNITS = ['MB', 'GB', 'TB', 'PB'];
@@ -29,15 +29,15 @@ export function size(bytes) {
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /**
- * Seconds in the natural unit: under a minute; 42 min; 2 h, 2 h 5 min (under a day); then rounded to one unit:
+ * Seconds in the natural unit: under a minute; 42 minutes; 2 hours, 2 hours 5 minutes (under a day); then rounded to one unit:
  * 1 to 13 days, 2 to 7 weeks (under 8 weeks), 2 to 11 months, then "a year", "2 years".
  */
 export function duration(seconds) {
   const s = Math.max(0, Number(seconds) || 0);
   if (s < 60) return 'under a minute';
   const m = Math.round(s / 60);
-  if (m < 60) return `${m} min`;
-  if (m < 24 * 60) return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
+  if (m < 60) return plural(m, 'minute');
+  if (m < 24 * 60) return `${plural(Math.floor(m / 60), 'hour')}${m % 60 ? ` ${plural(m % 60, 'minute')}` : ''}`;
   const d = Math.max(1, Math.round(s / 86400));
   if (d <= 13) return plural(d, 'day');
   if (d < 56) return plural(Math.round(d / 7), 'week');
@@ -47,5 +47,5 @@ export function duration(seconds) {
   return y === 1 ? 'a year' : `${y} years`;
 }
 
-/** How long ago, from seconds: "under a minute ago", "3 min ago", "2 days ago". */
+/** How long ago, from seconds: "under a minute ago", "3 minutes ago", "2 days ago". */
 export const ago = (seconds) => `${duration(seconds)} ago`;

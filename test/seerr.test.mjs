@@ -264,14 +264,14 @@ test('MEDIA_AVAILABLE → how long it took (request → Radarr import), who aske
     await t.app.seerr.handle(event('MEDIA_AVAILABLE'));
     const [note] = t.notes();
     assert.equal(note.title, 'Ember Tide (2021) is now available');
-    assert.equal(note.message, 'Requested by Ana. It took 1 h 25 min.');
+    assert.equal(note.message, 'Requested by Ana. It took 1 hour 25 minutes.');
     assert.deepEqual([note.whatsapp_to, note.whatsapp_message], ['ana@example.com', '"Ember Tide (2021)" is ready to watch']);
     assert.deepEqual([note.icon, note.color, note.tag, note.group, note.image], ['mdi:check-circle', '#2196F3', 'jellyseerr_available', 'jellyseerr', 'https://image.tmdb.org/ember-tide.jpg']);
-    assert.deepEqual(note.logbook, { name: 'Seerr', message: "Movie 'Ember Tide (2021)' is now available. Fulfilled in 1 h 25 min.", entity_id: 'sensor.arr_status' });
+    assert.deepEqual(note.logbook, { name: 'Seerr', message: "Movie 'Ember Tide (2021)' is now available. Fulfilled in 1 hour 25 minutes.", entity_id: 'sensor.arr_status' });
     // On arr/notify exactly a notify action's data: Home Assistant passes it on as it is
     assert.deepEqual(t.calls()[0], {
       title: 'Ember Tide (2021) is now available',
-      message: 'Requested by Ana. It took 1 h 25 min.',
+      message: 'Requested by Ana. It took 1 hour 25 minutes.',
       data: {
         tag: 'jellyseerr_available',
         group: 'jellyseerr',
@@ -282,12 +282,12 @@ test('MEDIA_AVAILABLE → how long it took (request → Radarr import), who aske
         actions: [{ action: 'URI', title: 'View', uri: 'https://seerr.example/movie/700101' }],
         whatsapp_to: 'ana@example.com',
         whatsapp_message: '"Ember Tide (2021)" is ready to watch',
-        logbook: { name: 'Seerr', message: "Movie 'Ember Tide (2021)' is now available. Fulfilled in 1 h 25 min.", entity_id: 'sensor.arr_status' },
+        logbook: { name: 'Seerr', message: "Movie 'Ember Tide (2021)' is now available. Fulfilled in 1 hour 25 minutes.", entity_id: 'sensor.arr_status' },
       },
     });
     assert.deepEqual(t.mqtt.published.filter((m) => m.topic === 'arr/state/status').map((m) => [m.payload, m.retain]), [[note.title, true]]);
     const ev = t.events().find((e) => e.topic === 'arr/event/seerr/available');
-    assert.deepEqual([ev.payload.requester, ev.payload.took, ev.payload.took_seconds], ['ana@example.com', '1 h 25 min', 5100]);
+    assert.deepEqual([ev.payload.requester, ev.payload.took, ev.payload.took_seconds], ['ana@example.com', '1 hour 25 minutes', 5100]);
   } finally {
     await t.stop();
   }

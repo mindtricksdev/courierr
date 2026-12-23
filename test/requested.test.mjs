@@ -55,13 +55,13 @@ test('a show still airing: once when what is released is there, then each new ep
     assert.deepEqual(w.told(), [], 'the second is out and not here yet');
     w.sonarr[1][2].has = true;
     await w.come(ep(2));
-    assert.deepEqual(w.told(), [['Copper Lane season 1 is now available', 'Requested by Ana. It took 2 h. 2 episodes so far.', 'Copper Lane season 1 is ready to watch (2 episodes so far)']]);
+    assert.deepEqual(w.told(), [['Copper Lane season 1 is now available', 'Requested by Ana. It took 2 hours. 2 episodes so far.', 'Copper Lane season 1 is ready to watch (2 episodes so far)']]);
     assert.equal(w.t.notes()[0].whatsapp_to, 'ana@example.com');
     // Two hours before its release time, as it often is
     clock.at = next - 2 * HOUR;
     w.sonarr[1][3].has = true;
     await w.come({ ...ep(3, day(next)), Overview: 'Bees.' });
-    const line = `S1E3 "Part 3" is ready to watch. Will be released in 2 h.`;
+    const line = `S1E3 "Part 3" is ready to watch. Will be released in 2 hours.`;
     assert.deepEqual(w.told().slice(1), [['New episode of Copper Lane', `${line}\nBees.`, `New episode of Copper Lane: ${line}`]]);
     assert.equal(w.t.notes()[1].whatsapp_to, 'ana@example.com');
     await w.available();
@@ -84,7 +84,7 @@ test('a whole season file by file, or two of them: one message', async () => {
     // (episodes 1 and 2 in one file: one item)
     await w.come(copper, ep(1));
     await w.come(ep(1, null, 2), ep(3, null, 2), { ...ep(3), Id: 'late' });
-    assert.deepEqual(w.told(), [['Copper Lane seasons 1 and 2 are now available', 'Requested by Ana. It took 2 h.', 'Copper Lane seasons 1 and 2 are ready to watch']]);
+    assert.deepEqual(w.told(), [['Copper Lane seasons 1 and 2 are now available', 'Requested by Ana. It took 2 hours.', 'Copper Lane seasons 1 and 2 are ready to watch']]);
   } finally {
     await w.t.stop();
   }
@@ -144,14 +144,14 @@ test('a season followed since before: only its new episodes; several at once in 
 test('when it was released, always from now', () => {
   const now = Date.parse('2026-12-23T07:00:00Z');
   const said = (...list) => released(list.map(([at, date]) => ({ at: Date.parse(at), date })), now);
-  assert.equal(said(['2026-12-23T05:00:00Z', '2026-12-23']), 'Released 2 h ago.');
-  assert.equal(said(['2026-12-23T06:20:00Z', '2026-12-23']), 'Released 40 min ago.');
-  assert.equal(said(['2026-12-23T09:10:00Z', '2026-12-23']), 'Will be released in 2 h.');
+  assert.equal(said(['2026-12-23T05:00:00Z', '2026-12-23']), 'Released 2 hours ago.');
+  assert.equal(said(['2026-12-23T06:20:00Z', '2026-12-23']), 'Released 40 minutes ago.');
+  assert.equal(said(['2026-12-23T09:10:00Z', '2026-12-23']), 'Will be released in 2 hours.');
   assert.equal(said(['2026-12-21T05:00:00Z', '2026-12-21']), 'Released 2 days ago.');
   assert.equal(said(['2026-10-23T05:00:00Z', '2026-10-23']), 'Released 2 months ago.');
   assert.equal(said(['2026-12-26T05:00:00Z', '2026-12-26']), 'Will be released in 3 days.');
   assert.deepEqual(['2026-12-23', '2026-12-21', '2026-12-25', undefined].map((d) => said([undefined, d])), ['Released today.', 'Released 2 days ago.', 'Will be released in 2 days.', ''], 'only its day known');
-  assert.equal(said(['2026-12-23T05:00:00Z'], ['2026-12-18T05:00:00Z'], ['2026-12-23T05:00:00Z']), 'Released 5 days ago and 2 h ago.');
+  assert.equal(said(['2026-12-23T05:00:00Z'], ['2026-12-18T05:00:00Z'], ['2026-12-23T05:00:00Z']), 'Released 5 days ago and 2 hours ago.');
 });
 
 test('a requested movie: one message, with who asked, its overview and both links; a better copy or Seerr later says nothing', async () => {
@@ -176,7 +176,7 @@ test('a requested movie: one message, with who asked, its overview and both link
   try {
     await come(ember, jf.movie('m2', 'Quiet Valley', 2025, 700303));
     const [note, other] = t.notes();
-    assert.deepEqual([note.title, note.message, note.whatsapp_to, note.whatsapp_message], ['Ember Tide (2021) is now available', 'Requested by Ana. It took 2 h.\nSand.', 'ana@example.com', '"Ember Tide (2021)" is ready to watch']);
+    assert.deepEqual([note.title, note.message, note.whatsapp_to, note.whatsapp_message], ['Ember Tide (2021) is now available', 'Requested by Ana. It took 2 hours.\nSand.', 'ana@example.com', '"Ember Tide (2021)" is ready to watch']);
     assert.deepEqual(note.actions.map((a) => a.title), ['View', 'View on IMDB']);
     assert.equal(other.title, 'Quiet Valley (2025) was added to Jellyfin', 'nobody asked for it');
     await t.app.seerr.handle({ notification_type: 'MEDIA_AVAILABLE', subject: 'Ember Tide (2021)', media: { media_type: 'movie', tmdbId: '700101' }, request: { request_id: '9' } });

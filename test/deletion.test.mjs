@@ -126,7 +126,7 @@ test('an upgrade: imported a moment ago (its history), or Jellyfin has it again 
   try {
     assert.deepEqual(t.radarr.changes(), []);
     assert.deepEqual(t.notes(), []);
-    assert.match(t.logs.join('\n'), /Radarr imported it 3 min ago: not a deletion/);
+    assert.match(t.logs.join('\n'), /Radarr imported it 3 minutes ago: not a deletion/);
     assert.equal(t.events()[0].payload.outcome, 'not_deleted');
   } finally {
     await t.stop();
@@ -407,7 +407,7 @@ test('an episode whose file Sonarr still has, or imported a moment ago → not u
     t.jellyfin.items = t.jellyfin.items.filter((i) => i.Id !== 'e-copper-2');
     await t.rescan();
     assert.deepEqual(t.sonarr.changes(), []);
-    assert.match(t.logs.join('\n'), /S01E02: Sonarr imported it 1 min ago: not a deletion/);
+    assert.match(t.logs.join('\n'), /S01E02: Sonarr imported it 1 minute ago: not a deletion/);
   } finally {
     await t.stop();
   }
