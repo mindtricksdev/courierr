@@ -2,7 +2,7 @@
 // for a copy in Janitorr's Leaving Soon libraries. Told once per thing: a new show once (not each season and episode
 // with it), a new season of a show once, a new episode alone each; a show arriving in Leaving Soon once per season
 // (Janitorr lists seasons).
-import { itemTitle, watching, poster, eventItem, duration } from './text.mjs';
+import { itemTitle, watching, poster, eventItem, duration, numbered } from './text.mjs';
 
 /** The items worth a message among those added (the rest came with them). */
 export function heads(added) {
@@ -69,8 +69,8 @@ function available(it, show, publicUrl, when) {
   let message;
   if (it.type === 'Episode') {
     title = `New episode of ${it.series}`;
-    const numbered = it.season != null && it.episode != null ? `Season ${it.season}, episode ${it.episode}` : 'An episode';
-    message = [`${numbered}${it.name ? `, "${it.name}"` : ''}, is ready to watch.${when ? ` ${when}` : ''}`, overview].filter(Boolean).join('\n');
+    const which = [it.season != null && it.episode != null && numbered(it), it.name && `"${it.name}"`].filter(Boolean).join(' ') || 'An episode';
+    message = [`${which} is ready to watch.${when ? ` ${when}` : ''}`, overview].filter(Boolean).join('\n');
   } else {
     title = `${it.type === 'Season' ? `${it.series} ${it.name.toLowerCase().startsWith('season') ? it.name.toLowerCase() : it.name}` : `${it.name}${year}`} was added to Jellyfin`;
     message = overview || 'Ready to watch.';

@@ -170,7 +170,7 @@ test('a new show is told once (not each season and episode); a new episode alone
     t.jellyfin.items.push(ls, jf.season('ls-meridian-1', ls, 1), jf.season('ls-meridian-2', ls, 2), jf.episode('ls-e1', ls, 1, 1, 'Pilot', { path: '/data/leaving_soon/tv/media/Far Meridian (2004)/Season 01/x.mkv' }));
     await t.rescan();
     assert.deepEqual(t.notes().map((n) => n.title), ['Copper Lane (2026) was added to Jellyfin', 'New episode of Copper Lane', 'Far Meridian season 1 is leaving soon', 'Far Meridian season 2 is leaving soon']);
-    assert.equal(t.notes()[1].message, 'Season 1, episode 3, "Three", is ready to watch.');
+    assert.equal(t.notes()[1].message, 'S1E3 "Three" is ready to watch.');
   } finally {
     await t.stop();
   }

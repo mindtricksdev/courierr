@@ -17,33 +17,32 @@ export const titleCase = (s) => String(s ?? '').replace(/\w\S*/g, (w) => w[0].to
 /** A user as messages name them: many sign in with their email, so the part before the @. */
 export const person = (name) => String(name ?? '').replace(/(.)@.*$/, '$1');
 
-/** 2026-12-22 → 22 Dec 2026 (anything else: ''). */
-export function releaseDate(date) {
-  const [, y, m, d] = /^(\d{4})-(\d\d)-(\d\d)/.exec(String(date ?? '')) ?? [];
-  return y ? `${Number(d)} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1]} ${y}` : '';
-}
-
 /** a, b and c */
 export const listed = (list) => (list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : String(list[0] ?? ''));
 
 /**
- * When what arrived was released: list of { at (its moment, ms: Sonarr's), date (its day, when that's all that's known) }.
- * Within 24 hours either way it's said in hours ("Officially released 2 h ago.", "Will be released in 2 h."), else by
- * the date ("Released 22 Dec 2026."); each thing once; '' when nothing is known.
+ * When what arrived was released, from now: list of { at (its moment, ms: Sonarr's), date (its day, when that's all that's
+ * known) } → "Released 2 h ago.", "Released 3 weeks ago.", "Will be released in 2 h."; each once; '' when nothing is known.
  */
 export function released(list, now) {
-  const near = new Set();
-  const days = { past: new Set(), next: new Set() };
-  for (const { at, date } of list) {
-    const left = (at - now) / 1000;
-    const day = releaseDate(date);
+  const past = new Set();
+  const next = new Set();
+  for (const { at, date } of [...list].sort((a, b) => (a.at || Date.parse(a.date)) - (b.at || Date.parse(b.date)))) {
+    // Only its day known: whole days
+    const left = at ? (at - now) / 1000 : (Date.parse(String(date).slice(0, 10)) - Date.parse(new Date(now).toISOString().slice(0, 10))) / 1000;
+    if (Number.isNaN(left)) continue;
+    const s = Math.abs(left);
     // (whole hours: minutes only under one)
-    const span = duration(Math.abs(left) < 3600 ? Math.abs(left) : Math.round(Math.abs(left) / 3600) * 3600);
-    if (Math.abs(left) < 86400) near.add(left > 0 ? `Will be released in ${span}.` : `Officially released ${span} ago.`);
-    else if (day) days[(at || Date.parse(date)) > now ? 'next' : 'past'].add(day);
+    const span = duration(s < 3600 ? s : Math.round(s / 3600) * 3600);
+    if (!at && !left) past.add('today');
+    else if (left > 0) next.add(`in ${span}`);
+    else past.add(`${span} ago`);
   }
-  return [days.past.size && `Released ${listed([...days.past])}.`, ...near, days.next.size && `Will be released on ${listed([...days.next])}.`].filter(Boolean).join(' ');
+  return [past.size && `Released ${listed([...past])}.`, next.size && `Will be released ${listed([...next])}.`].filter(Boolean).join(' ');
 }
+
+/** S1E8 */
+export const numbered = (it) => `S${it.season}E${it.episode}`;
 
 export const pad = (n) => String(n).padStart(2, '0');
 

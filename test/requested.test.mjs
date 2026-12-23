@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setup, jf } from './fakes.mjs';
-import { releaseDate, released, listed } from '../src/text.mjs';
+import { released } from '../src/text.mjs';
 
 const ANA = { id: 2, email: 'ana@example.com', displayName: 'Ana' };
 const HOUR = 3600000;
@@ -61,8 +61,8 @@ test('a show still airing: once when what is released is there, then each new ep
     clock.at = next - 2 * HOUR;
     w.sonarr[1][3].has = true;
     await w.come({ ...ep(3, day(next)), Overview: 'Bees.' });
-    const line = `eason 1, episode 3, "Part 3", is ready to watch. Will be released in 2 h.`;
-    assert.deepEqual(w.told().slice(1), [['New episode of Copper Lane', `S${line}\nBees.`, `New episode of Copper Lane: s${line}`]]);
+    const line = `S1E3 "Part 3" is ready to watch. Will be released in 2 h.`;
+    assert.deepEqual(w.told().slice(1), [['New episode of Copper Lane', `${line}\nBees.`, `New episode of Copper Lane: ${line}`]]);
     assert.equal(w.t.notes()[1].whatsapp_to, 'ana@example.com');
     await w.available();
     assert.equal(w.told().length, 2, "Seerr's event says nothing new");
@@ -129,7 +129,7 @@ test('a season followed since before: only its new episodes; several at once in 
   let w = await world({ ...old, items: [copper, ep(1), ep(2)] });
   try {
     await w.come(ep(3, a), ep(4, b));
-    assert.deepEqual(w.told().map(([title, , said]) => [title, said]), [['2 new episodes of Copper Lane', `2 new episodes of Copper Lane: season 1, episodes 3 and 4, are ready to watch. Released ${listed([releaseDate(a), releaseDate(b)])}.`]]);
+    assert.deepEqual(w.told().map(([title, , said]) => [title, said]), [['2 new episodes of Copper Lane', `2 new episodes of Copper Lane: S1E3 and S1E4 are ready to watch. Released 1 day ago and today.`]]);
     const items = [...w.t.jellyfin.items];
     await w.t.stop();
     w = await world({ ...old, items });
@@ -141,17 +141,17 @@ test('a season followed since before: only its new episodes; several at once in 
   }
 });
 
-test('when it was released: in hours within a day of it, else its date', () => {
+test('when it was released, always from now', () => {
   const now = Date.parse('2026-12-23T07:00:00Z');
   const said = (...list) => released(list.map(([at, date]) => ({ at: Date.parse(at), date })), now);
-  assert.equal(said(['2026-12-23T05:00:00Z', '2026-12-23']), 'Officially released 2 h ago.');
-  assert.equal(said(['2026-12-23T06:20:00Z', '2026-12-23']), 'Officially released 40 min ago.');
+  assert.equal(said(['2026-12-23T05:00:00Z', '2026-12-23']), 'Released 2 h ago.');
+  assert.equal(said(['2026-12-23T06:20:00Z', '2026-12-23']), 'Released 40 min ago.');
   assert.equal(said(['2026-12-23T09:10:00Z', '2026-12-23']), 'Will be released in 2 h.');
-  assert.equal(said(['2026-12-22T06:59:00Z', '2026-12-22']), 'Released 22 Dec 2026.', 'over a day');
-  assert.equal(said(['2026-12-25T05:00:00Z', '2026-12-25']), 'Will be released on 25 Dec 2026.');
-  assert.equal(said([undefined, '2026-12-23']), 'Released 23 Dec 2026.', 'only its day known');
-  assert.equal(said([undefined, undefined]), '');
-  assert.equal(said(['2026-12-08T05:00:00Z', '2026-12-08'], ['2026-12-15T05:00:00Z', '2026-12-15'], ['2026-12-23T05:00:00Z', '2026-12-23'], ['2026-12-23T05:00:00Z', '2026-12-23']), 'Released 8 Dec 2026 and 15 Dec 2026. Officially released 2 h ago.');
+  assert.equal(said(['2026-12-21T05:00:00Z', '2026-12-21']), 'Released 2 days ago.');
+  assert.equal(said(['2026-10-23T05:00:00Z', '2026-10-23']), 'Released 2 months ago.');
+  assert.equal(said(['2026-12-26T05:00:00Z', '2026-12-26']), 'Will be released in 3 days.');
+  assert.deepEqual(['2026-12-23', '2026-12-21', '2026-12-25', undefined].map((d) => said([undefined, d])), ['Released today.', 'Released 2 days ago.', 'Will be released in 2 days.', ''], 'only its day known');
+  assert.equal(said(['2026-12-23T05:00:00Z'], ['2026-12-18T05:00:00Z'], ['2026-12-23T05:00:00Z']), 'Released 5 days ago and 2 h ago.');
 });
 
 test('a requested movie: one message, with who asked, its overview and both links; a better copy or Seerr later says nothing', async () => {
@@ -195,8 +195,8 @@ test('a requested movie: one message, with who asked, its overview and both link
 test('nobody asked for it, or Seerr does not answer: told as before, with the release date, no WhatsApp', async () => {
   const w = await world({ requested: false, items: [copper, ep(1)] });
   try {
-    await w.come(ep(2, '2026-12-22'));
-    assert.deepEqual(w.told(), [['New episode of Copper Lane', 'Season 1, episode 2, "Part 2", is ready to watch. Released 22 Dec 2026.', undefined]]);
+    await w.come(ep(2, day(Date.now() - 72 * HOUR)));
+    assert.deepEqual(w.told(), [['New episode of Copper Lane', 'S1E2 "Part 2" is ready to watch. Released 3 days ago.', undefined]]);
     w.t.seerr.route = () => [500, {}];
     await w.come(ep(3));
     assert.equal(w.told().length, 2);

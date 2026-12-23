@@ -10,7 +10,7 @@
 import { readFileSync } from 'node:fs';
 import { saveJson } from './files.mjs';
 import { shortAvailable } from './seerr.mjs';
-import { took, person, poster, released, listed } from './text.mjs';
+import { took, person, poster, released, listed, numbered } from './text.mjs';
 
 /** Some episodes never come: a season is told with what's there once nothing arrived for this long. */
 const ENOUGH = 6 * 3600000;
@@ -166,7 +166,7 @@ export function requestedItems({ seerr, sonarrs, library, notify, log, publicUrl
     const when = await releasedText(sorted);
     save();
     const one = sorted.length === 1 ? sorted[0] : null;
-    const text = [one ? `Season ${rec.season}, episode ${one.episode}${one.name ? `, "${one.name}"` : ''}, is ready to watch.` : `Season ${rec.season}, episodes ${listed(sorted.map((e) => e.episode))}, are ready to watch.`, when].filter(Boolean).join(' ');
+    const text = [one ? `${numbered(one)}${one.name ? ` "${one.name}"` : ''} is ready to watch.` : `${listed(sorted.map(numbered))} are ready to watch.`, when].filter(Boolean).join(' ');
     const title = `${one ? 'New episode' : `${sorted.length} new episodes`} of ${nameOf(show, rec)}`;
     await notify({
       title,
@@ -176,7 +176,7 @@ export function requestedItems({ seerr, sonarrs, library, notify, log, publicUrl
       group: 'jellyfin',
       channel: 'Media library',
       ...dress(show, show?.imdb ? `https://www.imdb.com/title/${show.imdb}` : '', 'View on IMDB'),
-      ...(who.to ? { whatsapp_to: who.to, whatsapp_message: `${title}: ${text[0].toLowerCase()}${text.slice(1)}` } : {}),
+      ...(who.to ? { whatsapp_to: who.to, whatsapp_message: `${title}: ${text}` } : {}),
     });
   }
 

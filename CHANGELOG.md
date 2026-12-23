@@ -3,6 +3,12 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.6.1] - 2026-12-23
+
+### Changed
+- New episodes are shorter to read: `S2E4 "Salt Marsh" is ready to watch. Released 2 h ago.` The release is always said
+  from now ("2 days ago", "2 months ago", "in 2 h"), never as a date.
+
 ## [3.6.0] - 2026-12-23
 
 ### Added
@@ -293,6 +299,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.6.1]: https://github.com/mindtricksdev/courierr/compare/v3.6.0...v3.6.1
 [3.6.0]: https://github.com/mindtricksdev/courierr/compare/v3.5.0...v3.6.0
 [3.5.0]: https://github.com/mindtricksdev/courierr/compare/v3.4.0...v3.5.0
 [3.4.0]: https://github.com/mindtricksdev/courierr/compare/v3.3.2...v3.4.0
