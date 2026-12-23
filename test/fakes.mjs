@@ -84,7 +84,7 @@ function frameReader() {
  * `folders` (virtual folders), `activity` (its log, newest last), `users`, `sessions`, `userData` (itemId → UserData).
  * Its socket takes the key in the Authorization header; `push(entries)` sends ActivityLogEntry to subscribers.
  */
-export async function fakeJellyfin({ key = 'jellyfin-key', items = [], folders = FOLDERS, users = { u1: 'dan' }, accounts = { admin: { password: 'right', admin: true }, kid: { password: 'kidpw', admin: false } } } = {}) {
+export async function fakeJellyfin({ key = 'jellyfin-key', items = [], folders = FOLDERS, users = { u1: 'alex' }, accounts = { admin: { password: 'right', admin: true }, kid: { password: 'kidpw', admin: false } } } = {}) {
   const j = { key, items, folders, users, accounts, activity: [], sessions: [], userData: {}, calls: [], sockets: new Set(), subscribed: 0, refuse: false, loggedOut: [] };
   const authorized = (headers) => (headers.authorization ?? '').includes(`Token="${j.key}"`);
   const server = createServer((req, res) => {

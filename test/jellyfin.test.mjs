@@ -12,8 +12,8 @@ const TICKS = 1e7;
 const meridian = jf.series('s-meridian', 'Far Meridian', 2004, { tvdb: 900301 });
 const pilot = { ...jf.episode('ep1', meridian, 1, 1, 'Pilot'), RunTimeTicks: 50 * 60 * TICKS };
 const ITEMS = [meridian, jf.season('s-meridian-1', meridian, 1), pilot, jf.movie('m-ember', 'Ember Tide', 2021, 700101, { imdb: 'tt0700101' })];
-const playing = { Type: 'VideoPlayback', Name: 'dan is playing Far Meridian - S01E01 - Pilot on TV', ItemId: 'ep1', UserId: 'u1' };
-const stopped = { Type: 'VideoPlaybackStopped', Name: 'dan has finished playing Far Meridian - S01E01 - Pilot on TV', ItemId: 'ep1', UserId: 'u1' };
+const playing = { Type: 'VideoPlayback', Name: 'alex is playing Far Meridian - S01E01 - Pilot on TV', ItemId: 'ep1', UserId: 'u1' };
+const stopped = { Type: 'VideoPlaybackStopped', Name: 'alex has finished playing Far Meridian - S01E01 - Pilot on TV', ItemId: 'ep1', UserId: 'u1' };
 const playback = (t) => t.events().filter((e) => e.topic.includes('playback_')).map((e) => e.payload.text);
 
 test('playback over the socket: started, stopped at 21:00, resumed, finished; a repeated start is one start', async () => {
@@ -42,14 +42,14 @@ test('playback over the socket: started, stopped at 21:00, resumed, finished; a 
     t.jellyfin.log([stopped]);
     await until(() => playback(t).length === 4);
     await t.app.idle();
-    assert.deepEqual(playback(t), ['dan started Far Meridian S01E01 - Pilot on a TV', 'dan stopped Far Meridian S01E01 - Pilot at 21:00', 'dan resumed Far Meridian S01E01 - Pilot on a TV', 'dan finished Far Meridian S01E01 - Pilot']);
+    assert.deepEqual(playback(t), ['alex started Far Meridian S01E01 - Pilot on a TV', 'alex stopped Far Meridian S01E01 - Pilot at 21:00', 'alex resumed Far Meridian S01E01 - Pilot on a TV', 'alex finished Far Meridian S01E01 - Pilot']);
     const ev = t.events().map((e) => e.payload);
     assert.deepEqual(ev[0].item, { id: 'ep1', title: 'Far Meridian S01E01 - Pilot', name: 'Pilot', type: 'Episode', series: 'Far Meridian', season: 1, episode: 1 });
     assert.deepEqual([ev[1].position, ev[1].runtime, ev[1].percent], ['21:00', '50:00', undefined], 'no percentages');
     assert.equal(ev[0].image, 'https://watch.example/Items/s-meridian/Images/Primary?maxHeight=480');
     assert.deepEqual(t.notes().map((n) => n.message), ['"Pilot" on a TV.', '"Pilot" on a TV.', '"Pilot" on a TV.']);
-    assert.deepEqual(t.notes().map((n) => n.title), ['dan is watching Far Meridian S01E01', 'dan resumed Far Meridian S01E01', 'dan finished Far Meridian S01E01']);
-    assert.deepEqual([...new Set(t.notes().map((n) => `${n.tag}|${n.importance}|${n.channel}`))], ['jellyfin_playback dan|low|Media playback']);
+    assert.deepEqual(t.notes().map((n) => n.title), ['alex is watching Far Meridian S01E01', 'alex resumed Far Meridian S01E01', 'alex finished Far Meridian S01E01']);
+    assert.deepEqual([...new Set(t.notes().map((n) => `${n.tag}|${n.importance}|${n.channel}`))], ['jellyfin_playback alex|low|Media playback']);
   } finally {
     await t.stop();
   }
@@ -68,7 +68,7 @@ test('a start more than 6 hours after the stop is a new start', async () => {
     clock += 7 * 3600000;
     t.jellyfin.log([playing]);
     await until(() => playback(t).length === 3);
-    assert.deepEqual(playback(t), ['dan started Far Meridian S01E01 - Pilot on a TV', 'dan stopped Far Meridian S01E01 - Pilot at 10:00', 'dan started Far Meridian S01E01 - Pilot on a TV']);
+    assert.deepEqual(playback(t), ['alex started Far Meridian S01E01 - Pilot on a TV', 'alex stopped Far Meridian S01E01 - Pilot at 10:00', 'alex started Far Meridian S01E01 - Pilot on a TV']);
   } finally {
     await t.stop();
   }
@@ -85,7 +85,7 @@ test('the socket drops: what the log got meanwhile is read over REST after it re
     await until(() => t.jellyfin.connectedSockets() === 1);
     await t.app.activity.catchUp();
     await t.app.idle();
-    assert.deepEqual(playback(t), ['dan started Far Meridian S01E01 - Pilot on a TV']);
+    assert.deepEqual(playback(t), ['alex started Far Meridian S01E01 - Pilot on a TV']);
     assert.match(t.logs.join('\n'), /jellyfin: socket closed .* reconnecting/);
   } finally {
     await t.stop();
@@ -292,16 +292,16 @@ test("Jellyfin's socket: silent for twice its keepalive timeout, it's dropped an
 });
 
 test('a user who signs in with an email is named by its first part, a device without its plus signs', async () => {
-  const t = await setup({ jellyfin: { items: ITEMS, users: { u1: 'dan@example.com' } } });
+  const t = await setup({ jellyfin: { items: ITEMS, users: { u1: 'alex@example.com' } } });
   try {
     await until(() => t.jellyfin.connectedSockets() === 1);
     t.jellyfin.sessions = [{ UserId: 'u1', DeviceName: 'Pixel+7', Client: 'Findroid', NowPlayingItem: { Id: 'm-ember' }, PlayState: { PositionTicks: 0 } }];
     t.jellyfin.log([{ ...playing, ItemId: 'm-ember' }]);
     await until(() => t.notes().length === 1);
     const [note] = t.notes();
-    assert.deepEqual([note.title, note.message, note.tag], ['dan is watching Ember Tide', 'On Pixel 7.', 'jellyfin_playback dan@example.com']);
+    assert.deepEqual([note.title, note.message, note.tag], ['alex is watching Ember Tide', 'On Pixel 7.', 'jellyfin_playback alex@example.com']);
     const [event] = t.events().map((e) => e.payload);
-    assert.deepEqual([event.text, event.user], ['dan started Ember Tide on Pixel 7', 'dan@example.com'], 'the event keeps the whole name');
+    assert.deepEqual([event.text, event.user], ['alex started Ember Tide on Pixel 7', 'alex@example.com'], 'the event keeps the whole name');
   } finally {
     await t.stop();
   }

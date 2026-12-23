@@ -107,7 +107,7 @@ export function activityLog({ jellyfin, library, notify, event, log, file = null
     return { item, data: it?.UserData ?? null };
   }
 
-  /** "dan is playing X on TV" / "dan has finished playing X on TV": the device, the last " on …". */
+  /** "alex is playing X on TV" / "alex has finished playing X on TV": the device, the last " on …". */
   const deviceIn = (name) => /\son\s(.+)$/.exec(name ?? '')?.[1] ?? '';
 
   async function one(e) {
