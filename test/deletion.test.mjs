@@ -7,6 +7,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'no
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { CAP } from '../src/deletion.mjs';
+import { removedByJanitorr } from '../src/janitorr.mjs';
 import { setup, jf, command, until } from './fakes.mjs';
 
 // What Courierr asked beyond the sensors' own reads (counts, queues)
@@ -199,7 +200,7 @@ test('Janitorr removed it (it was in Leaving Soon; Radarr no longer has it) → 
     await t.rescan();
     const [note] = t.notes();
     assert.equal(note.title, 'Janitorr removed Glass Comet');
-    assert.equal(note.message, '4.2 GB freed. Ana can request it again.');
+    assert.equal(note.message, 'Nobody watched it lately. 4.2 GB freed. Ana can request it again.');
     assert.equal(note.color, '#4CAF50');
     const [ev] = t.events().filter((e) => e.payload.item.id === 'm-comet');
     assert.deepEqual([ev.payload.outcome, ev.payload.by, ev.payload.freed], ['removed', 'janitorr', 4.2 * GB]);
@@ -217,7 +218,7 @@ test('Janitorr rebuilt Leaving Soon (its copy went first), then removed it → s
     assert.ok(t.app.library.get('m-comet').soon, 'the mark outlives the copy');
     t.jellyfin.items = OTHER;
     await t.rescan();
-    assert.equal(t.notes().find((n) => n.title === 'Janitorr removed Glass Comet').message, '4.2 GB freed. You can request it again.');
+    assert.equal(t.notes().find((n) => n.title === 'Janitorr removed Glass Comet').message, 'Nobody watched it lately. 4.2 GB freed. You can request it again.');
   } finally {
     await t.stop();
   }
@@ -426,7 +427,7 @@ test('a season Janitorr removed (in Leaving Soon; Sonarr lost its size) → "Jan
     await t.rescan();
     const [note] = t.notes();
     assert.equal(note.title, 'Janitorr removed Copper Lane season 1');
-    assert.equal(note.message, "Sonarr won't download it again, 12 GB freed.");
+    assert.equal(note.message, "Nobody watched it lately. Sonarr won't download it again, 12 GB freed.");
     assert.equal(t.events().find((e) => e.payload.item.id === 's-copper').payload.by, 'janitorr');
   } finally {
     await t.stop();
@@ -458,7 +459,7 @@ test('a whole show Janitorr removed (each of its seasons in Leaving Soon; not in
     t.jellyfin.items = OTHER;
     await t.rescan();
     assert.equal(t.notes()[0].title, 'Janitorr removed Copper Lane');
-    assert.equal(t.notes()[0].message, '2 GB freed. You can request it again.');
+    assert.equal(t.notes()[0].message, 'Nobody watched it lately. 2 GB freed. You can request it again.');
   } finally {
     await t.stop();
   }
@@ -673,5 +674,57 @@ test('a root folder Courierr sees empty (a disk not mounted) is "can\'t tell": n
   } finally {
     await t.stop();
     rmSync(empty, { recursive: true, force: true });
+  }
+});
+
+// ---- what Janitorr's own log says (a show without season folders never gets a Leaving Soon copy)
+
+const said = (text, at = Date.now() - 60000) => `${new Date(at).toISOString()}  INFO 1 --- [   scheduling-1] c.g.s.j.s.sonarr.SonarrRestService       : ${text}`;
+const COPPER_REMOVED = (season = 1, at) => [
+  said(`Deleting /data/episodes/Copper Lane (2026) - episode 1 (1440) of season ${season}`, at),
+  said(`Deleting /data/episodes/Copper Lane (2026) - episode 2 (1441) of season ${season}`, at),
+  said(`Unmonitoring Copper Lane (2026) - season ${season}`, at),
+];
+
+test("Janitorr's log: movies and seasons it removed; not a dry run's, not one still seeding, not an old one", () => {
+  const seen = removedByJanitorr(
+    [
+      said('Unmonitoring Glass Comet'),
+      said('Bazarr is disabled, no movie subtitles'),
+      said('Deleting movie (/data/movies/Glass Comet (2024)), id: 7, imdb: tt0700303'),
+      said("Can't delete movie [still seeding - file exists] (/data/movies/Salt Marsh (2023)), id: 8, imdb: tt1"),
+      said('Deleting movie (/data/movies/Dry Run (2020)), id: 9, imdb: tt2'),
+      said('Deleting /data/episodes/Far Meridian (2010) - episode 1 (5) of season 2'),
+      ...COPPER_REMOVED(),
+      '\tat feign.FeignException.errorStatus(FeignException.java:230)',
+      '',
+    ].join('\n'),
+  );
+  assert.deepEqual([...seen.movies], ['Glass Comet (2024)']);
+  assert.deepEqual([...seen.seasons].map(([f, m]) => [f, [...m].map(([n, e]) => [n, [...e]])]), [['Copper Lane (2026)', [[1, [1, 2]]]]]);
+  assert.equal(removedByJanitorr(COPPER_REMOVED(1, Date.now() - 3 * 86400000).join('\n'), Date.now() - 86400000).seasons.size, 0);
+});
+
+test('a show Janitorr removed with no Leaving Soon copy: its log tells; a season it didn\'t remove → not Janitorr\'s', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'janitorr-'));
+  const file = join(dir, 'janitorr.log');
+  const sized = [copper, jf.season('s-copper-1', copper, 1), jf.episode('e-copper-1', copper, 1, 1, 'One', { size: GB }), jf.episode('e-copper-2', copper, 1, 2, 'Two', { size: GB })];
+  const removed = async (log, items, sonarr, left) => {
+    writeFileSync(file, log.join('\n'));
+    const t = await setup({ sonarr, seerr: seerrWith('tv', 800201, { id: 66, requests: [] }), jellyfin: { items: [...OTHER, ...items] }, cfg: { janitorrLogs: [join(dir, 'missing.log'), file] } });
+    try {
+      t.jellyfin.items = [...OTHER, ...left];
+      await t.rescan();
+      return t.notes().map((n) => [n.title, n.message]);
+    } finally {
+      await t.stop();
+    }
+  };
+  try {
+    assert.deepEqual(await removed(COPPER_REMOVED(), sized, goneFromSonarr(), []), [['Janitorr removed Copper Lane', 'Nobody watched it lately. 2 GB freed. You can request it again.']]);
+    assert.deepEqual((await removed(COPPER_REMOVED(), sized, sonarrWith(SHOW), [copper]))[0][0], 'Janitorr removed Copper Lane season 1');
+    assert.deepEqual((await removed(COPPER_REMOVED(2), sized, goneFromSonarr(), []))[0][0], 'Copper Lane was deleted');
+  } finally {
+    rmSync(dir, { recursive: true });
   }
 });

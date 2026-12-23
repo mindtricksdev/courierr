@@ -25,13 +25,14 @@
 // reset the count.
 //
 // The message is short: its title says who removed it ("Janitorr removed …" when that very item (the movie; every
-// season or episode that went; a whole show: each of its seasons) had a copy in a Leaving Soon library, library.mjs
-// marks it `soon`; else "… was deleted"), its body only what the title doesn't: where it was removed from, the space
-// freed (Radarr's/Sonarr's size while they still had it, else the library index's), and that it can be requested
+// season or episode that went; a whole show: each of its seasons) is in Janitorr's log (janitorr.mjs) or had a copy in a
+// Leaving Soon library, library.mjs marks it `soon`; else "… was deleted"), its body only what the title doesn't: why
+// (Janitorr's: nobody watched it), where it was removed from, the space freed (Radarr's/Sonarr's size while they still had it, else the library index's), and that it can be requested
 // again. What didn't happen (it wasn't in Radarr, Seerr had no request) is said in the log only.
 import { readFileSync, readdirSync } from 'node:fs';
 import { saveJson } from './files.mjs';
 import { size, ago, eventItem, pad, person } from './text.mjs';
+import { janitorrLog } from './janitorr.mjs';
 
 const DELETED = { icon: 'mdi:delete-circle', group: 'jellyfin', channel: 'Media library' };
 const GREEN = '#4CAF50';
@@ -60,6 +61,8 @@ const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLower
 const one = (list) => (list.length === 1 ? list[0] : null);
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const folderName = (name, year) => (year ? `${name} (${year})` : name);
+/** Why Janitorr removes something (its title says it was Janitorr). */
+const UNWATCHED = 'Nobody watched it lately.';
 const dirOf = (p) => p.replace(/\/[^/]*$/, '');
 /**
  * With more than one instance, Jellyfin has the same movie or show once per library (a 4K one): another item counts as
@@ -68,7 +71,7 @@ const dirOf = (p) => p.replace(/\/[^/]*$/, '');
 const sameSpot = (r, it, many) => !many || !r.path || !it.path || (it.type === 'Movie' ? dirOf(r.path) === dirOf(it.path) : r.path === it.path);
 
 /**
- * { radarrs(), sonarrs() (every instance; or radarr, sonarr: one each), seerr (api.mjs), library, notify, event, log, cleanup, dryRun, settleMs, changed(), now, sleep,
+ * { radarrs(), sonarrs() (every instance; or radarr, sonarr: one each), seerr (api.mjs), janitorr (janitorr.mjs: what its log says), library, notify, event, log, cleanup, dryRun, settleMs, changed(), now, sleep,
  *   commandMs (how long a rescan may take), commandPollMs, file (where the checks in hand are kept) }.
  * Returns { hold(removed), handle(removed, { test }), resume(), stop() }.
  *
@@ -78,7 +81,7 @@ const sameSpot = (r, it, many) => !many || !r.path || !it.path || (it.type === '
  * library.json forgets it): a stop between the two (the items are gathered for a moment, items.mjs) loses nothing.
  * No file (no state directory): a check cut short is dropped, nothing removed.
  */
-export function deletions({ radarr, sonarr, radarrs = () => (radarr ? [radarr] : []), sonarrs = () => (sonarr ? [sonarr] : []), seerr, library, notify, event, log, cleanup = false, dryRun = false, settleMs = 30000, recentMs = 10 * 60000, changed = () => {}, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), commandMs = 180000, commandPollMs = 1000, file = null }) {
+export function deletions({ radarr, sonarr, radarrs = () => (radarr ? [radarr] : []), sonarrs = () => (sonarr ? [sonarr] : []), seerr, janitorr: says = janitorrLog([]), library, notify, event, log, cleanup = false, dryRun = false, settleMs = 30000, recentMs = 10 * 60000, changed = () => {}, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), commandMs = 180000, commandPollMs = 1000, file = null }) {
   // Read when they're used: the page can turn them on or off at any time
   const on = () => (typeof cleanup === 'function' ? cleanup() : cleanup);
   const dry = () => (typeof dryRun === 'function' ? dryRun() : dryRun);
@@ -368,7 +371,7 @@ export function deletions({ radarr, sonarr, radarrs = () => (radarr ? [radarr] :
       if (error instanceof CantTell) return cantTell(error.message);
       throw error;
     }
-    return gone({ kind: 'movie', it, apps, found, janitorr: !!it.soon, indexed: it.size ?? 0, what, test, entry, send: (by, color, lines) => notify(note(color, lines, by), { test }) });
+    return gone({ kind: 'movie', it, apps, found, janitorr: !!it.soon || says.movie(it.path), indexed: it.size ?? 0, what, test, entry, send: (by, color, lines) => notify(note(color, lines, by), { test }) });
   }
 
   /**
@@ -460,6 +463,7 @@ export function deletions({ radarr, sonarr, radarrs = () => (radarr ? [radarr] :
     else if (s.state === 'would' && !would.length) lines.push(`${test ? 'Test' : 'Dry run'}: its request would be cleared.`);
     else if (s.state === 'failed') lines.push(`Seerr couldn't clear its request (${s.error}).`);
     if (!lines.length) lines.push('Nothing else to clean up.');
+    if (by === 'janitorr') lines.unshift(UNWATCHED);
     told(it, removed ? 'removed' : 'not_removed', { ...(by ? { by } : {}), ...(freed ? { freed: bytes } : {}), detail: [...(by === 'janitorr' ? ['Removed by Janitorr.'] : []), ...lines].join('\n') }, test);
     if (removed && !test) changed();
     return send(by, removed ? GREEN : GREY, lines);
@@ -521,10 +525,10 @@ export function deletions({ radarr, sonarr, radarrs = () => (radarr ? [radarr] :
       return null;
     }
     for (const f of found) f.again = await askAgain(f.app, 'series', f.m);
-    // Janitorr's doing only when the show itself went from Leaving Soon: every season that went had its own copy there
+    // Janitorr's doing only when every season that went was: its log says so, or it had its own copy in Leaving Soon
     // (one season leaving soon doesn't make a show deleted by hand Janitorr's)
     const seasonsGone = items.filter((i) => i.type === 'Season' && !i.leaving);
-    const janitorr = seasonsGone.length ? seasonsGone.every((i) => i.soon) : !!it.soon;
+    const janitorr = seasonsGone.length ? seasonsGone.every((i) => i.soon || says.season(it.path, i.season)) : !!it.soon;
     // The index's size: the show's, else its episodes' that went
     const indexed = it.size || items.filter((i) => i.type === 'Episode').reduce((sum, i) => sum + (i.size ?? 0), 0);
     return gone({ kind: 'series', it, apps, found, janitorr, indexed, what, test, entry, send: (by, color, lines) => notify(note(by === 'janitorr' ? `Janitorr removed ${it.name}` : `${it.name} was deleted`, color, lines), { test }) });
@@ -632,10 +636,10 @@ export function deletions({ radarr, sonarr, radarrs = () => (radarr ? [radarr] :
       }
     }
     const done = !!doneIn;
-    // Janitorr's doing when every one of them had its own copy in Leaving Soon (that season, that episode)
+    // Janitorr's doing when every one of them was: its log says so, or it had its own copy in Leaving Soon
     const seasonItem = (n) => items.find((i) => i.type === 'Season' && i.season === n);
     const episodeItem = (e) => items.find((i) => i.type === 'Episode' && i.season === e.season && i.episode === e.episode);
-    const janitorr = gs.every((n) => seasonItem(n)?.soon) && ge.every((e) => episodeItem(e)?.soon);
+    const janitorr = gs.every((n) => seasonItem(n)?.soon || says.season(acting[0].series.path, n)) && ge.every((e) => episodeItem(e)?.soon || says.episode(acting[0].series.path, e.season, e.episode));
     // Sonarr's sizes while it had them, else the index's
     const series = (doneIn ?? acting[0]).series;
     const seasonBytes = (n) => series.seasons?.find((s) => s.seasonNumber === n)?.statistics?.sizeOnDisk || seasonItem(n)?.size || items.filter((i) => i.type === 'Episode' && i.season === n).reduce((sum, i) => sum + (i.size ?? 0), 0);
@@ -644,7 +648,7 @@ export function deletions({ radarr, sonarr, radarrs = () => (radarr ? [radarr] :
     log(`${what}: ${label}${janitorr ? ' (Janitorr)' : ''}: ${facts.join(', ')}${freed ? ` (${freed})` : ''}`);
     // The space freed goes with the first "won't download it again" (Janitorr's doing is said by the title)
     if (freed) out[doneLines[0]] = out[doneLines[0]].replace(/\.$/, `, ${freed} freed.`);
-    const lines = out;
+    const lines = janitorr ? [UNWATCHED, ...out] : out;
     told(subject, done ? 'unmonitored' : 'not_unmonitored', { ...(janitorr ? { by: 'janitorr' } : {}), ...(done && bytes > 0 ? { freed: bytes } : {}), seasons: gs, episodes: ge.map((e) => `S${pad(e.season)}E${pad(e.episode)}`), detail: [...(janitorr ? ['Removed by Janitorr.'] : []), ...lines].join('\n') }, test);
     if (done && !test) changed();
     const many = gs.length + ge.length > 1;

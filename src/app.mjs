@@ -26,6 +26,7 @@ import { settingsStore } from './settings.mjs';
 import { journal as makeJournal } from './journal.mjs';
 import { pageApi } from './page.mjs';
 import { mountedKeys } from './keys.mjs';
+import { janitorrLog } from './janitorr.mjs';
 import { autoConnect } from './auto.mjs';
 import { discover } from './discover.mjs';
 import { trouble } from './trouble.mjs';
@@ -94,7 +95,7 @@ export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, sett
   });
   const requested = requestedItems({ seerr: svc.seerr, sonarrs: svc.sonarrs, library, notify, log, publicUrl: seerrPublic, jellyfinUrl: jellyfinPublic, file: file('requested.json'), now });
   const announce = announcer({ library, requested, notify, event, log, publicUrl: jellyfinPublic, changed: () => sensors.soon() });
-  removedItems = deletions({ radarrs: svc.radarrs, sonarrs: svc.sonarrs, seerr: svc.seerr, library, notify, event, log, cleanup: () => feature('cleanupOnDelete'), dryRun: () => feature('cleanupDryRun'), settleMs: cfg.settleMs, changed: () => sensors.soon(), now, ...(sleep ? { sleep } : {}), ...(commandPollMs ? { commandPollMs } : {}), file: file('deletions.json') });
+  removedItems = deletions({ radarrs: svc.radarrs, sonarrs: svc.sonarrs, seerr: svc.seerr, janitorr: janitorrLog(cfg.janitorrLogs, now), library, notify, event, log, cleanup: () => feature('cleanupOnDelete'), dryRun: () => feature('cleanupDryRun'), settleMs: cfg.settleMs, changed: () => sensors.soon(), now, ...(sleep ? { sleep } : {}), ...(commandPollMs ? { commandPollMs } : {}), file: file('deletions.json') });
   libraryItems = libraryEvents({ library, announce, deletions: removedItems, log, now, ...(itemBatchMs !== undefined ? { batchMs: itemBatchMs } : {}) });
   const activity = activityLog({ jellyfin: svc.jellyfin, library, notify, event, log, file: file('activity.json'), publicUrl: jellyfinPublic, now, ...(sleep ? { sleep } : {}), ...(stopDelayMs !== undefined ? { stopDelayMs } : {}) });
   const seerr = seerrEvents({ seerr: svc.seerr, radarr: svc.radarr, sonarr: svc.sonarr, requested, notify, event, setStatus: sensors.setStatus, changed: () => sensors.soon(), log, publicUrl: seerrPublic, library, jellyfinUrl: jellyfinPublic, now });

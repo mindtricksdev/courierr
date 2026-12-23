@@ -3,6 +3,15 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.8.0] - 2026-12-23
+
+### Added
+- With Janitorr's logs folder mounted at `/janitorr` (read-only), a deletion says it was Janitorr's also for shows
+  that never get a Leaving Soon copy (those without season folders).
+
+### Changed
+- What Janitorr removed says why: "Nobody watched it lately."
+
 ## [3.7.0] - 2026-12-23
 
 ### Added
@@ -310,6 +319,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.8.0]: https://github.com/mindtricksdev/courierr/compare/v3.7.0...v3.8.0
 [3.7.0]: https://github.com/mindtricksdev/courierr/compare/v3.6.2...v3.7.0
 [3.6.2]: https://github.com/mindtricksdev/courierr/compare/v3.6.1...v3.6.2
 [3.6.1]: https://github.com/mindtricksdev/courierr/compare/v3.6.0...v3.6.1

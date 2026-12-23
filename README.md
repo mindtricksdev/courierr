@@ -60,6 +60,7 @@ services:
       - ./seerr/config:/seerr:ro       # Seerr's config folder: its API key, no typing
       - ./bazarr/config:/bazarr:ro     # Bazarr's config folder (config.yaml): its API key, no typing
       - ./radarr/config:/radarr:ro     # Radarr's config folder (radarr.db): your download client and its login
+      - ./janitorr/logs:/janitorr:ro   # Janitorr's logs folder: says when it was Janitorr that removed something
       - /path/to/media:/data           # your library and downloads, at the same path Radarr and Sonarr use
     restart: unless-stopped
 ```
@@ -81,7 +82,8 @@ found and type what's missing:
 ![The first start's setup: Seerr, Bazarr, qBittorrent and an MQTT broker found on the network, only Seerr's API key and qBittorrent's login asked for, and a Looks good button](docs/setup-dark.png)
 
 The other mounts are optional too: without `/bazarr` you type Bazarr's API key, without `/radarr` the download client's
-password, and without `/data` the jobs that change files can't run. No Radarr? Mount Sonarr's folder at `/sonarr`.
+password, without `/janitorr` a show without season folders that Janitorr removed only "was deleted", and without
+`/data` the jobs that change files can't run. No Radarr? Mount Sonarr's folder at `/sonarr`.
 
 ## How it fits
 
@@ -393,12 +395,12 @@ Some examples (made-up titles):
 | A request failed | **The request for The Glass Orchard (2024) failed**<br>Radarr didn't take it. Request it again, or check Radarr. | Red | `seerr/failed` |
 | An issue was reported | **Ana reported an audio problem with The Glass Orchard (2024)**<br>"No sound in the last scene" | The text is the reporter's comment | `seerr/issue` |
 | Something new in Jellyfin | **The Glass Orchard (2024) was added to Jellyfin**<br>*its overview*<br><br>**New episode of Harbor Lights**<br>S2E3 "The Tide" is ready to watch. Released 2 days ago. | The poster from Jellyfin, a "View on IMDB" button. A new show once, not once per season and episode | `jellyfin/item_added` |
-| Janitorr put it in Leaving Soon | **Harbor Lights season 2 is leaving soon**<br>Deleted in about 2 weeks unless someone watches it. To keep it, tag it janitorr_keep in Sonarr. | One per movie or show season | `jellyfin/leaving_soon` |
+| Janitorr put it in Leaving Soon | **Harbor Lights season 2 is leaving soon**<br>Deleted in about 2 weeks unless someone watches it. To keep it, tag it janitorr_keep in Sonarr. | One per movie or show season. Janitorr does this for shows only when Sonarr keeps them in season folders | `jellyfin/leaving_soon` |
 | Someone plays something | **sam is watching Harbor Lights S02E03**<br>"The Tide" on Living Room TV.<br><br>**sam resumed …** / **sam finished …** | Low importance, the poster; one notification per user (the newest replaces the last). A TV that only gives its model number is named by its brand ("Philips TV"); the name you give it in Jellyfin → Dashboard → Devices wins. Resumed: within 6 hours of stopping the same item. A stop alone sends nothing | `jellyfin/playback_started`, `..._resumed`, `..._stopped`, `..._finished` |
 | A failed login | **Failed Jellyfin sign-in as sam**<br>Wrong password from 203.0.113.7. If it wasn't sam, check who has access. | High importance, stays until dismissed; a logbook entry | `jellyfin/authentication_failure` |
 | Subtitles that failed | **Subtitles for Harbor Lights S02E03 couldn't be downloaded**<br>OpenSubtitles didn't have them, or didn't answer. | | `jellyfin/subtitle_failure` |
 | Something deleted in Jellyfin (cleanup on) | **The Glass Orchard was deleted**<br>Removed from Radarr, 2.1 GB freed. Ana can request it again. | Green when removed, grey when nothing was, red when it couldn't be checked (the text says why). Already gone from Radarr: just "You can request it again." A season or episode: "Sonarr won't download it again, 1 GB freed." | `jellyfin/item_deleted` |
-| Janitorr deleted it | **Janitorr removed The Glass Orchard**<br>4.2 GB freed. Ana can request it again. | When that very item had a copy in a Leaving Soon library; otherwise "The Glass Orchard was deleted" | `jellyfin/item_deleted` |
+| Janitorr deleted it | **Janitorr removed The Glass Orchard**<br>Nobody watched it lately. 4.2 GB freed. Ana can request it again. | When Janitorr's log says so (`/janitorr` mounted) or that very item had a copy in a Leaving Soon library; otherwise "The Glass Orchard was deleted" | `jellyfin/item_deleted` |
 | Many deletions at once | **Did you delete all of these?**<br>Courierr removed the first 5 and is holding 8 more. Confirm or keep them in Activity. | Red, high importance, once per burst | `jellyfin/item_deleted` (`held`) |
 | The first run over the library is done (unused languages) | **Library cleaned up: 48 GB freed**<br>Removed unused languages from 37 files. 1 file was skipped: The Quiet Harbor (2021). | Once. Several skipped: "3 files were skipped, see Library." | |
 | A download never imported (downloads cleanup) | **Paper.Lanterns.S01.COMPLETE.720p was never imported**<br>Not in the library, finished 3 days ago. Import it in Sonarr, or remove it from qBittorrent. | Once per torrent; several at once in one message | |
