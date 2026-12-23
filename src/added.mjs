@@ -2,7 +2,7 @@
 // for a copy in Janitorr's Leaving Soon libraries. Told once per thing: a new show once (not each season and episode
 // with it), a new season of a show once, a new episode alone each; a show arriving in Leaving Soon once per season
 // (Janitorr lists seasons).
-import { itemTitle, watching, poster, eventItem, duration, releaseDate } from './text.mjs';
+import { itemTitle, watching, poster, eventItem, duration } from './text.mjs';
 
 /** The items worth a message among those added (the rest came with them). */
 export function heads(added) {
@@ -39,7 +39,7 @@ export function announcer({ library, notify, event, log, requested = null, publi
       const full = { ...it, year: it.year ?? show?.year, overview: it.overview ?? '' };
       log(`jellyfin: ${it.type} "${watching(it)}" added${it.leaving ? ' (a Leaving Soon copy)' : ''}`);
       event('jellyfin', it.leaving ? 'leaving_soon' : 'item_added', { item: eventItem(it, { ids: true }) }, { test });
-      if (!theirs.has(it.id)) out.push(await notify(it.leaving ? leavingSoon(full) : available(full, show, publicUrl()), { test }));
+      if (!theirs.has(it.id)) out.push(await notify(it.leaving ? leavingSoon(full) : available(full, show, publicUrl(), it.type === 'Episode' && it.seriesId ? await requested?.releasedText([it]) : ''), { test }));
     }
     if (!test && list.some((r) => !r.leaving)) changed();
     return out;
@@ -61,7 +61,8 @@ function leavingSoon(it) {
   };
 }
 
-function available(it, show, publicUrl) {
+/** when: when an episode was released, in words. */
+function available(it, show, publicUrl, when) {
   const year = it.year ? ` (${it.year})` : '';
   const overview = String(it.overview ?? '').trim();
   let title;
@@ -69,7 +70,7 @@ function available(it, show, publicUrl) {
   if (it.type === 'Episode') {
     title = `New episode of ${it.series}`;
     const numbered = it.season != null && it.episode != null ? `Season ${it.season}, episode ${it.episode}` : 'An episode';
-    message = [`${numbered}${it.name ? `, "${it.name}"` : ''}, is ready to watch.${it.released ? ` Released ${releaseDate(it.released)}.` : ''}`, overview].filter(Boolean).join('\n');
+    message = [`${numbered}${it.name ? `, "${it.name}"` : ''}, is ready to watch.${when ? ` ${when}` : ''}`, overview].filter(Boolean).join('\n');
   } else {
     title = `${it.type === 'Season' ? `${it.series} ${it.name.toLowerCase().startsWith('season') ? it.name.toLowerCase() : it.name}` : `${it.name}${year}`} was added to Jellyfin`;
     message = overview || 'Ready to watch.';

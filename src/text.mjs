@@ -26,6 +26,25 @@ export function releaseDate(date) {
 /** a, b and c */
 export const listed = (list) => (list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : String(list[0] ?? ''));
 
+/**
+ * When what arrived was released: list of { at (its moment, ms: Sonarr's), date (its day, when that's all that's known) }.
+ * Within 24 hours either way it's said in hours ("Officially released 2 h ago.", "Will be released in 2 h."), else by
+ * the date ("Released 22 Dec 2026."); each thing once; '' when nothing is known.
+ */
+export function released(list, now) {
+  const near = new Set();
+  const days = { past: new Set(), next: new Set() };
+  for (const { at, date } of list) {
+    const left = (at - now) / 1000;
+    const day = releaseDate(date);
+    // (whole hours: minutes only under one)
+    const span = duration(Math.abs(left) < 3600 ? Math.abs(left) : Math.round(Math.abs(left) / 3600) * 3600);
+    if (Math.abs(left) < 86400) near.add(left > 0 ? `Will be released in ${span}.` : `Officially released ${span} ago.`);
+    else if (day) days[(at || Date.parse(date)) > now ? 'next' : 'past'].add(day);
+  }
+  return [days.past.size && `Released ${listed([...days.past])}.`, ...near, days.next.size && `Will be released on ${listed([...days.next])}.`].filter(Boolean).join(' ');
+}
+
 export const pad = (n) => String(n).padStart(2, '0');
 
 /** A movie or show by its name, a season with its show's ("Far Meridian - Season 1"), an episode by its show. */

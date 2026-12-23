@@ -29,7 +29,7 @@ import { mountedKeys } from './keys.mjs';
 import { autoConnect } from './auto.mjs';
 import { discover } from './discover.mjs';
 import { trouble } from './trouble.mjs';
-import { requestedShows } from './requested.mjs';
+import { requestedItems } from './requested.mjs';
 
 /**
  * `cfg`: readConfig()'s overrides and timings; `mqttConnect(opts)`: makes an MQTT client for the broker set up (main.mjs;
@@ -92,7 +92,7 @@ export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, sett
     },
     onRemoved: (records) => removedItems.hold(records),
   });
-  const requested = requestedShows({ seerr: svc.seerr, sonarrs: svc.sonarrs, library, notify, log, publicUrl: seerrPublic, jellyfinUrl: jellyfinPublic, file: file('requested.json'), now });
+  const requested = requestedItems({ seerr: svc.seerr, sonarrs: svc.sonarrs, library, notify, log, publicUrl: seerrPublic, jellyfinUrl: jellyfinPublic, file: file('requested.json'), now });
   const announce = announcer({ library, requested, notify, event, log, publicUrl: jellyfinPublic, changed: () => sensors.soon() });
   removedItems = deletions({ radarrs: svc.radarrs, sonarrs: svc.sonarrs, seerr: svc.seerr, library, notify, event, log, cleanup: () => feature('cleanupOnDelete'), dryRun: () => feature('cleanupDryRun'), settleMs: cfg.settleMs, changed: () => sensors.soon(), now, ...(sleep ? { sleep } : {}), ...(commandPollMs ? { commandPollMs } : {}), file: file('deletions.json') });
   libraryItems = libraryEvents({ library, announce, deletions: removedItems, log, now, ...(itemBatchMs !== undefined ? { batchMs: itemBatchMs } : {}) });

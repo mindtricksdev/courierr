@@ -1,14 +1,16 @@
-// A requested show, told as whoever asked for it lives it: once when the season they asked for is there (every episode
-// released so far), then each new episode as it arrives, with its release date; each with the WhatsApp text for them.
-// Seerr's own "available" comes only once the season's last episode is in (seerr.mjs): said already by then, it isn't
-// told again.
+// What someone asked for, told once, as they live it: a movie when it arrives; a show once when the season they asked for
+// is there (every episode released so far), then each new episode as it arrives, with when it was released. Each with
+// the WhatsApp text for them. Seerr's own "available" comes minutes later (a show's only with the season's last
+// episode, seerr.mjs): said already by then, it isn't told again.
 //
 // Which request a season belongs to is Seerr's to say, which of its episodes are released Sonarr's, what can be watched
 // Jellyfin's. What was told is kept in /config/requested.json: { "<request>:<season>": { request, seriesId, season,
-// known (the episodes that arrived), last (when one did), told (when the season was; null: not yet) } }.
+// known (the episodes that arrived), last (when one did), told (when the season was; null: not yet) } }; a movie's is
+// "<request>:movie": { request, last, told }.
 import { readFileSync } from 'node:fs';
 import { saveJson } from './files.mjs';
-import { took, person, poster, releaseDate, listed } from './text.mjs';
+import { shortAvailable } from './seerr.mjs';
+import { took, person, poster, released, listed } from './text.mjs';
 
 /** Some episodes never come: a season is told with what's there once nothing arrived for this long. */
 const ENOUGH = 6 * 3600000;
@@ -18,13 +20,14 @@ const FOLLOWED = 86400000;
 const NEWS = 30 * 86400000;
 const KEPT = 400 * 86400000;
 const DECLINED = 3;
+const COMPLETED = 5;
 
 /**
  * { seerr (api), sonarrs(), library, notify, log, publicUrl(), jellyfinUrl(), file, now } →
  * { arrived(records) → the ids of those it tells (or will) itself, check() (what still waits), finished(request id) →
- *   whether it's told here (Seerr says it's all there) }.
+ *   whether it's told here (Seerr says it's all there), releasedText(episodes) (when they were, in words) }.
  */
-export function requestedShows({ seerr, sonarrs, library, notify, log, publicUrl = () => '', jellyfinUrl = () => '', file = null, now = () => Date.now() }) {
+export function requestedItems({ seerr, sonarrs, library, notify, log, publicUrl = () => '', jellyfinUrl = () => '', file = null, now = () => Date.now() }) {
   let state = {};
   try {
     if (file) state = JSON.parse(readFileSync(file, 'utf8'));
@@ -108,17 +111,63 @@ export function requestedShows({ seerr, sonarrs, library, notify, log, publicUrl
     });
   }
 
+  /** When a show's episodes of a season were released, in words: Sonarr says the moment, Jellyfin only the day. */
+  async function releasedText(list) {
+    const [{ seriesId, season }] = list;
+    const known = await episodes(library.get(seriesId), season).catch(() => []);
+    return released(
+      list.map((e) => {
+        const s = known.find((x) => x.episodeNumber === e.episode);
+        return { at: Date.parse(s?.airDateUtc), date: s?.airDate ?? e.released };
+      }),
+      now(),
+    );
+  }
+
+  /** "The Glass Orchard (2024) is now available": a movie someone asked for. */
+  async function tellMovie(it, request) {
+    const who = await asker(request.id);
+    state[`${request.id}:movie`] = { request: request.id, last: now(), told: now() };
+    save();
+    const title = `${it.name}${it.year ? ` (${it.year})` : ''}`;
+    const seconds = (now() - who.created) / 1000;
+    const base = publicUrl();
+    const actions = [base && { action: 'URI', title: 'View', uri: `${base}/movie/${it.tmdb}` }, it.imdb && { action: 'URI', title: 'View on IMDB', uri: `https://www.imdb.com/title/${it.imdb}` }].filter(Boolean);
+    await notify({
+      title: `${title} is now available`,
+      message: [[who.name && `Requested by ${person(who.name)}.`, seconds > 0 && `It took ${took(seconds)}.`].filter(Boolean).join(' '), String(it.overview ?? '').trim()].filter(Boolean).join('\n') || 'Ready to watch.',
+      icon: 'mdi:check-circle',
+      color: '#2196F3',
+      group: 'jellyseerr',
+      channel: 'Media requests',
+      ...dress(it),
+      ...(actions.length ? { actions } : {}),
+      ...(who.to ? { whatsapp_to: who.to, whatsapp_message: shortAvailable(title) } : {}),
+    });
+  }
+
+  /** A movie that arrived: whether it's told here. A better copy of one that was there already is no news. */
+  async function movie(it) {
+    if (!it.tmdb) return false;
+    const [request] = ((await seerr.get(`/api/v1/movie/${encodeURIComponent(it.tmdb)}`))?.mediaInfo?.requests ?? []).filter((r) => r.status !== DECLINED).sort((a, b) => b.id - a.id);
+    if (!request) return false;
+    if (state[`${request.id}:movie`] || byEvent.has(String(request.id))) return true;
+    // Done before Courierr kept track: told as any other
+    if (request.status === COMPLETED) return false;
+    await tellMovie(it, request);
+    return true;
+  }
+
   /** "New episode of Harbor Lights", for the episodes that arrived together. */
   async function tellEpisodes(rec, list) {
     const show = library.get(rec.seriesId);
     const who = await asker(rec.request);
-    const aired = await episodes(show, rec.season).catch(() => []);
-    const dated = list.map((e) => ({ ...e, released: e.released ?? aired.find((a) => a.episodeNumber === e.episode)?.airDate })).sort((a, b) => a.episode - b.episode);
+    const sorted = [...list].sort((a, b) => a.episode - b.episode);
+    const when = await releasedText(sorted);
     save();
-    const one = dated.length === 1 ? dated[0] : null;
-    const dates = [...new Set(dated.map((e) => releaseDate(e.released)).filter(Boolean))];
-    const text = (one ? `Season ${rec.season}, episode ${one.episode}${one.name ? `, "${one.name}"` : ''}, is ready to watch.` : `Season ${rec.season}, episodes ${listed(dated.map((e) => e.episode))}, are ready to watch.`) + (dates.length ? ` Released ${listed(dates)}.` : '');
-    const title = `${one ? 'New episode' : `${dated.length} new episodes`} of ${nameOf(show, rec)}`;
+    const one = sorted.length === 1 ? sorted[0] : null;
+    const text = [one ? `Season ${rec.season}, episode ${one.episode}${one.name ? `, "${one.name}"` : ''}, is ready to watch.` : `Season ${rec.season}, episodes ${listed(sorted.map((e) => e.episode))}, are ready to watch.`, when].filter(Boolean).join(' ');
+    const title = `${one ? 'New episode' : `${sorted.length} new episodes`} of ${nameOf(show, rec)}`;
     await notify({
       title,
       message: [text, String(one?.overview ?? '').trim()].filter(Boolean).join('\n'),
@@ -146,6 +195,7 @@ export function requestedShows({ seerr, sonarrs, library, notify, log, publicUrl
     const mine = new Set();
     const shows = Map.groupBy(added.filter((r) => !r.leaving && ['Series', 'Season', 'Episode'].includes(r.type)), (r) => r.seriesId ?? r.id);
     const news = [];
+    for (const it of added) if (it.type === 'Movie' && !it.leaving && (await movie(it).catch((error) => (log(`requested: ${error.message}: told as any other`), false)))) mine.add(it.id);
     for (const [seriesId, records] of shows) {
       const show = library.get(seriesId);
       if (!show?.tmdb) continue;
@@ -186,6 +236,7 @@ export function requestedShows({ seerr, sonarrs, library, notify, log, publicUrl
   }
 
   return {
+    releasedText,
     arrived: (added) => inTurn(() => arrived(added)),
     check: () => inTurn(() => (Object.values(state).some((r) => !r.told) ? settle() : null)),
     finished: (id) =>

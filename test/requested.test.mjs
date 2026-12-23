@@ -1,12 +1,12 @@
-// A requested show: told once when what's released of the season is there, then each new episode with its release date,
-// on the phones and for WhatsApp; Seerr's own "available", on the last episode, isn't told on top.
+// What someone asked for: a movie told once; a show once when what's released of the season is there, then each new
+// episode with when it was released, on the phones and for WhatsApp; Seerr's own "available" isn't told on top.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setup, jf } from './fakes.mjs';
-import { releaseDate, listed } from '../src/text.mjs';
+import { releaseDate, released, listed } from '../src/text.mjs';
 
 const ANA = { id: 2, email: 'ana@example.com', displayName: 'Ana' };
 const HOUR = 3600000;
@@ -61,7 +61,7 @@ test('a show still airing: once when what is released is there, then each new ep
     clock.at = next - 2 * HOUR;
     w.sonarr[1][3].has = true;
     await w.come({ ...ep(3, day(next)), Overview: 'Bees.' });
-    const line = `eason 1, episode 3, "Part 3", is ready to watch. Released ${releaseDate(day(next))}.`;
+    const line = `eason 1, episode 3, "Part 3", is ready to watch. Will be released in 2 h.`;
     assert.deepEqual(w.told().slice(1), [['New episode of Copper Lane', `S${line}\nBees.`, `New episode of Copper Lane: s${line}`]]);
     assert.equal(w.t.notes()[1].whatsapp_to, 'ana@example.com');
     await w.available();
@@ -138,6 +138,57 @@ test('a season followed since before: only its new episodes; several at once in 
   } finally {
     await w.t.stop();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('when it was released: in hours within a day of it, else its date', () => {
+  const now = Date.parse('2026-12-23T07:00:00Z');
+  const said = (...list) => released(list.map(([at, date]) => ({ at: Date.parse(at), date })), now);
+  assert.equal(said(['2026-12-23T05:00:00Z', '2026-12-23']), 'Officially released 2 h ago.');
+  assert.equal(said(['2026-12-23T06:20:00Z', '2026-12-23']), 'Officially released 40 min ago.');
+  assert.equal(said(['2026-12-23T09:10:00Z', '2026-12-23']), 'Will be released in 2 h.');
+  assert.equal(said(['2026-12-22T06:59:00Z', '2026-12-22']), 'Released 22 Dec 2026.', 'over a day');
+  assert.equal(said(['2026-12-25T05:00:00Z', '2026-12-25']), 'Will be released on 25 Dec 2026.');
+  assert.equal(said([undefined, '2026-12-23']), 'Released 23 Dec 2026.', 'only its day known');
+  assert.equal(said([undefined, undefined]), '');
+  assert.equal(said(['2026-12-08T05:00:00Z', '2026-12-08'], ['2026-12-15T05:00:00Z', '2026-12-15'], ['2026-12-23T05:00:00Z', '2026-12-23'], ['2026-12-23T05:00:00Z', '2026-12-23']), 'Released 8 Dec 2026 and 15 Dec 2026. Officially released 2 h ago.');
+});
+
+test('a requested movie: one message, with who asked, its overview and both links; a better copy or Seerr later says nothing', async () => {
+  const request = { id: 9, status: 2, type: 'movie', createdAt: new Date(Date.now() - 2 * HOUR).toISOString(), updatedAt: new Date().toISOString(), requestedBy: ANA };
+  let up = true;
+  const t = await setup({
+    seerr: (method, path) => {
+      const p = path.split('?')[0];
+      if (p === '/api/v1/request' || p === '/api/v1/issue') return [200, { results: [] }];
+      if (!up) return [500, {}];
+      if (p === '/api/v1/request/9') return [200, request];
+      if (p === '/api/v1/movie/700101' || p === '/api/v1/movie/700102') return [200, { mediaInfo: { requests: [{ ...request, requestedBy: { id: 2 } }] } }];
+      if (p.startsWith('/api/v1/movie/')) return [200, {}];
+    },
+  });
+  const ember = { ...jf.movie('m1', 'Ember Tide', 2021, 700101, { imdb: 'tt0700101' }), Overview: 'Sand.' };
+  const come = async (...items) => {
+    t.jellyfin.items.push(...items);
+    await t.rescan();
+    await t.app.idle();
+  };
+  try {
+    await come(ember, jf.movie('m2', 'Quiet Valley', 2025, 700303));
+    const [note, other] = t.notes();
+    assert.deepEqual([note.title, note.message, note.whatsapp_to, note.whatsapp_message], ['Ember Tide (2021) is now available', 'Requested by Ana. It took 2 h.\nSand.', 'ana@example.com', '"Ember Tide (2021)" is ready to watch']);
+    assert.deepEqual(note.actions.map((a) => a.title), ['View', 'View on IMDB']);
+    assert.equal(other.title, 'Quiet Valley (2025) was added to Jellyfin', 'nobody asked for it');
+    await t.app.seerr.handle({ notification_type: 'MEDIA_AVAILABLE', subject: 'Ember Tide (2021)', media: { media_type: 'movie', tmdbId: '700101' }, request: { request_id: '9' } });
+    t.jellyfin.items.splice(0, 1);
+    await come({ ...ember, Id: 'm1b' });
+    assert.equal(t.notes().filter((n) => /^Ember Tide .*(available|added)/.test(n.title)).length, 1);
+    // Seerr doesn't answer: told as any other, never lost
+    up = false;
+    await come(jf.movie('m3', 'Paper Moon Bay', 2026, 700102));
+    assert.equal(t.notes().at(-1).title, 'Paper Moon Bay (2026) was added to Jellyfin');
+  } finally {
+    await t.stop();
   }
 });
 

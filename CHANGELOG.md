@@ -3,6 +3,16 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.6.0] - 2026-12-23
+
+### Added
+- An episode that arrives within a day of its release says so in hours: "Officially released 2 h ago.", or "Will be
+  released in 2 h." when it's early. Otherwise its date, as before.
+
+### Changed
+- A requested movie is one message instead of two ("was added to Jellyfin", then "is now available"): who asked, how
+  long it took, what it's about, and the links to Seerr and IMDB. A better copy of it isn't told again.
+
 ## [3.5.0] - 2026-12-23
 
 A show you asked for is told the way you watch it.
@@ -283,6 +293,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.6.0]: https://github.com/mindtricksdev/courierr/compare/v3.5.0...v3.6.0
 [3.5.0]: https://github.com/mindtricksdev/courierr/compare/v3.4.0...v3.5.0
 [3.4.0]: https://github.com/mindtricksdev/courierr/compare/v3.3.2...v3.4.0
 [3.3.2]: https://github.com/mindtricksdev/courierr/compare/v3.3.1...v3.3.2

@@ -31,7 +31,7 @@ export function seerrEvent(p) {
 }
 
 /**
- * { seerr, radarr, sonarr (api.mjs), requested (requested.mjs: tells a requested show itself), notify, event, setStatus, changed, log, publicUrl() (Seerr's public address: the
+ * { seerr, radarr, sonarr (api.mjs), requested (requested.mjs: tells what was asked for itself, as it arrives), notify, event, setStatus, changed, log, publicUrl() (Seerr's public address: the
  *   "View" link), now }.
  */
 export function seerrEvents({ seerr, radarr = null, sonarr = null, requested = null, notify, event = () => {}, setStatus = () => {}, changed = () => {}, log, publicUrl = () => '', now = () => Date.now() }) {
@@ -49,7 +49,7 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, requested = n
     const facts = { subject: ev.subject, media_type: ev.mediaType, tmdb: ev.tmdb, tvdb: ev.tvdb, message: ev.message, image: ev.image, url: mediaUrl };
     const arr = ev.mediaType === 'tv' ? 'Sonarr' : 'Radarr';
     let note;
-    // A show told as it came: nothing more to say about it
+    // Told as it came: nothing more to say about it
     let said = false;
     if (ev.type === 'MEDIA_AUTO_APPROVED') {
       note = {
@@ -60,7 +60,7 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, requested = n
       };
       facts.requester = ev.email || ev.username;
     } else if (ev.type === 'MEDIA_AVAILABLE') {
-      said = !test && ev.mediaType === 'tv' && !!(await requested?.finished(ev.requestId));
+      said = !test && !!(await requested?.finished(ev.requestId));
       const { requester, name, seconds } = await fulfilment(ev);
       const timing = took(seconds);
       note = {
