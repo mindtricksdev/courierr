@@ -150,7 +150,7 @@ test('a new movie â†’ added (overview, IMDB link, poster); a Leaving Soon copy â
     assert.deepEqual(ember.actions, [{ action: 'URI', title: 'View on IMDB', uri: 'https://www.imdb.com/title/tt0700101' }]);
     assert.equal(ember.image, 'https://watch.example/Items/m-ember/Images/Primary?maxHeight=480');
     assert.equal(about.title, 'Second Spring is leaving soon');
-    assert.equal(about.message, 'Deleted in about 2 weeks unless someone watches it. To keep it, tag it janitorr_keep in Radarr.');
+    assert.equal(about.message, 'Deleted in about 2 weeks unless someone watches it.');
     assert.deepEqual([about.tag, about.group], ['jellyfin_leaving Second Spring ', 'jellyfin_leaving']);
     assert.deepEqual(t.events().map((e) => e.topic), ['arr/event/jellyfin/item_added', 'arr/event/jellyfin/leaving_soon']);
   } finally {
