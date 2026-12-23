@@ -49,8 +49,8 @@ export function libraryEvents({ library, announce, deletions, log, batchMs = BAT
       for (const p of list) {
         const id = plainId(String(p.ItemId));
         const known = await lookup(id);
-        // Jellyfin's overview and runtime ride with the payload (the index doesn't keep them)
-        out.set(id, { ...(known ?? fromPayload(p)), overview: p.Overview || undefined, runtimeTicks: (known?.runtimeTicks ?? Number(p.RunTimeTicks)) || undefined });
+        // Jellyfin's overview, release date and runtime ride with the payload (the index doesn't keep them)
+        out.set(id, { ...(known ?? fromPayload(p)), overview: p.Overview || undefined, released: p.PremiereDate || undefined, runtimeTicks: (known?.runtimeTicks ?? Number(p.RunTimeTicks)) || undefined });
       }
       return [...out.values()];
     };

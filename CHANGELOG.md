@@ -3,6 +3,21 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.5.0] - 2026-12-23
+
+A show you asked for is told the way you watch it.
+
+### Added
+- A requested season is told once, when every episode released so far can be watched, also while it's still airing.
+  Then each new episode is told as it arrives, with its release date. Both carry the WhatsApp text for whoever asked.
+- Several episodes of a requested show that arrive together are one message.
+- A new episode's message says when it was released, for every show.
+
+### Changed
+- Seerr calls a show available only with the season's last episode. That message no longer comes on top of the
+  episode's own, and no longer says the whole show is new.
+- A better copy of an episode of a requested show isn't told as a new episode.
+
 ## [3.4.0] - 2026-12-22
 
 Nothing to set up: mount Seerr's config folder, open the page, sign in.
@@ -268,6 +283,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.5.0]: https://github.com/mindtricksdev/courierr/compare/v3.4.0...v3.5.0
 [3.4.0]: https://github.com/mindtricksdev/courierr/compare/v3.3.2...v3.4.0
 [3.3.2]: https://github.com/mindtricksdev/courierr/compare/v3.3.1...v3.3.2
 [3.3.1]: https://github.com/mindtricksdev/courierr/compare/v3.3.0...v3.3.1

@@ -29,6 +29,7 @@ import { mountedKeys } from './keys.mjs';
 import { autoConnect } from './auto.mjs';
 import { discover } from './discover.mjs';
 import { trouble } from './trouble.mjs';
+import { requestedShows } from './requested.mjs';
 
 /**
  * `cfg`: readConfig()'s overrides and timings; `mqttConnect(opts)`: makes an MQTT client for the broker set up (main.mjs;
@@ -91,11 +92,12 @@ export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, sett
     },
     onRemoved: (records) => removedItems.hold(records),
   });
-  const announce = announcer({ library, notify, event, log, publicUrl: jellyfinPublic, changed: () => sensors.soon() });
+  const requested = requestedShows({ seerr: svc.seerr, sonarrs: svc.sonarrs, library, notify, log, publicUrl: seerrPublic, jellyfinUrl: jellyfinPublic, file: file('requested.json'), now });
+  const announce = announcer({ library, requested, notify, event, log, publicUrl: jellyfinPublic, changed: () => sensors.soon() });
   removedItems = deletions({ radarrs: svc.radarrs, sonarrs: svc.sonarrs, seerr: svc.seerr, library, notify, event, log, cleanup: () => feature('cleanupOnDelete'), dryRun: () => feature('cleanupDryRun'), settleMs: cfg.settleMs, changed: () => sensors.soon(), now, ...(sleep ? { sleep } : {}), ...(commandPollMs ? { commandPollMs } : {}), file: file('deletions.json') });
   libraryItems = libraryEvents({ library, announce, deletions: removedItems, log, now, ...(itemBatchMs !== undefined ? { batchMs: itemBatchMs } : {}) });
   const activity = activityLog({ jellyfin: svc.jellyfin, library, notify, event, log, file: file('activity.json'), publicUrl: jellyfinPublic, now, ...(sleep ? { sleep } : {}), ...(stopDelayMs !== undefined ? { stopDelayMs } : {}) });
-  const seerr = seerrEvents({ seerr: svc.seerr, radarr: svc.radarr, sonarr: svc.sonarr, notify, event, setStatus: sensors.setStatus, changed: () => sensors.soon(), log, publicUrl: seerrPublic, now });
+  const seerr = seerrEvents({ seerr: svc.seerr, radarr: svc.radarr, sonarr: svc.sonarr, requested, notify, event, setStatus: sensors.setStatus, changed: () => sensors.soon(), log, publicUrl: seerrPublic, now });
   const poller = seerrPoller({ seerr: svc.seerr, handle: (p) => track(seerr.handle(p)), log, file: file('seerr.json'), now });
   // The jobs that make the apps agree with each other's intent: started and stopped with their feature
   // Bazarr: where it is read at each call (Settings → Connections)
@@ -167,7 +169,7 @@ export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, sett
     : null;
 
   // A timer's failure is said once (until it works again), not every round
-  const wrong = Object.fromEntries(['library', 'activity', 'seerr'].map((name) => [name, trouble({ name, log, now })]));
+  const wrong = Object.fromEntries(['library', 'activity', 'seerr', 'requested'].map((name) => [name, trouble({ name, log, now })]));
   const quietly = (name, fn) =>
     Promise.resolve()
       .then(fn)
@@ -200,6 +202,7 @@ export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, sett
     status,
     services: svc,
     seerr,
+    requested,
     announce,
     deletions: removedItems,
     async start() {
@@ -232,6 +235,7 @@ export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, sett
         ),
       );
       every(cfg.seerrPollMs, () => quietly('seerr', () => poller.poll()));
+      every(cfg.seerrPollMs, () => track(quietly('requested', () => requested.check())));
       status?.write();
       status?.start();
       started = true;

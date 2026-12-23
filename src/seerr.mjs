@@ -31,10 +31,10 @@ export function seerrEvent(p) {
 }
 
 /**
- * { seerr, radarr, sonarr (api.mjs), notify, event, setStatus, changed, log, publicUrl() (Seerr's public address: the
+ * { seerr, radarr, sonarr (api.mjs), requested (requested.mjs: tells a requested show itself), notify, event, setStatus, changed, log, publicUrl() (Seerr's public address: the
  *   "View" link), now }.
  */
-export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event = () => {}, setStatus = () => {}, changed = () => {}, log, publicUrl = () => '', now = () => Date.now() }) {
+export function seerrEvents({ seerr, radarr = null, sonarr = null, requested = null, notify, event = () => {}, setStatus = () => {}, changed = () => {}, log, publicUrl = () => '', now = () => Date.now() }) {
   async function handle(payload, { test = false } = {}) {
     const ev = seerrEvent(payload);
     const what = `seerr ${ev.type} "${ev.subject}"${test ? ' (test)' : ''}`;
@@ -49,6 +49,8 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event
     const facts = { subject: ev.subject, media_type: ev.mediaType, tmdb: ev.tmdb, tvdb: ev.tvdb, message: ev.message, image: ev.image, url: mediaUrl };
     const arr = ev.mediaType === 'tv' ? 'Sonarr' : 'Radarr';
     let note;
+    // A show told as it came: nothing more to say about it
+    let said = false;
     if (ev.type === 'MEDIA_AUTO_APPROVED') {
       note = {
         title: `${ev.subject} was requested`,
@@ -58,6 +60,7 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event
       };
       facts.requester = ev.email || ev.username;
     } else if (ev.type === 'MEDIA_AVAILABLE') {
+      said = !test && ev.mediaType === 'tv' && !!(await requested?.finished(ev.requestId));
       const { requester, name, seconds } = await fulfilment(ev);
       const timing = took(seconds);
       note = {
@@ -90,7 +93,7 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, notify, event
       setStatus(note.title);
       changed();
     }
-    return notify(note, { test });
+    return said ? null : notify(note, { test });
   }
 
   /** When it really arrived: Radarr's or Sonarr's import of its file (the newest episode file, for a show). */

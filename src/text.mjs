@@ -17,6 +17,15 @@ export const titleCase = (s) => String(s ?? '').replace(/\w\S*/g, (w) => w[0].to
 /** A user as messages name them: many sign in with their email, so the part before the @. */
 export const person = (name) => String(name ?? '').replace(/(.)@.*$/, '$1');
 
+/** 2026-12-22 → 22 Dec 2026 (anything else: ''). */
+export function releaseDate(date) {
+  const [, y, m, d] = /^(\d{4})-(\d\d)-(\d\d)/.exec(String(date ?? '')) ?? [];
+  return y ? `${Number(d)} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1]} ${y}` : '';
+}
+
+/** a, b and c */
+export const listed = (list) => (list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : String(list[0] ?? ''));
+
 export const pad = (n) => String(n).padStart(2, '0');
 
 /** A movie or show by its name, a season with its show's ("Far Meridian - Season 1"), an episode by its show. */

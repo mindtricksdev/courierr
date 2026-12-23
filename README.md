@@ -378,7 +378,7 @@ automation:
 
 Each message is exactly the data of a Home Assistant notify action: a title, a message, and the companion app's
 options (poster, buttons, colour). A few extras ride along, which the companion app ignores: `logbook`, and for a
-request that became available, `whatsapp_to` (the requester's Seerr email or name) and `whatsapp_message`. They're
+request that became available (and each new episode of a requested show), `whatsapp_to` (the requester's Seerr email or name) and `whatsapp_message`. They're
 there if you want to build more yourself, for example an automation that messages the person who asked through a
 WhatsApp integration.
 
@@ -387,10 +387,12 @@ Some examples (made-up titles):
 | When | Message on `arr/notify` | Notes | Event |
 |---|---|---|---|
 | A request is auto-approved in Seerr | **The Glass Orchard (2024) was requested**<br>Requested by Ana, approved automatically. | Seerr's poster, a "View" button to Seerr | `seerr/requested` |
+| A requested season is there | **Harbor Lights season 2 is now available**<br>Requested by Ana. It took 2 h 5 min. 3 episodes so far. | Once, when every episode released so far can be watched (or after 6 hours with nothing new, with how many are missing). Seerr's own "available", which comes only with the last episode, isn't sent on top. WhatsApp-ready text for the requester: `Harbor Lights season 2 is ready to watch (3 episodes so far)` | `seerr/available`, when the season is complete |
+| A new episode of it | **New episode of Harbor Lights**<br>Season 2, episode 4, "Salt Marsh", is ready to watch. Released 22 Dec 2026. | One message for several that arrive together. WhatsApp-ready text for the requester: the same sentence | `jellyfin/item_added` |
 | A request is available | **The Glass Orchard (2024) is now available**<br>Requested by Ana. It took 2 h 5 min. | Seerr's poster, "View" button; WhatsApp-ready text for the requester (`whatsapp_to`: their Seerr email, `whatsapp_message`: `"The Glass Orchard (2024)" is ready to watch`); a logbook entry. The time runs from the request to Radarr's or Sonarr's import | `seerr/available` |
 | A request failed | **The request for The Glass Orchard (2024) failed**<br>Radarr didn't take it. Request it again, or check Radarr. | Red | `seerr/failed` |
 | An issue was reported | **Ana reported an audio problem with The Glass Orchard (2024)**<br>"No sound in the last scene" | The text is the reporter's comment | `seerr/issue` |
-| Something new in Jellyfin | **The Glass Orchard (2024) was added to Jellyfin**<br>*its overview*<br><br>**New episode of Harbor Lights**<br>Season 2, episode 3, "The Tide", is ready to watch. | The poster from Jellyfin, a "View on IMDB" button. A new show once, not once per season and episode | `jellyfin/item_added` |
+| Something new in Jellyfin | **The Glass Orchard (2024) was added to Jellyfin**<br>*its overview*<br><br>**New episode of Harbor Lights**<br>Season 2, episode 3, "The Tide", is ready to watch. Released 15 Dec 2026. | The poster from Jellyfin, a "View on IMDB" button. A new show once, not once per season and episode | `jellyfin/item_added` |
 | Janitorr put it in Leaving Soon | **Harbor Lights season 2 is leaving soon**<br>Deleted in about 2 weeks unless someone watches it. To keep it, tag it janitorr_keep in Sonarr. | One per movie or show season | `jellyfin/leaving_soon` |
 | Someone plays something | **sam is watching Harbor Lights S02E03**<br>"The Tide" on Living Room TV.<br><br>**sam resumed …** / **sam finished …** | Low importance, the poster; one notification per user (the newest replaces the last). A TV that only gives its model number is named by its brand ("Philips TV"); the name you give it in Jellyfin → Dashboard → Devices wins. Resumed: within 6 h of stopping the same item. A stop alone sends nothing | `jellyfin/playback_started`, `..._resumed`, `..._stopped`, `..._finished` |
 | A failed login | **Failed Jellyfin sign-in as sam**<br>Wrong password from 203.0.113.7. If it wasn't sam, check who has access. | High importance, stays until dismissed; a logbook entry | `jellyfin/authentication_failure` |
