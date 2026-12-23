@@ -10,7 +10,7 @@
 import { readFileSync } from 'node:fs';
 import { saveJson } from './files.mjs';
 import { shortAvailable } from './seerr.mjs';
-import { took, person, poster, released, listed, numbered } from './text.mjs';
+import { took, person, poster, released, listed, numbered, withLink } from './text.mjs';
 
 /** Some episodes never come: a season is told with what's there once nothing arrived for this long. */
 const ENOUGH = 6 * 3600000;
@@ -75,6 +75,8 @@ export function requestedItems({ seerr, sonarrs, library, notify, log, publicUrl
     return { ready: have > 0 && !missing && have >= files, have, missing, more: list.some((e) => !e.hasFile && !out(e)) };
   }
 
+  /** A season's page in Jellyfin, or the show's when it has none. */
+  const seasonOf = (show, season) => library.all().find((r) => r.type === 'Season' && r.seriesId === show?.id && r.season === season) ?? show;
   const nameOf = (show, rec) => show?.name ?? rec.series ?? '';
   const dress = (show, uri, title) => ({ image: poster({ id: show?.id }, jellyfinUrl()), tag: `requested ${show?.id ?? ''}`, ...(uri ? { actions: [{ action: 'URI', title, uri }] } : {}) });
   /** Who asked: { to (their email or name in Seerr), name, created }. */
@@ -107,7 +109,7 @@ export function requestedItems({ seerr, sonarrs, library, notify, log, publicUrl
       group: 'jellyseerr',
       channel: 'Media requests',
       ...dress(show, base && show?.tmdb ? `${base}/tv/${show.tmdb}` : '', 'View'),
-      ...(who.to ? { whatsapp_to: who.to, whatsapp_message: `${seasons} ${several ? 'are' : 'is'} ready to watch${count ? ` (${count})` : ''}` } : {}),
+      ...(who.to ? { whatsapp_to: who.to, whatsapp_message: withLink(`${seasons} ${several ? 'are' : 'is'} ready to watch${count ? ` (${count})` : ''}`, several ? show : seasonOf(show, rec.season), jellyfinUrl()) } : {}),
     });
   }
 
@@ -142,7 +144,7 @@ export function requestedItems({ seerr, sonarrs, library, notify, log, publicUrl
       channel: 'Media requests',
       ...dress(it),
       ...(actions.length ? { actions } : {}),
-      ...(who.to ? { whatsapp_to: who.to, whatsapp_message: shortAvailable(title) } : {}),
+      ...(who.to ? { whatsapp_to: who.to, whatsapp_message: withLink(shortAvailable(title), it, jellyfinUrl()) } : {}),
     });
   }
 
@@ -176,7 +178,7 @@ export function requestedItems({ seerr, sonarrs, library, notify, log, publicUrl
       group: 'jellyfin',
       channel: 'Media library',
       ...dress(show, show?.imdb ? `https://www.imdb.com/title/${show.imdb}` : '', 'View on IMDB'),
-      ...(who.to ? { whatsapp_to: who.to, whatsapp_message: `${title}: ${text}` } : {}),
+      ...(who.to ? { whatsapp_to: who.to, whatsapp_message: withLink(`${title}: ${text}`, one ?? seasonOf(show, rec.season), jellyfinUrl()) } : {}),
     });
   }
 

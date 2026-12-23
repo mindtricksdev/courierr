@@ -83,6 +83,9 @@ export function poster(it, publicUrl) {
   return publicUrl && id ? `${publicUrl}/Items/${id}/Images/Primary?maxHeight=480` : '';
 }
 
+/** A text with where to watch it on its own line: the item's page on Jellyfin's public address, when both are known. */
+export const withLink = (text, it, publicUrl) => (publicUrl && it?.id ? `${text}\n${publicUrl}/web/#/details?id=${it.id}` : text);
+
 /** The item as events carry it. */
 export function eventItem(it, { ids = false } = {}) {
   return {

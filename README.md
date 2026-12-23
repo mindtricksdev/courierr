@@ -142,7 +142,7 @@ Names are `COURIERR__SECTION__KEY`:
 | `COURIERR__DOWNLOADCLIENT__URL` | Your download client: `transmission://user:password@transmission:9091` or `qbittorrent://user:password@qbittorrent:8080`. Not needed with Radarr's config folder mounted at `/radarr` (read-only). |
 | `COURIERR__MQTT__URL` | Your broker, for Home Assistant: `mqtt://user:password@192.168.1.10:1883`. |
 | `COURIERR__GENERAL__SEERRPUBLICURL` | Where a message's "View" button points, if Seerr doesn't know its own public address. |
-| `COURIERR__GENERAL__JELLYFINPUBLICURL` | Where posters in messages come from, if Seerr doesn't know Jellyfin's public address. |
+| `COURIERR__GENERAL__JELLYFINPUBLICURL` | Where posters in messages come from and the WhatsApp text's link points, if Seerr doesn't know Jellyfin's public address. |
 
 Write `@` in a password as `%40`. And for the container itself:
 
@@ -378,7 +378,7 @@ automation:
 
 Each message is exactly the data of a Home Assistant notify action: a title, a message, and the companion app's
 options (poster, buttons, colour). A few extras ride along, which the companion app ignores: `logbook`, and for a
-request that became available (and each new episode of a requested show), `whatsapp_to` (the requester's Seerr email or name) and `whatsapp_message`. They're
+request that became available (and each new episode of a requested show), `whatsapp_to` (the requester's Seerr email or name) and `whatsapp_message`, which ends with a link to the episode, season or movie in Jellyfin. They're
 there if you want to build more yourself, for example an automation that messages the person who asked through a
 WhatsApp integration.
 

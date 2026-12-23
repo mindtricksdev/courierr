@@ -1,7 +1,7 @@
 // Seerr's events, as its webhook sends them (the poller, seerr-poll.mjs, makes exactly those payloads): a request auto-approved, available (with how long it took, and WhatsApp to whoever
 // asked), failed, an issue reported. Each also sets the arr status sensor and is told as it is
 // (arr/event/seerr/<requested|available|failed|issue>).
-import { took, titleCase, person } from './text.mjs';
+import { took, titleCase, person, withLink } from './text.mjs';
 
 const HANDLED = ['MEDIA_AUTO_APPROVED', 'MEDIA_AVAILABLE', 'MEDIA_FAILED', 'ISSUE_CREATED'];
 const EVENT_NAMES = { MEDIA_AUTO_APPROVED: 'requested', MEDIA_AVAILABLE: 'available', MEDIA_FAILED: 'failed', ISSUE_CREATED: 'issue' };
@@ -32,9 +32,12 @@ export function seerrEvent(p) {
 
 /**
  * { seerr, radarr, sonarr (api.mjs), requested (requested.mjs: tells what was asked for itself, as it arrives), notify, event, setStatus, changed, log, publicUrl() (Seerr's public address: the
- *   "View" link), now }.
+ *   "View" link), library, jellyfinUrl() (where to watch it, in the WhatsApp text), now }.
  */
-export function seerrEvents({ seerr, radarr = null, sonarr = null, requested = null, notify, event = () => {}, setStatus = () => {}, changed = () => {}, log, publicUrl = () => '', now = () => Date.now() }) {
+export function seerrEvents({ seerr, radarr = null, sonarr = null, requested = null, notify, event = () => {}, setStatus = () => {}, changed = () => {}, log, publicUrl = () => '', library = null, jellyfinUrl = () => '', now = () => Date.now() }) {
+  /** The movie or show in Jellyfin. */
+  const inLibrary = (ev) => (ev.tmdb ? library?.all().find((r) => r.type === (ev.mediaType === 'tv' ? 'Series' : 'Movie') && !r.leaving && String(r.tmdb) === ev.tmdb) : null);
+
   async function handle(payload, { test = false } = {}) {
     const ev = seerrEvent(payload);
     const what = `seerr ${ev.type} "${ev.subject}"${test ? ' (test)' : ''}`;
@@ -68,7 +71,7 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, requested = n
         message: [name && `Requested by ${person(name)}.`, seconds > 0 && `It took ${timing}.`].filter(Boolean).join(' ') || 'Ready to watch.',
         ...look('mdi:check-circle', '#2196F3', 'jellyseerr_available'),
         // Home Assistant sends it on WhatsApp when it has a number for the requester (the numbers stay there)
-        ...(requester ? { whatsapp_to: requester, whatsapp_message: shortAvailable(ev.subject) } : {}),
+        ...(requester ? { whatsapp_to: requester, whatsapp_message: withLink(shortAvailable(ev.subject), inLibrary(ev), jellyfinUrl()) } : {}),
         logbook: logbook(`${titleCase(ev.mediaType)} '${ev.subject}' is now available. Fulfilled in ${timing}.`),
       };
       Object.assign(facts, { requester, took_seconds: seconds || undefined, took: timing });

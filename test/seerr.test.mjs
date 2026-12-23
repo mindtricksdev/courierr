@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setup } from './fakes.mjs';
+import { setup, jf } from './fakes.mjs';
 import { truncate } from '../src/seerr-poll.mjs';
 
 const ANA = { id: 2, email: 'ana@example.com', displayName: 'ana' };
@@ -257,6 +257,7 @@ const event = (type, extra = {}) => ({
 test('MEDIA_AVAILABLE → how long it took (request → Radarr import), who asked, WhatsApp to them, the status sensor', async () => {
   const twoHoursAgo = new Date(Date.now() - 2 * 3600 * 1000 - 5000).toISOString();
   const t = await setup({
+    jellyfin: { items: [jf.movie('m1', 'Ember Tide', 2021, 700101)] },
     seerr: (method, path) => (method === 'GET' && path === '/api/v1/movie/700101' ? [200, { mediaInfo: { requests: [{ id: 11, createdAt: '2020-01-01T00:00:00Z', requestedBy: { email: 'other@example.com' } }, { id: 12, createdAt: twoHoursAgo, requestedBy: { email: 'ana@example.com', displayName: 'Ana' } }] } }] : undefined),
     radarr: (method, path) => (path.startsWith('/api/v3/movie?tmdbId=700101') ? [200, [{ movieFile: { dateAdded: new Date(Date.parse(twoHoursAgo) + 85 * 60000).toISOString() } }]] : undefined),
   });
@@ -265,7 +266,7 @@ test('MEDIA_AVAILABLE → how long it took (request → Radarr import), who aske
     const [note] = t.notes();
     assert.equal(note.title, 'Ember Tide (2021) is now available');
     assert.equal(note.message, 'Requested by Ana. It took 1 hour 25 minutes.');
-    assert.deepEqual([note.whatsapp_to, note.whatsapp_message], ['ana@example.com', '"Ember Tide (2021)" is ready to watch']);
+    assert.deepEqual([note.whatsapp_to, note.whatsapp_message], ['ana@example.com', '"Ember Tide (2021)" is ready to watch\nhttps://watch.example/web/#/details?id=m1']);
     assert.deepEqual([note.icon, note.color, note.tag, note.group, note.image], ['mdi:check-circle', '#2196F3', 'jellyseerr_available', 'jellyseerr', 'https://image.tmdb.org/ember-tide.jpg']);
     assert.deepEqual(note.logbook, { name: 'Seerr', message: "Movie 'Ember Tide (2021)' is now available. Fulfilled in 1 hour 25 minutes.", entity_id: 'sensor.arr_status' });
     // On arr/notify exactly a notify action's data: Home Assistant passes it on as it is
@@ -281,7 +282,7 @@ test('MEDIA_AVAILABLE → how long it took (request → Radarr import), who aske
         image: 'https://image.tmdb.org/ember-tide.jpg',
         actions: [{ action: 'URI', title: 'View', uri: 'https://seerr.example/movie/700101' }],
         whatsapp_to: 'ana@example.com',
-        whatsapp_message: '"Ember Tide (2021)" is ready to watch',
+        whatsapp_message: '"Ember Tide (2021)" is ready to watch\nhttps://watch.example/web/#/details?id=m1',
         logbook: { name: 'Seerr', message: "Movie 'Ember Tide (2021)' is now available. Fulfilled in 1 hour 25 minutes.", entity_id: 'sensor.arr_status' },
       },
     });

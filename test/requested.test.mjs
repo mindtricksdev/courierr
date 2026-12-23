@@ -10,6 +10,8 @@ import { released } from '../src/text.mjs';
 
 const ANA = { id: 2, email: 'ana@example.com', displayName: 'Ana' };
 const HOUR = 3600000;
+/** Where to watch it: the last line of a WhatsApp text. */
+const at = (id) => `\nhttps://watch.example/web/#/details?id=${id}`;
 const day = (t) => new Date(t).toISOString().slice(0, 10);
 const copper = jf.series('s-copper', 'Copper Lane', 2026, { tvdb: 900201, tmdb: 800201 });
 const ep = (n, released, s = 1) => ({ ...jf.episode(`e${s}-${n}`, copper, s, n, `Part ${n}`), ...(released ? { PremiereDate: `${released}T00:00:00Z` } : {}) });
@@ -55,14 +57,14 @@ test('a show still airing: once when what is released is there, then each new ep
     assert.deepEqual(w.told(), [], 'the second is out and not here yet');
     w.sonarr[1][2].has = true;
     await w.come(ep(2));
-    assert.deepEqual(w.told(), [['Copper Lane season 1 is now available', 'Requested by Ana. It took 2 hours. 2 episodes so far.', 'Copper Lane season 1 is ready to watch (2 episodes so far)']]);
+    assert.deepEqual(w.told(), [['Copper Lane season 1 is now available', 'Requested by Ana. It took 2 hours. 2 episodes so far.', `Copper Lane season 1 is ready to watch (2 episodes so far)${at('s1')}`]]);
     assert.equal(w.t.notes()[0].whatsapp_to, 'ana@example.com');
     // Two hours before its release time, as it often is
     clock.at = next - 2 * HOUR;
     w.sonarr[1][3].has = true;
     await w.come({ ...ep(3, day(next)), Overview: 'Bees.' });
     const line = `S1E3 "Part 3" is ready to watch. Will be released in 2 hours.`;
-    assert.deepEqual(w.told().slice(1), [['New episode of Copper Lane', `${line}\nBees.`, `New episode of Copper Lane: ${line}`]]);
+    assert.deepEqual(w.told().slice(1), [['New episode of Copper Lane', `${line}\nBees.`, `New episode of Copper Lane: ${line}${at('e1-3')}`]]);
     assert.equal(w.t.notes()[1].whatsapp_to, 'ana@example.com');
     await w.available();
     assert.equal(w.told().length, 2, "Seerr's event says nothing new");
@@ -84,7 +86,7 @@ test('a whole season file by file, or two of them: one message', async () => {
     // (episodes 1 and 2 in one file: one item)
     await w.come(copper, ep(1));
     await w.come(ep(1, null, 2), ep(3, null, 2), { ...ep(3), Id: 'late' });
-    assert.deepEqual(w.told(), [['Copper Lane seasons 1 and 2 are now available', 'Requested by Ana. It took 2 hours.', 'Copper Lane seasons 1 and 2 are ready to watch']]);
+    assert.deepEqual(w.told(), [['Copper Lane seasons 1 and 2 are now available', 'Requested by Ana. It took 2 hours.', `Copper Lane seasons 1 and 2 are ready to watch${at('s-copper')}`]]);
   } finally {
     await w.t.stop();
   }
@@ -106,7 +108,7 @@ test('an episode that never comes: told with what is there after a while, or onc
     w.clock.at += 2 * HOUR;
     await w.t.app.requested.check();
     await w.t.app.requested.check();
-    assert.deepEqual(w.told().map(([, , said]) => said), ['Copper Lane season 1 is ready to watch (1 of 2 episodes)']);
+    assert.deepEqual(w.told().map(([, , said]) => said), [`Copper Lane season 1 is ready to watch (1 of 2 episodes)${at('s-copper')}`], 'no season of its own in Jellyfin: the show');
   } finally {
     await w.t.stop();
   }
@@ -115,7 +117,7 @@ test('an episode that never comes: told with what is there after a while, or onc
   try {
     await v.come(copper, ep(1));
     await v.available();
-    assert.deepEqual(v.told().map(([, , said]) => said), ['Copper Lane season 1 is ready to watch']);
+    assert.deepEqual(v.told().map(([, , said]) => said), [`Copper Lane season 1 is ready to watch${at('s-copper')}`]);
   } finally {
     await v.t.stop();
   }
@@ -129,7 +131,7 @@ test('a season followed since before: only its new episodes; several at once in 
   let w = await world({ ...old, items: [copper, ep(1), ep(2)] });
   try {
     await w.come(ep(3, a), ep(4, b));
-    assert.deepEqual(w.told().map(([title, , said]) => [title, said]), [['2 new episodes of Copper Lane', `2 new episodes of Copper Lane: S1E3 and S1E4 are ready to watch. Released 1 day ago and today.`]]);
+    assert.deepEqual(w.told().map(([title, , said]) => [title, said]), [['2 new episodes of Copper Lane', `2 new episodes of Copper Lane: S1E3 and S1E4 are ready to watch. Released 1 day ago and today.${at('s-copper')}`]]);
     const items = [...w.t.jellyfin.items];
     await w.t.stop();
     w = await world({ ...old, items });
@@ -176,7 +178,7 @@ test('a requested movie: one message, with who asked, its overview and both link
   try {
     await come(ember, jf.movie('m2', 'Quiet Valley', 2025, 700303));
     const [note, other] = t.notes();
-    assert.deepEqual([note.title, note.message, note.whatsapp_to, note.whatsapp_message], ['Ember Tide (2021) is now available', 'Requested by Ana. It took 2 hours.\nSand.', 'ana@example.com', '"Ember Tide (2021)" is ready to watch']);
+    assert.deepEqual([note.title, note.message, note.whatsapp_to, note.whatsapp_message], ['Ember Tide (2021) is now available', 'Requested by Ana. It took 2 hours.\nSand.', 'ana@example.com', `"Ember Tide (2021)" is ready to watch${at('m1')}`]);
     assert.deepEqual(note.actions.map((a) => a.title), ['View', 'View on IMDB']);
     assert.equal(other.title, 'Quiet Valley (2025) was added to Jellyfin', 'nobody asked for it');
     await t.app.seerr.handle({ notification_type: 'MEDIA_AVAILABLE', subject: 'Ember Tide (2021)', media: { media_type: 'movie', tmdbId: '700101' }, request: { request_id: '9' } });
