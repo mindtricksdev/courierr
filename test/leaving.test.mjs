@@ -9,7 +9,7 @@ import { setup, jf } from './fakes.mjs';
 const MIN = 60000;
 const at = (id) => `\nhttps://watch.example/web/#/details?id=${id}`;
 const noon = () => new Date().setHours(12, 0, 0, 0);
-const PEOPLE = { 1: { email: 'ana@example.com', jellyfinUserId: 'u-ana' }, 2: { displayName: 'sam', jellyfinUserId: 'u-sam' } };
+const PEOPLE = { 1: { email: 'ana@example.com', displayName: 'Ana', jellyfinUserId: 'u-ana' }, 2: { displayName: 'sam', jellyfinUserId: 'u-sam' } };
 
 const comet = jf.movie('m-comet', 'Glass Comet', 2024, 700301);
 const cometLeaving = jf.movie('ls-comet', 'Glass Comet', 2024, 700301, { path: '/data/leaving_soon/movies/media/Glass Comet (2024)/x.mkv' });
@@ -65,7 +65,7 @@ run('a movie: told once, and whoever asked for it is reminded', {}, async (w) =>
   await w.check(60);
   const [n, ...more] = w.told();
   assert.deepEqual(more, []);
-  assert.deepEqual([n.title, n.message], ['Glass Comet is leaving soon', 'Deleted in about 2 weeks unless someone watches it.']);
+  assert.deepEqual([n.title, n.message], ['Glass Comet is leaving soon', 'Deleted in about 2 weeks unless someone watches it. Requested by Ana, who gets a WhatsApp reminder.']);
   assert.equal(n.whatsapp_to, 'ana@example.com');
   assert.equal(n.whatsapp_message, `Glass Comet will be removed in about 2 weeks because nobody has watched it lately. Play it before then to keep it, or request it again later.${at('m-comet')}`);
 });
@@ -95,7 +95,10 @@ run('who watched it all, and what nobody asked for: the phones only', { movie: n
   w.t.jellyfin.watched['u-ana'] = Object.fromEntries([1, 2, 3, 4].map((n) => [`e${n}`, { Played: true }]));
   await w.leave(cometLeaving, ...showLeaving);
   await w.check(6);
-  assert.deepEqual(w.told().map((n) => [n.title, n.whatsapp_to]), [['2 titles are leaving soon', undefined]]);
+  assert.deepEqual(w.told().map((n) => [n.title, n.message, n.whatsapp_to]).sort(), [
+    ['Copper Lane season 1 is leaving soon', 'Deleted in about 2 weeks unless someone watches it. Requested by Ana, who has watched it.', undefined],
+    ['Glass Comet is leaving soon', 'Deleted in about 2 weeks unless someone watches it.', undefined],
+  ]);
 });
 
 run('stopped mid-episode: that one', {}, async (w) => {

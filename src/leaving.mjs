@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { saveJson } from './files.mjs';
 import { matchKeys } from './library.mjs';
-import { duration, listed, withLink, poster } from './text.mjs';
+import { duration, listed, person, withLink, poster } from './text.mjs';
 
 /** Janitorr's own default, 14 days ahead. */
 const AHEAD = duration(14 * 86400);
@@ -55,7 +55,7 @@ export function leavingSoon({ jellyfin, seerr, library, notify, log, jellyfinUrl
     return [...out.values()];
   }
 
-  /** Who asked for it: { to (their email or name in Seerr), user (their Jellyfin id) }, or null. */
+  /** Who asked for it: { to (their email or name in Seerr), name (as messages say it), user (their Jellyfin id) }, or null. */
   async function asker({ it, show }) {
     const tmdb = (show ?? it).tmdb;
     if (!tmdb) return null;
@@ -64,7 +64,7 @@ export function leavingSoon({ jellyfin, seerr, library, notify, log, jellyfinUrl
     if (!request) return null;
     const by = (await seerr.get(`/api/v1/request/${request.id}`))?.requestedBy ?? {};
     const to = by.email || by.displayName || by.username;
-    return to ? { to, user: by.jellyfinUserId ?? null } : null;
+    return to ? { to, name: person(by.displayName || by.username || to), user: by.jellyfinUserId ?? null } : null;
   }
 
   /** How far they are: { done, where: "you're on episode 4 of 10" or '' }. */
@@ -95,35 +95,39 @@ export function leavingSoon({ jellyfin, seerr, library, notify, log, jellyfinUrl
   }
 
   async function tell(list) {
+    // One message per person, and per whether they still have it to watch
     const groups = new Map();
     for (const x of list) {
-      let to = '';
-      let where = '';
+      let who = null;
+      let far = { done: false, where: '' };
       try {
-        const who = await asker(x);
-        const far = who && (await progress(x, who.user));
-        if (who && !far.done) ({ to } = who), ({ where } = far);
+        who = await asker(x);
+        if (who) far = await progress(x, who.user);
       } catch (error) {
         if (now() - state[x.key].since < GIVE_UP) throw error;
         log(`leaving soon: ${x.title}: couldn't tell who asked for it (${error.message})`);
+        who = null;
       }
-      groups.set(to, [...(groups.get(to) ?? []), { ...x, where }]);
+      const key = who ? `${who.to} ${far.done}` : '';
+      if (!groups.has(key)) groups.set(key, { who, done: far.done, mine: [] });
+      groups.get(key).mine.push({ ...x, where: far.where });
     }
     // Saved first: a crash mid-way never tells it twice
     for (const x of list) state[x.key].told = now();
     save();
-    for (const [to, mine] of groups) {
+    for (const { who, done, mine } of groups.values()) {
       const one = mine.length === 1 ? mine[0] : null;
+      const by = who ? ` Requested by ${who.name}, who ${done ? `has watched ${one ? 'it' : 'them'}` : 'gets a WhatsApp reminder'}.` : '';
       await notify({
         title: one ? `${one.title} is leaving soon` : `${mine.length} titles are leaving soon`,
-        message: one ? `Deleted in about ${AHEAD} unless someone watches it.` : `${listed(mine.map((x) => x.title))}. Deleted in about ${AHEAD} unless someone watches them.`,
+        message: `${one ? `Deleted in about ${AHEAD} unless someone watches it.` : `${listed(mine.map((x) => x.title))}. Deleted in about ${AHEAD} unless someone watches them.`}${by}`,
         icon: 'mdi:clock-alert-outline',
         color: '#FF9800',
         tag: `jellyfin_leaving ${mine.map((x) => x.key).join(' ')}`,
         group: 'jellyfin_leaving',
         channel: 'Media library',
         ...(one ? { image: poster(one.it, jellyfinUrl()) } : {}),
-        ...(to ? { whatsapp_to: to, whatsapp_message: reminder(mine) } : {}),
+        ...(who && !done ? { whatsapp_to: who.to, whatsapp_message: reminder(mine) } : {}),
       });
     }
   }
