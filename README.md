@@ -395,7 +395,7 @@ Some examples (made-up titles):
 | A request failed | **The request for The Glass Orchard (2024) failed**<br>Radarr didn't take it. Request it again, or check Radarr. | Red | `seerr/failed` |
 | An issue was reported | **Ana reported an audio problem with The Glass Orchard (2024)**<br>"No sound in the last scene" | The text is the reporter's comment | `seerr/issue` |
 | Something new in Jellyfin | **The Glass Orchard (2024) was added to Jellyfin**<br>*its overview*<br><br>**New episode of Harbor Lights**<br>S2E3 "The Tide" is ready to watch. Released 2 days ago. | The poster from Jellyfin, a "View on IMDB" button. A new show once, not once per season and episode | `jellyfin/item_added` |
-| Janitorr put it in Leaving Soon | **Harbor Lights season 2 is leaving soon**<br>Deleted in about 2 weeks unless someone watches it. | One per movie or show season. Janitorr does this for shows only when Sonarr keeps them in season folders | `jellyfin/leaving_soon` |
+| Janitorr put it in Leaving Soon | **Harbor Lights season 2 is leaving soon**<br>Deleted in about 2 weeks unless someone watches it. | Once per movie or show season, between 10:00 and 21:00; what comes together is one message. WhatsApp-ready text for whoever requested it, unless they've watched it all: "Harbor Lights season 2 will be removed in about 2 weeks because nobody has watched it lately. You're on episode 4 of 10. Play it before then to keep it, or request it again later." Janitorr does this for shows only when Sonarr keeps them in season folders | `jellyfin/leaving_soon` |
 | Someone plays something | **sam is watching Harbor Lights S02E03**<br>"The Tide" on Living Room TV.<br><br>**sam resumed …** / **sam finished …** | Low importance, the poster; one notification per user (the newest replaces the last). A TV that only gives its model number is named by its brand ("Philips TV"); the name you give it in Jellyfin → Dashboard → Devices wins. Resumed: within 6 hours of stopping the same item. A stop alone sends nothing | `jellyfin/playback_started`, `..._resumed`, `..._stopped`, `..._finished` |
 | A failed login | **Failed Jellyfin sign-in as sam**<br>Wrong password from 203.0.113.7. If it wasn't sam, check who has access. | High importance, stays until dismissed; a logbook entry | `jellyfin/authentication_failure` |
 | Subtitles that failed | **Subtitles for Harbor Lights S02E03 couldn't be downloaded**<br>OpenSubtitles didn't have them, or didn't answer. | | `jellyfin/subtitle_failure` |
@@ -483,7 +483,7 @@ Courierr leaves each app its own job:
 - **[Seerr](https://github.com/seerr-team/seerr)** (the successor of Jellyseerr and Overseerr): Courierr reads its
   requests and its settings.
 - **[Janitorr](https://github.com/Schaka/janitorr)** deletes what nobody watches. Courierr understands its Leaving Soon
-  copies, tells you what's leaving soon, and says when Janitorr removed something.
+  copies, tells you what's leaving soon, reminds whoever requested it to play it (WhatsApp), and says when Janitorr removed something.
 - **[Bazarr](https://www.bazarr.media)** downloads subtitles. Courierr uses its language profiles for the languages files keep
   and for Jellyfin's subtitles.
 - **[Unpackerr](https://github.com/Unpackerr/unpackerr)** and **[Recyclarr](https://github.com/recyclarr/recyclarr)**

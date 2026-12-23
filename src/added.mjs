@@ -1,8 +1,8 @@
-// What's new in Jellyfin's library (items.mjs hands it over, from the Webhook plugin's ItemAdded payloads): "X was added to Jellyfin" ("New episode of X"), or "X is leaving soon"
-// for a copy in Janitorr's Leaving Soon libraries. Told once per thing: a new show once (not each season and episode
+// What's new in Jellyfin's library (items.mjs hands it over, from the Webhook plugin's ItemAdded payloads): "X was added to Jellyfin" ("New episode of X").
+// A copy in Janitorr's Leaving Soon libraries is only an event here (its message: leaving.mjs). Told once per thing: a new show once (not each season and episode
 // with it), a new season of a show once, a new episode alone each; a show arriving in Leaving Soon once per season
 // (Janitorr lists seasons).
-import { itemTitle, watching, poster, eventItem, duration, numbered } from './text.mjs';
+import { watching, poster, eventItem, numbered } from './text.mjs';
 
 /** The items worth a message among those added (the rest came with them). */
 export function heads(added) {
@@ -39,25 +39,10 @@ export function announcer({ library, notify, event, log, requested = null, publi
       const full = { ...it, year: it.year ?? show?.year, overview: it.overview ?? '' };
       log(`jellyfin: ${it.type} "${watching(it)}" added${it.leaving ? ' (a Leaving Soon copy)' : ''}`);
       event('jellyfin', it.leaving ? 'leaving_soon' : 'item_added', { item: eventItem(it, { ids: true }) }, { test });
-      if (!theirs.has(it.id)) out.push(await notify(it.leaving ? leavingSoon(full) : available(full, show, publicUrl(), it.type === 'Episode' && it.seriesId ? await requested?.releasedText([it]) : ''), { test }));
+      if (!theirs.has(it.id) && !it.leaving) out.push(await notify(available(full, show, publicUrl(), it.type === 'Episode' && it.seriesId ? await requested?.releasedText([it]) : ''), { test }));
     }
     if (!test && list.some((r) => !r.leaving)) changed();
     return out;
-  };
-}
-
-function leavingSoon(it) {
-  const show = it.series || it.name;
-  const title = it.type === 'Movie' ? `${it.name} is leaving soon` : `${show}${it.season != null ? ` season ${it.season}` : ''} is leaving soon`;
-  return {
-    title,
-    message: `Deleted in about ${duration(14 * 86400)} unless someone watches it.`,
-    // One message per movie or show season (a later one replaces it instead of piling up)
-    icon: 'mdi:clock-alert-outline',
-    color: '#FF9800',
-    tag: `jellyfin_leaving ${itemTitle(it)} ${it.season ?? ''}`,
-    group: 'jellyfin_leaving',
-    channel: 'Media library',
   };
 }
 

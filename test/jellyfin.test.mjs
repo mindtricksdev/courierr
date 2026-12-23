@@ -138,27 +138,25 @@ test('failed login, subtitles that failed: their messages', async () => {
 
 // ---- added
 
-test('a new movie → added (overview, IMDB link, poster); a Leaving Soon copy → leaving soon', async () => {
+test('a new movie → added (overview, IMDB link, poster); a Leaving Soon copy → its event', async () => {
   const t = await setup({ jellyfin: { items: [meridian] } });
   try {
     t.jellyfin.items.push({ ...jf.movie('m-ember', 'Ember Tide', 2021, 700101, { imdb: 'tt0700101' }), RunTimeTicks: (2 * 3600 + 35 * 60) * TICKS, Overview: 'Sand.' });
     t.jellyfin.items.push(jf.movie('ls-spring', 'Second Spring', 2013, 700202, { path: '/data/leaving_soon/movies/media/Second Spring (2013)/Second Spring (2013).mkv' }));
     await t.rescan();
-    const [ember, about] = t.notes();
+    const [ember, ...more] = t.notes();
     assert.equal(ember.title, 'Ember Tide (2021) was added to Jellyfin');
     assert.equal(ember.message, 'Sand.');
     assert.deepEqual(ember.actions, [{ action: 'URI', title: 'View on IMDB', uri: 'https://www.imdb.com/title/tt0700101' }]);
     assert.equal(ember.image, 'https://watch.example/Items/m-ember/Images/Primary?maxHeight=480');
-    assert.equal(about.title, 'Second Spring is leaving soon');
-    assert.equal(about.message, 'Deleted in about 2 weeks unless someone watches it.');
-    assert.deepEqual([about.tag, about.group], ['jellyfin_leaving Second Spring ', 'jellyfin_leaving']);
+    assert.deepEqual(more, [], 'its message waits for the others (leaving.mjs)');
     assert.deepEqual(t.events().map((e) => e.topic), ['arr/event/jellyfin/item_added', 'arr/event/jellyfin/leaving_soon']);
   } finally {
     await t.stop();
   }
 });
 
-test('a new show is told once (not each season and episode); a new episode alone is told; a show in Leaving Soon once per season', async () => {
+test('a new show is told once (not each season and episode); a new episode alone is told; a show in Leaving Soon is an event per season', async () => {
   const t = await setup({ jellyfin: { items: [] } });
   try {
     const copper = jf.series('s-copper', 'Copper Lane', 2026, { tvdb: 900201 });
@@ -169,7 +167,8 @@ test('a new show is told once (not each season and episode); a new episode alone
     const ls = jf.series('ls-meridian', 'Far Meridian', 2004, { tvdb: 900301, path: '/data/leaving_soon/tv/media/Far Meridian (2004)' });
     t.jellyfin.items.push(ls, jf.season('ls-meridian-1', ls, 1), jf.season('ls-meridian-2', ls, 2), jf.episode('ls-e1', ls, 1, 1, 'Pilot', { path: '/data/leaving_soon/tv/media/Far Meridian (2004)/Season 01/x.mkv' }));
     await t.rescan();
-    assert.deepEqual(t.notes().map((n) => n.title), ['Copper Lane (2026) was added to Jellyfin', 'New episode of Copper Lane', 'Far Meridian season 1 is leaving soon', 'Far Meridian season 2 is leaving soon']);
+    assert.deepEqual(t.notes().map((n) => n.title), ['Copper Lane (2026) was added to Jellyfin', 'New episode of Copper Lane']);
+    assert.equal(t.events().filter((e) => e.topic.endsWith('/leaving_soon')).length, 2);
     assert.equal(t.notes()[1].message, 'S1E3 "Three" is ready to watch.');
   } finally {
     await t.stop();

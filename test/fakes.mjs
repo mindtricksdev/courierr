@@ -109,7 +109,9 @@ export async function fakeJellyfin({ key = 'jellyfin-key', items = [], folders =
     if (p === '/Library/VirtualFolders') return reply(200, j.folders);
     if (p === '/Items') {
       const ids = u.searchParams.get('Ids');
-      return reply(200, { Items: ids ? j.items.filter((i) => ids.split(',').includes(i.Id)) : j.items, TotalRecordCount: j.items.length });
+      const user = u.searchParams.get('userId');
+      const list = ids ? j.items.filter((i) => ids.split(',').includes(i.Id)) : j.items;
+      return reply(200, { Items: user ? list.map((i) => ({ ...i, UserData: j.watched?.[user]?.[i.Id] ?? {} })) : list, TotalRecordCount: j.items.length });
     }
     let m;
     if ((m = /^\/Items\/([^/]+)$/.exec(p))) {
