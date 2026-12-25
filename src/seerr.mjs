@@ -1,12 +1,12 @@
 // Seerr's events, as its webhook sends them (the poller, seerr-poll.mjs, makes exactly those payloads): a request auto-approved, available (with how long it took, and WhatsApp to whoever
 // asked), failed, an issue reported. Each also sets the arr status sensor and is told as it is
 // (arr/event/seerr/<requested|available|failed|issue>).
-import { took, fulfilled, homeRelease, firstRelease, titleCase, person, withLink } from './text.mjs';
+import { took, fulfilled, reminder, homeRelease, firstRelease, titleCase, person, withLink } from './text.mjs';
 
 const HANDLED = ['MEDIA_AUTO_APPROVED', 'MEDIA_AVAILABLE', 'MEDIA_FAILED', 'ISSUE_CREATED'];
 const EVENT_NAMES = { MEDIA_AUTO_APPROVED: 'requested', MEDIA_AVAILABLE: 'available', MEDIA_FAILED: 'failed', ISSUE_CREATED: 'issue' };
 
-/** The available message for a short channel (WhatsApp): one line, the title. */
+/** The available message for a short channel (WhatsApp): one line, the title (text.mjs's reminder() can follow). */
 export const shortAvailable = (title) => `"${title}" is ready to watch`;
 
 /** The fields Courierr reads, from either payload shape: Seerr's default (media.tmdbId) or a custom one (media.tmdb_id). */
@@ -64,14 +64,14 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, requested = n
       facts.requester = ev.email || ev.username;
     } else if (ev.type === 'MEDIA_AVAILABLE') {
       said = !test && !!(await requested?.finished(ev.requestId));
-      const { requester, name, seconds, story } = await fulfilment(ev);
+      const { requester, name, seconds, story, again } = await fulfilment(ev);
       const timing = took(seconds);
       note = {
         title: `${ev.subject} is now available`,
         message: story || 'Ready to watch.',
         ...look('mdi:check-circle', '#2196F3', 'jellyseerr_available'),
         // Home Assistant sends it on WhatsApp when it has a number for the requester (the numbers stay there)
-        ...(requester ? { whatsapp_to: requester, whatsapp_message: withLink(shortAvailable(ev.subject), inLibrary(ev), jellyfinUrl()) } : {}),
+        ...(requester ? { whatsapp_to: requester, whatsapp_message: withLink(shortAvailable(ev.subject) + again, inLibrary(ev), jellyfinUrl()) } : {}),
         logbook: logbook(`${titleCase(ev.mediaType)} '${ev.subject}' is now available. ${story}`.trim()),
       };
       Object.assign(facts, { requester, took_seconds: seconds || undefined, took: timing });
@@ -126,7 +126,7 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, requested = n
 
   /**
    * Who asked for it, and how long it took: from the request (the event's own, else the first) to its import. story: both
-   * in words.
+   * in words; again: for the requester, when they asked before its release (text.mjs's reminder()).
    */
   async function fulfilment(ev) {
     let requests = [];
@@ -142,11 +142,12 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, requested = n
     // How the message names them: their Seerr display name (the email only when that's all there is, said by its first part: person())
     const name = request?.requestedBy?.displayName || request?.requestedBy?.username || ev.username || requester;
     const created = request?.createdAt ? Date.parse(request.createdAt) : NaN;
-    if (Number.isNaN(created)) return { requester, name, seconds: 0, story: fulfilled({ name }) };
+    if (Number.isNaN(created)) return { requester, name, seconds: 0, story: fulfilled({ name }), again: '' };
     const { at, release } = await arrived(ev, created, (request.seasons ?? []).map((x) => x.seasonNumber));
     const end = at ?? now();
     const seconds = end > created ? Math.trunc((end - created) / 1000) : 0;
-    return { requester, name, seconds, story: fulfilled({ name, created, arrived: created + seconds * 1000, release }) };
+    const times = { created, arrived: created + seconds * 1000, release };
+    return { requester, name, seconds, story: fulfilled({ name, ...times }), again: reminder(times) };
   }
 
   return { handle };

@@ -10,7 +10,7 @@
 import { readFileSync } from 'node:fs';
 import { saveJson } from './files.mjs';
 import { shortAvailable } from './seerr.mjs';
-import { fulfilled, homeRelease, firstRelease, poster, released, listed, numbered, withLink } from './text.mjs';
+import { fulfilled, reminder, homeRelease, firstRelease, poster, released, listed, numbered, withLink } from './text.mjs';
 
 /** Some episodes never come: a season is told with what's there once nothing arrived for this long. */
 const ENOUGH = 6 * 3600000;
@@ -100,7 +100,8 @@ export function requestedItems({ seerr, radarrs = () => [], sonarrs, library, no
     const count = missing ? `${have} of ${have + missing} episodes` : looks.some((l) => l.more) ? `${have} episode${have > 1 ? 's' : ''} so far` : '';
     // Several: the first that came out (not known for one: for none)
     const release = looks.every((l) => l.release) ? { at: Math.min(...looks.map((l) => l.release.at)) } : null;
-    const story = fulfilled({ name: who.name, created: who.created, arrived: Math.max(...recs.map((r) => r.last)), release });
+    const times = { created: who.created, arrived: Math.max(...recs.map((r) => r.last)), release };
+    const story = fulfilled({ name: who.name, ...times });
     // Saved first: a crash mid-way never tells it twice
     for (const r of recs) r.told = now();
     save();
@@ -113,7 +114,7 @@ export function requestedItems({ seerr, radarrs = () => [], sonarrs, library, no
       group: 'jellyseerr',
       channel: 'Media requests',
       ...dress(show, base && show?.tmdb ? `${base}/tv/${show.tmdb}` : '', 'View'),
-      ...(who.to ? { whatsapp_to: who.to, whatsapp_message: withLink(`${seasons} ${several ? 'are' : 'is'} ready to watch${count ? ` (${count})` : ''}`, several ? show : seasonOf(show, rec.season), jellyfinUrl()) } : {}),
+      ...(who.to ? { whatsapp_to: who.to, whatsapp_message: withLink(`${seasons} ${several ? 'are' : 'is'} ready to watch${count ? ` (${count})` : ''}${reminder({ ...times, several })}`, several ? show : seasonOf(show, rec.season), jellyfinUrl()) } : {}),
     });
   }
 
@@ -142,7 +143,8 @@ export function requestedItems({ seerr, radarrs = () => [], sonarrs, library, no
   /** "The Glass Orchard (2024) is now available": a movie someone asked for. */
   async function tellMovie(it, request) {
     const who = await asker(request.id);
-    const story = fulfilled({ name: who.name, created: who.created, arrived: now(), release: await movieRelease(it.tmdb, who.created) });
+    const times = { created: who.created, arrived: now(), release: await movieRelease(it.tmdb, who.created) };
+    const story = fulfilled({ name: who.name, ...times });
     state[`${request.id}:movie`] = { request: request.id, last: now(), told: now() };
     save();
     const title = `${it.name}${it.year ? ` (${it.year})` : ''}`;
@@ -157,7 +159,7 @@ export function requestedItems({ seerr, radarrs = () => [], sonarrs, library, no
       channel: 'Media requests',
       ...dress(it),
       ...(actions.length ? { actions } : {}),
-      ...(who.to ? { whatsapp_to: who.to, whatsapp_message: withLink(shortAvailable(title), it, jellyfinUrl()) } : {}),
+      ...(who.to ? { whatsapp_to: who.to, whatsapp_message: withLink(shortAvailable(title) + reminder(times), it, jellyfinUrl()) } : {}),
     });
   }
 

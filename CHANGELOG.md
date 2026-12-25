@@ -3,6 +3,13 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.11.0] - 2026-12-25
+
+### Added
+- The WhatsApp text reminds whoever asked for something before it was released: "Harbor Lights season 2 is ready to
+  watch (3 episodes so far). You requested it 5 months ago, before it was released." (a movie: "before its home
+  release"). Anything else reads as before.
+
 ## [3.10.0] - 2026-12-25
 
 ### Changed
@@ -348,6 +355,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.11.0]: https://github.com/mindtricksdev/courierr/compare/v3.10.0...v3.11.0
 [3.10.0]: https://github.com/mindtricksdev/courierr/compare/v3.9.1...v3.10.0
 [3.9.1]: https://github.com/mindtricksdev/courierr/compare/v3.9.0...v3.9.1
 [3.9.0]: https://github.com/mindtricksdev/courierr/compare/v3.8.1...v3.9.0

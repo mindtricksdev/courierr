@@ -314,6 +314,7 @@ test('MEDIA_AVAILABLE, asked for before its release: from the release; a show on
     episodes = false;
     await show();
     assert.deepEqual(t.notes().map((n) => n.message), ['Requested by Ana 2 months before its home release. Ready 2 days after it came out.', 'Requested by Ana 3 weeks before release.', 'Requested by Ana. It took 2 months.']);
+    assert.deepEqual(t.notes().map((n) => n.whatsapp_message), ['"Ember Tide (2021)" is ready to watch. You requested it 2 months ago, before its home release.', '"Copper Lane (2026)" is ready to watch. You requested it 2 months ago, before it was released.', '"Copper Lane (2026)" is ready to watch']);
     assert.equal(t.notes()[1].logbook.message, "Tv 'Copper Lane (2026)' is now available. Requested by Ana 3 weeks before release.");
     assert.equal(t.events().find((e) => e.topic === 'arr/event/seerr/available').payload.took, '2 months', "the event's: from the request, as ever");
   } finally {

@@ -25,6 +25,30 @@ const DAY = 86400000;
 const span = (seconds) => duration(seconds < 3600 ? seconds : Math.round(seconds / 3600) * 3600);
 
 /**
+ * What was asked for before its release and waited for it: { before (how long before, ms), late (how long after it was
+ * there; negative: early) }; null for anything else. created, arrived, release: fulfilled()'s.
+ */
+function awaited({ created, arrived, release }) {
+  if (!release || release.later) return null;
+  // Only its day known: whole days
+  const point = (ms) => (release.at ? ms : Math.floor(ms / DAY) * DAY);
+  const out = release.at || Date.parse(String(release.date).slice(0, 10));
+  const before = out - point(created);
+  const late = point(arrived) - out;
+  return before > 0 && -late < point(arrived) - point(created) ? { before, late } : null;
+}
+
+/**
+ * For whoever asked, who may have forgotten by now: " You requested it 5 months ago, before it was released." after a
+ * sentence that's then closed (". You …"); '' when it wasn't asked for before its release. several: seasons.
+ */
+export function reminder({ created, arrived, release = null, several = false }) {
+  if (!awaited({ created, arrived, release })) return '';
+  const [it, was] = several ? ['them', 'they were'] : ['it', 'it was'];
+  return `. You requested ${it} ${span((arrived - created) / 1000)} ago, before ${release.what ?? `${was} released`}.`;
+}
+
+/**
  * Who asked for something and how long it took: "Requested by Ana. It took 2 hours 5 minutes." Asked for before it was
  * released, the wait was for that, so it's measured from there: "Requested by Ana 5 months before release. Ready 18 hours
  * early.", "… Ready 15 hours after it came out." (unless it arrived so early that it never waited for it).
@@ -37,15 +61,12 @@ export function fulfilled({ name, created, arrived, release = null }) {
   const by = name ? `Requested by ${person(name)}` : '';
   const say = (...parts) => parts.filter(Boolean).join(' ');
   if (release?.later) return by && `${by}.`;
-  // Only its day known: whole days
-  const point = (ms) => (release.at ? ms : Math.floor(ms / DAY) * DAY);
-  const out = release && (release.at || Date.parse(String(release.date).slice(0, 10)));
-  if (out && out > point(created)) {
-    const asked = `${by || 'Requested'} ${span((out - point(created)) / 1000)} before ${release.what ?? 'release'}.`;
-    const late = point(arrived) - out;
+  const waited = awaited({ created, arrived, release });
+  if (waited) {
+    const { before, late } = waited;
     const apart = span(Math.abs(late) / 1000);
     const ready = late < 0 ? `Ready ${apart} early.` : late || release.at ? `Ready ${apart} after it came out.` : 'Ready the day it came out.';
-    if (-late < point(arrived) - point(created)) return say(asked, !release.part && ready);
+    return say(`${by || 'Requested'} ${span(before / 1000)} before ${release.what ?? 'release'}.`, !release.part && ready);
   }
   const seconds = (arrived - created) / 1000;
   return say(by && `${by}.`, seconds > 0 && `It took ${took(seconds)}.`);
