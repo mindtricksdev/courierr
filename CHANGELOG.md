@@ -3,6 +3,12 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.11.1] - 2026-12-25
+
+### Changed
+- The WhatsApp text for something requested before it was released also says when that is: "Released 2 days ago. You
+  requested it 5 months ago.", "Will be released in 18 hours. …", and for a movie "Its home release was 2 days ago. …".
+
 ## [3.11.0] - 2026-12-25
 
 ### Added
@@ -355,6 +361,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.11.1]: https://github.com/mindtricksdev/courierr/compare/v3.11.0...v3.11.1
 [3.11.0]: https://github.com/mindtricksdev/courierr/compare/v3.10.0...v3.11.0
 [3.10.0]: https://github.com/mindtricksdev/courierr/compare/v3.9.1...v3.10.0
 [3.9.1]: https://github.com/mindtricksdev/courierr/compare/v3.9.0...v3.9.1

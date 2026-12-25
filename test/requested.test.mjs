@@ -166,13 +166,17 @@ test('asked for before its release: how long before, and how soon after it (or e
   assert.equal(said('2026-12-20T03:00:00Z', '2026-12-20T05:05:00Z', show), 'Requested by Ana. It took 2 hours 5 minutes.', 'there days before: it never waited for the release');
   assert.equal(said('2026-07-13T14:31:00Z', '2026-12-25T08:12:00Z', null), 'Requested by Ana. It took 5 months.', 'not known');
   assert.equal(said(undefined, '2026-12-25T08:12:00Z', show), 'Requested by Ana.');
-  const again = (created, arrived, release, several) => reminder({ created: Date.parse(created), arrived: Date.parse(arrived), release, several });
-  assert.equal(again('2026-07-13T14:31:00Z', '2026-12-25T08:12:00Z', show), '. You requested it 5 months ago, before it was released.');
-  assert.equal(again('2026-07-13T14:31:00Z', '2026-12-25T08:12:00Z', show, true), '. You requested them 5 months ago, before they were released.');
+  const again = (created, arrived, release, several) => reminder({ created: Date.parse(created), arrived: Date.parse(arrived), now: Date.parse(arrived), release, several });
+  assert.equal(again('2026-07-13T14:31:00Z', '2026-12-25T08:12:00Z', show), '. Will be released in 18 hours. You requested it 5 months ago.');
+  assert.equal(again('2026-11-21T14:31:00Z', '2026-12-26T17:12:00Z', show), '. Released 15 hours ago. You requested it 5 weeks ago.');
+  assert.equal(again('2026-07-13T14:31:00Z', '2026-12-28T05:12:00Z', { ...show, part: true }), '. You requested it 6 months ago, before it was released.', 'a whole season at once: when its first came out says little');
+  assert.equal(again('2026-07-13T14:31:00Z', '2026-12-25T08:12:00Z', show, true), '. Will be released in 18 hours. You requested them 5 months ago.');
   for (const [created, arrived, release] of [['2026-12-26T03:00:00Z', '2026-12-26T05:05:00Z', show], ['2026-12-20T03:00:00Z', '2026-12-20T05:05:00Z', show], ['2026-07-13T14:31:00Z', '2026-12-25T08:12:00Z', null], ['2026-07-13T14:31:00Z', '2026-12-25T08:12:00Z', { later: true }], [undefined, '2026-12-25T08:12:00Z', show]]) assert.equal(again(created, arrived, release), '');
   // A movie's: only its day
   const radarr = { inCinemas: '2026-09-16T00:00:00Z', physicalRelease: '2026-12-01T00:00:00Z', digitalRelease: '2026-11-03T00:00:00Z' };
   const movie = (created, arrived, dates = radarr) => said(created, arrived, homeRelease(dates, Date.parse(created)));
+  const home = (arrived) => again('2026-09-29T20:00:00Z', arrived, homeRelease(radarr, 0));
+  assert.deepEqual(['2026-11-02T12:14:00Z', '2026-11-03T12:14:00Z', '2026-11-05T12:14:00Z'].map(home), ['. Its home release is in 1 day. You requested it 5 weeks ago.', '. Its home release is today. You requested it 5 weeks ago.', '. Its home release was 2 days ago. You requested it 5 weeks ago.']);
   assert.equal(movie('2026-09-29T20:00:00Z', '2026-11-02T12:14:00Z'), 'Requested by Ana 5 weeks before its home release. Ready 1 day early.');
   assert.equal(movie('2026-09-29T20:00:00Z', '2026-11-03T12:14:00Z'), 'Requested by Ana 5 weeks before its home release. Ready the day it came out.');
   assert.equal(movie('2026-09-29T20:00:00Z', '2026-11-05T12:14:00Z'), 'Requested by Ana 5 weeks before its home release. Ready 2 days after it came out.');
@@ -188,7 +192,7 @@ test('a season asked for before its release: said from the release, on the phone
   w.sonarr[1] = { 1: { has: true, at: out }, 2: { has: true, at: out + HOUR }, 3: { at: out + 240 * HOUR } };
   try {
     await w.come(copper, jf.season('s1', copper, 1), ep(1), ep(2));
-    assert.deepEqual(w.told(), [['Copper Lane season 1 is now available', 'Requested by Ana 5 months before release. Ready 18 hours early. 2 episodes so far.', `Copper Lane season 1 is ready to watch (2 episodes so far). You requested it 5 months ago, before it was released.${at('s1')}`]]);
+    assert.deepEqual(w.told(), [['Copper Lane season 1 is now available', 'Requested by Ana 5 months before release. Ready 18 hours early. 2 episodes so far.', `Copper Lane season 1 is ready to watch (2 episodes so far). Will be released in 18 hours. You requested it 5 months ago.${at('s1')}`]]);
   } finally {
     await w.t.stop();
   }
@@ -229,7 +233,7 @@ test('a requested movie: one message, with who asked, its overview and both link
     assert.equal(t.notes().filter((n) => /^Ember Tide .*(available|added)/.test(n.title)).length, 1);
     await come(jf.movie('m4', 'Slow Harvest', 2026, 700104));
     assert.equal(t.notes().at(-1).message, 'Requested by Ana 5 weeks before its home release. Ready the day it came out.');
-    assert.equal(t.notes().at(-1).whatsapp_message, `"Slow Harvest (2026)" is ready to watch. You requested it 5 weeks ago, before its home release.${at('m4')}`);
+    assert.equal(t.notes().at(-1).whatsapp_message, `"Slow Harvest (2026)" is ready to watch. Its home release is today. You requested it 5 weeks ago.${at('m4')}`);
     // Seerr doesn't answer: told as any other, never lost
     up = false;
     await come(jf.movie('m3', 'Paper Moon Bay', 2026, 700102));

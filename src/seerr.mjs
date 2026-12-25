@@ -147,7 +147,7 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, requested = n
     const end = at ?? now();
     const seconds = end > created ? Math.trunc((end - created) / 1000) : 0;
     const times = { created, arrived: created + seconds * 1000, release };
-    return { requester, name, seconds, story: fulfilled({ name, ...times }), again: reminder(times) };
+    return { requester, name, seconds, story: fulfilled({ name, ...times }), again: reminder({ ...times, now: now() }) };
   }
 
   return { handle };

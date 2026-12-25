@@ -21,6 +21,7 @@ export const person = (name) => String(name ?? '').replace(/(.)@.*$/, '$1');
 export const listed = (list) => (list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : String(list[0] ?? ''));
 
 const DAY = 86400000;
+const dayOf = (ms) => Math.floor(ms / DAY) * DAY;
 /** Seconds in words, in whole hours from an hour up: how far something is from its release. */
 const span = (seconds) => duration(seconds < 3600 ? seconds : Math.round(seconds / 3600) * 3600);
 
@@ -31,7 +32,7 @@ const span = (seconds) => duration(seconds < 3600 ? seconds : Math.round(seconds
 function awaited({ created, arrived, release }) {
   if (!release || release.later) return null;
   // Only its day known: whole days
-  const point = (ms) => (release.at ? ms : Math.floor(ms / DAY) * DAY);
+  const point = (ms) => (release.at ? ms : dayOf(ms));
   const out = release.at || Date.parse(String(release.date).slice(0, 10));
   const before = out - point(created);
   const late = point(arrived) - out;
@@ -39,13 +40,23 @@ function awaited({ created, arrived, release }) {
 }
 
 /**
- * For whoever asked, who may have forgotten by now: " You requested it 5 months ago, before it was released." after a
- * sentence that's then closed (". You …"); '' when it wasn't asked for before its release. several: seasons.
+ * For whoever asked for something before its release, after "… is ready to watch" (so it starts by closing that): when it
+ * came out, and when they asked, which they may have forgotten: ". Released 2 days ago. You requested it 5 months ago.",
+ * ". Will be released in 18 hours. …", a movie's ". Its home release was 2 days ago. …"; '' for anything else.
+ * created, arrived, release: fulfilled()'s; now: ms; several: seasons.
  */
-export function reminder({ created, arrived, release = null, several = false }) {
+export function reminder({ created, arrived, now, release = null, several = false }) {
   if (!awaited({ created, arrived, release })) return '';
-  const [it, was] = several ? ['them', 'they were'] : ['it', 'it was'];
-  return `. You requested ${it} ${span((arrived - created) / 1000)} ago, before ${release.what ?? `${was} released`}.`;
+  const asked = `You requested ${several ? 'them' : 'it'} ${span((now - created) / 1000)} ago`;
+  // (only its first part came out then: when says nothing about the rest)
+  if (release.part) return `. ${asked}, before it was released.`;
+  return `. ${release.date ? homeText(release.date, now) : released([release], now)} ${asked}.`;
+}
+
+/** When a movie's home release is, in whole days. */
+function homeText(date, now) {
+  const left = (Date.parse(String(date).slice(0, 10)) - dayOf(now)) / 1000;
+  return `Its home release ${left > 0 ? `is in ${span(left)}` : left ? `was ${span(-left)} ago` : 'is today'}.`;
 }
 
 /**

@@ -114,7 +114,7 @@ export function requestedItems({ seerr, radarrs = () => [], sonarrs, library, no
       group: 'jellyseerr',
       channel: 'Media requests',
       ...dress(show, base && show?.tmdb ? `${base}/tv/${show.tmdb}` : '', 'View'),
-      ...(who.to ? { whatsapp_to: who.to, whatsapp_message: withLink(`${seasons} ${several ? 'are' : 'is'} ready to watch${count ? ` (${count})` : ''}${reminder({ ...times, several })}`, several ? show : seasonOf(show, rec.season), jellyfinUrl()) } : {}),
+      ...(who.to ? { whatsapp_to: who.to, whatsapp_message: withLink(`${seasons} ${several ? 'are' : 'is'} ready to watch${count ? ` (${count})` : ''}${reminder({ ...times, now: now(), several })}`, several ? show : seasonOf(show, rec.season), jellyfinUrl()) } : {}),
     });
   }
 
@@ -159,7 +159,7 @@ export function requestedItems({ seerr, radarrs = () => [], sonarrs, library, no
       channel: 'Media requests',
       ...dress(it),
       ...(actions.length ? { actions } : {}),
-      ...(who.to ? { whatsapp_to: who.to, whatsapp_message: withLink(shortAvailable(title) + reminder(times), it, jellyfinUrl()) } : {}),
+      ...(who.to ? { whatsapp_to: who.to, whatsapp_message: withLink(shortAvailable(title) + reminder({ ...times, now: now() }), it, jellyfinUrl()) } : {}),
     });
   }
 
