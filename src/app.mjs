@@ -94,7 +94,7 @@ export function courierr(cfg, { mqtt: fixedMqtt = null, mqttConnect = null, sett
     },
     onRemoved: (records) => removedItems.hold(records),
   });
-  const requested = requestedItems({ seerr: svc.seerr, sonarrs: svc.sonarrs, library, notify, log, publicUrl: seerrPublic, jellyfinUrl: jellyfinPublic, file: file('requested.json'), now });
+  const requested = requestedItems({ seerr: svc.seerr, radarrs: svc.radarrs, sonarrs: svc.sonarrs, library, notify, log, publicUrl: seerrPublic, jellyfinUrl: jellyfinPublic, file: file('requested.json'), now });
   const leaving = leavingSoon({ jellyfin: svc.jellyfin, seerr: svc.seerr, library, notify, log, jellyfinUrl: jellyfinPublic, file: file('leaving.json'), now });
   const announce = announcer({ library, requested, notify, event, log, publicUrl: jellyfinPublic, changed: () => sensors.soon() });
   removedItems = deletions({ radarrs: svc.radarrs, sonarrs: svc.sonarrs, seerr: svc.seerr, janitorr: janitorrLog(cfg.janitorrLogs, now), library, notify, event, log, cleanup: () => feature('cleanupOnDelete'), dryRun: () => feature('cleanupDryRun'), settleMs: cfg.settleMs, changed: () => sensors.soon(), now, ...(sleep ? { sleep } : {}), ...(commandPollMs ? { commandPollMs } : {}), file: file('deletions.json') });

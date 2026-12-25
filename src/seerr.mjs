@@ -1,7 +1,7 @@
 // Seerr's events, as its webhook sends them (the poller, seerr-poll.mjs, makes exactly those payloads): a request auto-approved, available (with how long it took, and WhatsApp to whoever
 // asked), failed, an issue reported. Each also sets the arr status sensor and is told as it is
 // (arr/event/seerr/<requested|available|failed|issue>).
-import { took, titleCase, person, withLink } from './text.mjs';
+import { took, fulfilled, homeRelease, firstRelease, titleCase, person, withLink } from './text.mjs';
 
 const HANDLED = ['MEDIA_AUTO_APPROVED', 'MEDIA_AVAILABLE', 'MEDIA_FAILED', 'ISSUE_CREATED'];
 const EVENT_NAMES = { MEDIA_AUTO_APPROVED: 'requested', MEDIA_AVAILABLE: 'available', MEDIA_FAILED: 'failed', ISSUE_CREATED: 'issue' };
@@ -64,15 +64,15 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, requested = n
       facts.requester = ev.email || ev.username;
     } else if (ev.type === 'MEDIA_AVAILABLE') {
       said = !test && !!(await requested?.finished(ev.requestId));
-      const { requester, name, seconds } = await fulfilment(ev);
+      const { requester, name, seconds, story } = await fulfilment(ev);
       const timing = took(seconds);
       note = {
         title: `${ev.subject} is now available`,
-        message: [name && `Requested by ${person(name)}.`, seconds > 0 && `It took ${timing}.`].filter(Boolean).join(' ') || 'Ready to watch.',
+        message: story || 'Ready to watch.',
         ...look('mdi:check-circle', '#2196F3', 'jellyseerr_available'),
         // Home Assistant sends it on WhatsApp when it has a number for the requester (the numbers stay there)
         ...(requester ? { whatsapp_to: requester, whatsapp_message: withLink(shortAvailable(ev.subject), inLibrary(ev), jellyfinUrl()) } : {}),
-        logbook: logbook(`${titleCase(ev.mediaType)} '${ev.subject}' is now available. Fulfilled in ${timing}.`),
+        logbook: logbook(`${titleCase(ev.mediaType)} '${ev.subject}' is now available. ${story}`.trim()),
       };
       Object.assign(facts, { requester, took_seconds: seconds || undefined, took: timing });
     } else if (ev.type === 'MEDIA_FAILED') {
@@ -99,26 +99,35 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, requested = n
     return said ? null : notify(note, { test });
   }
 
-  /** When it really arrived: Radarr's or Sonarr's import of its file (the newest episode file, for a show). */
-  async function arrived(ev, since) {
+  /**
+   * { at: when it really arrived (Radarr's or Sonarr's import of its file; the newest episode file, for a show), or null,
+   *   release: when it, or the first of the seasons asked for, came out (text.mjs's fulfilled()) }.
+   */
+  async function arrived(ev, since, seasons) {
     try {
       if (ev.mediaType === 'movie' && radarr && ev.tmdb) {
         const [movie] = (await radarr.get(`/api/v3/movie?tmdbId=${encodeURIComponent(ev.tmdb)}`)) ?? [];
-        return movie?.movieFile?.dateAdded ? Date.parse(movie.movieFile.dateAdded) : null;
+        return { at: movie?.movieFile?.dateAdded ? Date.parse(movie.movieFile.dateAdded) : null, release: homeRelease(movie, since) };
       }
       if (ev.mediaType === 'tv' && sonarr && ev.tvdb) {
         const [series] = (await sonarr.get(`/api/v3/series?tvdbId=${encodeURIComponent(ev.tvdb)}`)) ?? [];
-        if (!series) return null;
+        if (!series) return { at: null, release: null };
         const added = ((await sonarr.get(`/api/v3/episodefile?seriesId=${series.id}`)) ?? []).map((f) => Date.parse(f.dateAdded)).filter((t) => t >= since);
-        return added.length ? Math.max(...added) : null;
+        const all = (await sonarr.get(`/api/v3/episode?seriesId=${series.id}`).catch(() => [])) ?? [];
+        const first = firstRelease(all.filter((e) => seasons.includes(e.seasonNumber)));
+        // (told with the season's last episode: how long after its first says nothing)
+        return { at: added.length ? Math.max(...added) : null, release: first && { ...first, part: true } };
       }
     } catch (error) {
       log(`seerr: couldn't ask when "${ev.subject}" arrived (${error.message}): counted until now`);
     }
-    return null;
+    return { at: null, release: null };
   }
 
-  /** Who asked for it, and how long it took: from the request (the event's own, else the first) to its import. */
+  /**
+   * Who asked for it, and how long it took: from the request (the event's own, else the first) to its import. story: both
+   * in words.
+   */
   async function fulfilment(ev) {
     let requests = [];
     if (ev.tmdb && (ev.mediaType === 'movie' || ev.mediaType === 'tv')) {
@@ -133,9 +142,11 @@ export function seerrEvents({ seerr, radarr = null, sonarr = null, requested = n
     // How the message names them: their Seerr display name (the email only when that's all there is, said by its first part: person())
     const name = request?.requestedBy?.displayName || request?.requestedBy?.username || ev.username || requester;
     const created = request?.createdAt ? Date.parse(request.createdAt) : NaN;
-    if (Number.isNaN(created)) return { requester, name, seconds: 0 };
-    const end = (await arrived(ev, created)) ?? now();
-    return { requester, name, seconds: end > created ? Math.trunc((end - created) / 1000) : 0 };
+    if (Number.isNaN(created)) return { requester, name, seconds: 0, story: fulfilled({ name }) };
+    const { at, release } = await arrived(ev, created, (request.seasons ?? []).map((x) => x.seasonNumber));
+    const end = at ?? now();
+    const seconds = end > created ? Math.trunc((end - created) / 1000) : 0;
+    return { requester, name, seconds, story: fulfilled({ name, created, arrived: created + seconds * 1000, release }) };
   }
 
   return { handle };

@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setup, jf } from './fakes.mjs';
-import { released } from '../src/text.mjs';
+import { released, fulfilled, homeRelease } from '../src/text.mjs';
 
 const ANA = { id: 2, email: 'ana@example.com', displayName: 'Ana' };
 const HOUR = 3600000;
@@ -156,15 +156,53 @@ test('when it was released, always from now', () => {
   assert.equal(said(['2026-12-23T05:00:00Z'], ['2026-12-18T05:00:00Z'], ['2026-12-23T05:00:00Z']), 'Released 5 days ago and 2 hours ago.');
 });
 
+test('asked for before its release: how long before, and how soon after it (or early) it was ready', () => {
+  const said = (created, arrived, release, name = 'Ana') => fulfilled({ name, created: Date.parse(created), arrived: Date.parse(arrived), release });
+  const show = { at: Date.parse('2026-12-26T02:00:00Z') };
+  assert.equal(said('2026-07-13T14:31:00Z', '2026-12-25T08:12:00Z', show), 'Requested by Ana 5 months before release. Ready 18 hours early.');
+  assert.equal(said('2026-11-21T14:31:00Z', '2026-12-26T17:12:00Z', show), 'Requested by Ana 5 weeks before release. Ready 15 hours after it came out.');
+  assert.equal(said('2026-12-25T20:00:00Z', '2026-12-26T02:40:00Z', show, ''), 'Requested 6 hours before release. Ready 40 minutes after it came out.');
+  assert.equal(said('2026-12-26T03:00:00Z', '2026-12-26T05:05:00Z', show), 'Requested by Ana. It took 2 hours 5 minutes.', 'out already');
+  assert.equal(said('2026-12-20T03:00:00Z', '2026-12-20T05:05:00Z', show), 'Requested by Ana. It took 2 hours 5 minutes.', 'there days before: it never waited for the release');
+  assert.equal(said('2026-07-13T14:31:00Z', '2026-12-25T08:12:00Z', null), 'Requested by Ana. It took 5 months.', 'not known');
+  assert.equal(said(undefined, '2026-12-25T08:12:00Z', show), 'Requested by Ana.');
+  // A movie's: only its day
+  const radarr = { inCinemas: '2026-09-16T00:00:00Z', physicalRelease: '2026-12-01T00:00:00Z', digitalRelease: '2026-11-03T00:00:00Z' };
+  const movie = (created, arrived, dates = radarr) => said(created, arrived, homeRelease(dates, Date.parse(created)));
+  assert.equal(movie('2026-09-29T20:00:00Z', '2026-11-02T12:14:00Z'), 'Requested by Ana 5 weeks before its home release. Ready 1 day early.');
+  assert.equal(movie('2026-09-29T20:00:00Z', '2026-11-03T12:14:00Z'), 'Requested by Ana 5 weeks before its home release. Ready the day it came out.');
+  assert.equal(movie('2026-09-29T20:00:00Z', '2026-11-05T12:14:00Z'), 'Requested by Ana 5 weeks before its home release. Ready 2 days after it came out.');
+  assert.equal(movie('2026-11-03T08:00:00Z', '2026-11-03T10:00:00Z'), 'Requested by Ana. It took 2 hours.', 'asked for that day');
+  assert.equal(movie('2026-08-01T08:00:00Z', '2026-11-03T10:00:00Z', { inCinemas: radarr.inCinemas }), 'Requested by Ana.', 'not even in cinemas then, its home release not known');
+  assert.equal(movie('2026-10-01T08:00:00Z', '2026-10-01T10:00:00Z', { inCinemas: radarr.inCinemas }), 'Requested by Ana. It took 2 hours.');
+  assert.equal(movie('2026-10-01T08:00:00Z', '2026-10-01T10:00:00Z', undefined), 'Requested by Ana. It took 2 hours.', 'no Radarr has it');
+});
+
+test('a season asked for before its release: said from the release, on the phones; WhatsApp stays as it was', async () => {
+  const w = await world({ created: Date.now() - 164 * 24 * HOUR });
+  const out = w.clock.at + 18 * HOUR;
+  w.sonarr[1] = { 1: { has: true, at: out }, 2: { has: true, at: out + HOUR }, 3: { at: out + 240 * HOUR } };
+  try {
+    await w.come(copper, jf.season('s1', copper, 1), ep(1), ep(2));
+    assert.deepEqual(w.told(), [['Copper Lane season 1 is now available', 'Requested by Ana 5 months before release. Ready 18 hours early. 2 episodes so far.', `Copper Lane season 1 is ready to watch (2 episodes so far)${at('s1')}`]]);
+  } finally {
+    await w.t.stop();
+  }
+});
+
 test('a requested movie: one message, with who asked, its overview and both links; a better copy or Seerr later says nothing', async () => {
   const request = { id: 9, status: 2, type: 'movie', createdAt: new Date(Date.now() - 2 * HOUR).toISOString(), updatedAt: new Date().toISOString(), requestedBy: ANA };
   let up = true;
+  const early = { ...request, id: 10, createdAt: new Date(Date.now() - 35 * 24 * HOUR).toISOString() };
   const t = await setup({
+    radarr: (method, path) => (path.startsWith('/api/v3/movie?tmdbId=700104') ? [200, [{ digitalRelease: `${day(Date.now())}T00:00:00Z` }]] : undefined),
     seerr: (method, path) => {
       const p = path.split('?')[0];
       if (p === '/api/v1/request' || p === '/api/v1/issue') return [200, { results: [] }];
       if (!up) return [500, {}];
       if (p === '/api/v1/request/9') return [200, request];
+      if (p === '/api/v1/request/10') return [200, early];
+      if (p === '/api/v1/movie/700104') return [200, { mediaInfo: { requests: [{ ...early, requestedBy: { id: 2 } }] } }];
       if (p === '/api/v1/movie/700101' || p === '/api/v1/movie/700102') return [200, { mediaInfo: { requests: [{ ...request, requestedBy: { id: 2 } }] } }];
       if (p.startsWith('/api/v1/movie/')) return [200, {}];
     },
@@ -185,6 +223,8 @@ test('a requested movie: one message, with who asked, its overview and both link
     t.jellyfin.items.splice(0, 1);
     await come({ ...ember, Id: 'm1b' });
     assert.equal(t.notes().filter((n) => /^Ember Tide .*(available|added)/.test(n.title)).length, 1);
+    await come(jf.movie('m4', 'Slow Harvest', 2026, 700104));
+    assert.equal(t.notes().at(-1).message, 'Requested by Ana 5 weeks before its home release. Ready the day it came out.');
     // Seerr doesn't answer: told as any other, never lost
     up = false;
     await come(jf.movie('m3', 'Paper Moon Bay', 2026, 700102));

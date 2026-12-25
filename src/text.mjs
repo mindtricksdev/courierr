@@ -20,6 +20,50 @@ export const person = (name) => String(name ?? '').replace(/(.)@.*$/, '$1');
 /** a, b and c */
 export const listed = (list) => (list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : String(list[0] ?? ''));
 
+const DAY = 86400000;
+/** Seconds in words, in whole hours from an hour up: how far something is from its release. */
+const span = (seconds) => duration(seconds < 3600 ? seconds : Math.round(seconds / 3600) * 3600);
+
+/**
+ * Who asked for something and how long it took: "Requested by Ana. It took 2 hours 5 minutes." Asked for before it was
+ * released, the wait was for that, so it's measured from there: "Requested by Ana 5 months before release. Ready 18 hours
+ * early.", "… Ready 15 hours after it came out." (unless it arrived so early that it never waited for it).
+ *
+ * created, arrived: ms. release: null when not known, { at } (its moment, ms) or { date } (its day, when that's all
+ * that's known), with `what` ("its home release") and `part` (only the first part of what arrived came out then: how
+ * long after isn't said); or { later: true }: not out yet when asked for, and since when isn't known (no timing then).
+ */
+export function fulfilled({ name, created, arrived, release = null }) {
+  const by = name ? `Requested by ${person(name)}` : '';
+  const say = (...parts) => parts.filter(Boolean).join(' ');
+  if (release?.later) return by && `${by}.`;
+  // Only its day known: whole days
+  const point = (ms) => (release.at ? ms : Math.floor(ms / DAY) * DAY);
+  const out = release && (release.at || Date.parse(String(release.date).slice(0, 10)));
+  if (out && out > point(created)) {
+    const asked = `${by || 'Requested'} ${span((out - point(created)) / 1000)} before ${release.what ?? 'release'}.`;
+    const late = point(arrived) - out;
+    const apart = span(Math.abs(late) / 1000);
+    const ready = late < 0 ? `Ready ${apart} early.` : late || release.at ? `Ready ${apart} after it came out.` : 'Ready the day it came out.';
+    if (-late < point(arrived) - point(created)) return say(asked, !release.part && ready);
+  }
+  const seconds = (arrived - created) / 1000;
+  return say(by && `${by}.`, seconds > 0 && `It took ${took(seconds)}.`);
+}
+
+/** When a movie can be had at home (its digital or disc release, whichever is first), from Radarr's record of it, for fulfilled(). */
+export function homeRelease(movie, created) {
+  const [date] = [movie?.digitalRelease, movie?.physicalRelease].filter(Boolean).sort();
+  if (date) return { date, what: 'its home release' };
+  return Date.parse(movie?.inCinemas) > created ? { later: true } : null;
+}
+
+/** When a season (or the first of several) came out: its first episode's release, from Sonarr's episodes, for fulfilled(). */
+export function firstRelease(episodes) {
+  const at = Math.min(...episodes.map((e) => Date.parse(e.airDateUtc)).filter(Boolean));
+  return Number.isFinite(at) ? { at } : null;
+}
+
 /**
  * When what arrived was released, from now: list of { at (its moment, ms: Sonarr's), date (its day, when that's all that's
  * known) } → "Released 2 hours ago.", "Released 3 weeks ago.", "Will be released in 2 hours."; each once; '' when nothing is known.
@@ -31,12 +75,10 @@ export function released(list, now) {
     // Only its day known: whole days
     const left = at ? (at - now) / 1000 : (Date.parse(String(date).slice(0, 10)) - Date.parse(new Date(now).toISOString().slice(0, 10))) / 1000;
     if (Number.isNaN(left)) continue;
-    const s = Math.abs(left);
-    // (whole hours: minutes only under one)
-    const span = duration(s < 3600 ? s : Math.round(s / 3600) * 3600);
+    const apart = span(Math.abs(left));
     if (!at && !left) past.add('today');
-    else if (left > 0) next.add(`in ${span}`);
-    else past.add(`${span} ago`);
+    else if (left > 0) next.add(`in ${apart}`);
+    else past.add(`${apart} ago`);
   }
   return [past.size && `Released ${listed([...past])}.`, next.size && `Will be released ${listed([...next])}.`].filter(Boolean).join(' ');
 }

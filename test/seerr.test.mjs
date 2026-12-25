@@ -268,7 +268,7 @@ test('MEDIA_AVAILABLE → how long it took (request → Radarr import), who aske
     assert.equal(note.message, 'Requested by Ana. It took 1 hour 25 minutes.');
     assert.deepEqual([note.whatsapp_to, note.whatsapp_message], ['ana@example.com', '"Ember Tide (2021)" is ready to watch\nhttps://watch.example/web/#/details?id=m1']);
     assert.deepEqual([note.icon, note.color, note.tag, note.group, note.image], ['mdi:check-circle', '#2196F3', 'jellyseerr_available', 'jellyseerr', 'https://image.tmdb.org/ember-tide.jpg']);
-    assert.deepEqual(note.logbook, { name: 'Seerr', message: "Movie 'Ember Tide (2021)' is now available. Fulfilled in 1 hour 25 minutes.", entity_id: 'sensor.arr_status' });
+    assert.deepEqual(note.logbook, { name: 'Seerr', message: "Movie 'Ember Tide (2021)' is now available. Requested by Ana. It took 1 hour 25 minutes.", entity_id: 'sensor.arr_status' });
     // On arr/notify exactly a notify action's data: Home Assistant passes it on as it is
     assert.deepEqual(t.calls()[0], {
       title: 'Ember Tide (2021) is now available',
@@ -283,12 +283,39 @@ test('MEDIA_AVAILABLE → how long it took (request → Radarr import), who aske
         actions: [{ action: 'URI', title: 'View', uri: 'https://seerr.example/movie/700101' }],
         whatsapp_to: 'ana@example.com',
         whatsapp_message: '"Ember Tide (2021)" is ready to watch\nhttps://watch.example/web/#/details?id=m1',
-        logbook: { name: 'Seerr', message: "Movie 'Ember Tide (2021)' is now available. Fulfilled in 1 hour 25 minutes.", entity_id: 'sensor.arr_status' },
+        logbook: { name: 'Seerr', message: "Movie 'Ember Tide (2021)' is now available. Requested by Ana. It took 1 hour 25 minutes.", entity_id: 'sensor.arr_status' },
       },
     });
     assert.deepEqual(t.mqtt.published.filter((m) => m.topic === 'arr/state/status').map((m) => [m.payload, m.retain]), [[note.title, true]]);
     const ev = t.events().find((e) => e.topic === 'arr/event/seerr/available');
     assert.deepEqual([ev.payload.requester, ev.payload.took, ev.payload.took_seconds], ['ana@example.com', '1 hour 25 minutes', 5100]);
+  } finally {
+    await t.stop();
+  }
+});
+
+test('MEDIA_AVAILABLE, asked for before its release: from the release; a show only says how long before', async () => {
+  const at = (days, hours = 0) => new Date(Date.now() + (days * 24 + hours) * 3600000).toISOString();
+  const requests = [{ id: 12, createdAt: at(-70), requestedBy: { displayName: 'Ana' }, seasons: [{ seasonNumber: 2 }] }];
+  let episodes = true;
+  const t = await setup({
+    seerr: (method, path) => (/^\/api\/v1\/(movie\/700101|tv\/800201)$/.test(path) ? [200, { mediaInfo: { requests } }] : undefined),
+    radarr: (method, path) => (path.startsWith('/api/v3/movie?tmdbId=700101') ? [200, [{ digitalRelease: at(-10), physicalRelease: at(20), movieFile: { dateAdded: at(-8) } }]] : undefined),
+    sonarr: (method, path) => {
+      if (path.startsWith('/api/v3/series?tvdbId=900201')) return [200, [{ id: 5 }]];
+      if (path.startsWith('/api/v3/episodefile')) return [200, [{ dateAdded: at(0, -1) }]];
+      if (path.startsWith('/api/v3/episode?')) return episodes ? [200, [{ seasonNumber: 1, airDateUtc: at(-400) }, { seasonNumber: 2, airDateUtc: at(-49) }, { seasonNumber: 2, airDateUtc: at(0, -3) }]] : [500, {}];
+    },
+  });
+  const show = () => t.app.seerr.handle(event('MEDIA_AVAILABLE', { subject: 'Copper Lane (2026)', media: { media_type: 'tv', tmdbId: '800201', tvdbId: '900201' } }));
+  try {
+    await t.app.seerr.handle(event('MEDIA_AVAILABLE'));
+    await show();
+    episodes = false;
+    await show();
+    assert.deepEqual(t.notes().map((n) => n.message), ['Requested by Ana 2 months before its home release. Ready 2 days after it came out.', 'Requested by Ana 3 weeks before release.', 'Requested by Ana. It took 2 months.']);
+    assert.equal(t.notes()[1].logbook.message, "Tv 'Copper Lane (2026)' is now available. Requested by Ana 3 weeks before release.");
+    assert.equal(t.events().find((e) => e.topic === 'arr/event/seerr/available').payload.took, '2 months', "the event's: from the request, as ever");
   } finally {
     await t.stop();
   }

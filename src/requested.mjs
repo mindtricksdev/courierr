@@ -10,7 +10,7 @@
 import { readFileSync } from 'node:fs';
 import { saveJson } from './files.mjs';
 import { shortAvailable } from './seerr.mjs';
-import { took, person, poster, released, listed, numbered, withLink } from './text.mjs';
+import { fulfilled, homeRelease, firstRelease, poster, released, listed, numbered, withLink } from './text.mjs';
 
 /** Some episodes never come: a season is told with what's there once nothing arrived for this long. */
 const ENOUGH = 6 * 3600000;
@@ -23,11 +23,11 @@ const DECLINED = 3;
 const COMPLETED = 5;
 
 /**
- * { seerr (api), sonarrs(), library, notify, log, publicUrl(), jellyfinUrl(), file, now } →
+ * { seerr (api), radarrs(), sonarrs(), library, notify, log, publicUrl(), jellyfinUrl(), file, now } →
  * { arrived(records) → the ids of those it tells (or will) itself, check() (what still waits), finished(request id) →
  *   whether it's told here (Seerr says it's all there), releasedText(episodes) (when they were, in words) }.
  */
-export function requestedItems({ seerr, sonarrs, library, notify, log, publicUrl = () => '', jellyfinUrl = () => '', file = null, now = () => Date.now() }) {
+export function requestedItems({ seerr, radarrs = () => [], sonarrs, library, notify, log, publicUrl = () => '', jellyfinUrl = () => '', file = null, now = () => Date.now() }) {
   let state = {};
   try {
     if (file) state = JSON.parse(readFileSync(file, 'utf8'));
@@ -63,16 +63,18 @@ export function requestedItems({ seerr, sonarrs, library, notify, log, publicUrl
 
   /**
    * Whether everything released so far of a season can be watched: { ready, have, missing, more (some still to be
-   * released) }. An episode can arrive before its release time: one that's there counts.
+   * released), release (when the season came out: fulfilled()) }. An episode can arrive before its release time: one
+   * that's there counts.
    */
   async function look(rec) {
     const have = here(rec.seriesId, rec.season).length;
-    const list = (await episodes(library.get(rec.seriesId), rec.season)).filter((e) => e.hasFile || e.monitored);
+    const all = await episodes(library.get(rec.seriesId), rec.season);
+    const list = all.filter((e) => e.hasFile || e.monitored);
     const out = (e) => e.airDateUtc && Date.parse(e.airDateUtc) <= now();
     const missing = list.filter((e) => !e.hasFile && out(e)).length;
     // (two episodes in one file are one item in Jellyfin)
     const files = new Set(list.filter((e) => e.hasFile).map((e) => e.episodeFileId)).size;
-    return { ready: have > 0 && !missing && have >= files, have, missing, more: list.some((e) => !e.hasFile && !out(e)) };
+    return { ready: have > 0 && !missing && have >= files, have, missing, more: list.some((e) => !e.hasFile && !out(e)), release: firstRelease(all) };
   }
 
   /** A season's page in Jellyfin, or the show's when it has none. */
@@ -96,14 +98,16 @@ export function requestedItems({ seerr, sonarrs, library, notify, log, publicUrl
     const have = looks.reduce((n, l) => n + l.have, 0);
     const missing = looks.reduce((n, l) => n + l.missing, 0);
     const count = missing ? `${have} of ${have + missing} episodes` : looks.some((l) => l.more) ? `${have} episode${have > 1 ? 's' : ''} so far` : '';
-    const seconds = (Math.max(...recs.map((r) => r.last)) - who.created) / 1000;
+    // Several: the first that came out (not known for one: for none)
+    const release = looks.every((l) => l.release) ? { at: Math.min(...looks.map((l) => l.release.at)) } : null;
+    const story = fulfilled({ name: who.name, created: who.created, arrived: Math.max(...recs.map((r) => r.last)), release });
     // Saved first: a crash mid-way never tells it twice
     for (const r of recs) r.told = now();
     save();
     const base = publicUrl();
     await notify({
       title: `${seasons} ${several ? 'are' : 'is'} now available`,
-      message: [who.name && `Requested by ${person(who.name)}.`, seconds > 0 && `It took ${took(seconds)}.`, count && `${count}.`].filter(Boolean).join(' ') || 'Ready to watch.',
+      message: [story, count && `${count}.`].filter(Boolean).join(' ') || 'Ready to watch.',
       icon: 'mdi:check-circle',
       color: '#2196F3',
       group: 'jellyseerr',
@@ -126,18 +130,27 @@ export function requestedItems({ seerr, sonarrs, library, notify, log, publicUrl
     );
   }
 
+  /** When a movie can be had at home, as the Radarr that has it says (null: none does, or it doesn't answer). */
+  async function movieRelease(tmdb, created) {
+    for (const radarr of radarrs()) {
+      const [found] = (await radarr.get(`/api/v3/movie?tmdbId=${encodeURIComponent(tmdb)}`).catch((error) => void log(`requested: couldn't ask when it was released (${error.message})`))) ?? [];
+      if (found) return homeRelease(found, created);
+    }
+    return null;
+  }
+
   /** "The Glass Orchard (2024) is now available": a movie someone asked for. */
   async function tellMovie(it, request) {
     const who = await asker(request.id);
+    const story = fulfilled({ name: who.name, created: who.created, arrived: now(), release: await movieRelease(it.tmdb, who.created) });
     state[`${request.id}:movie`] = { request: request.id, last: now(), told: now() };
     save();
     const title = `${it.name}${it.year ? ` (${it.year})` : ''}`;
-    const seconds = (now() - who.created) / 1000;
     const base = publicUrl();
     const actions = [base && { action: 'URI', title: 'View', uri: `${base}/movie/${it.tmdb}` }, it.imdb && { action: 'URI', title: 'View on IMDB', uri: `https://www.imdb.com/title/${it.imdb}` }].filter(Boolean);
     await notify({
       title: `${title} is now available`,
-      message: [[who.name && `Requested by ${person(who.name)}.`, seconds > 0 && `It took ${took(seconds)}.`].filter(Boolean).join(' '), String(it.overview ?? '').trim()].filter(Boolean).join('\n') || 'Ready to watch.',
+      message: [story, String(it.overview ?? '').trim()].filter(Boolean).join('\n') || 'Ready to watch.',
       icon: 'mdi:check-circle',
       color: '#2196F3',
       group: 'jellyseerr',

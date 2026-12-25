@@ -3,6 +3,15 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.10.0] - 2026-12-25
+
+### Changed
+- Something requested before it was released no longer says "It took 5 months": it says how long before, and how soon it
+  was ready: "Requested by Ana 5 months before release. Ready 15 hours after it came out." (or "Ready 18 hours early.").
+  A movie's release is its digital or disc one, from Radarr. When it's not known, and the movie wasn't in cinemas yet
+  either, no time is said. What was out already, or arrived long before its release, still says how long it took.
+- The logbook line of an available request says the same as the message.
+
 ## [3.9.1] - 2026-12-23
 
 ### Added
@@ -339,6 +348,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.10.0]: https://github.com/mindtricksdev/courierr/compare/v3.9.1...v3.10.0
 [3.9.1]: https://github.com/mindtricksdev/courierr/compare/v3.9.0...v3.9.1
 [3.9.0]: https://github.com/mindtricksdev/courierr/compare/v3.8.1...v3.9.0
 [3.8.1]: https://github.com/mindtricksdev/courierr/compare/v3.8.0...v3.8.1
