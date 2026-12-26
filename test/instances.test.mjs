@@ -254,3 +254,98 @@ test('System → Status: each instance its own row; one down shows only that one
     await t.stop();
   }
 });
+
+test('downloads: one not imported because the library has it as good or better is removed, once that copy is seen on the disk; any other is told with the reason', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-'));
+  try {
+    for (const d of ['dl/sonarr', 'dl/radarr', 'shows', 'movies']) mkdirSync(join(dir, d), { recursive: true });
+    const put = (rel) => (writeFileSync(join(dir, rel), 'video'), join(dir, rel));
+    const files = { sonarr: {}, radarr: {} };
+    const torrents = [];
+    /** A download of some videos, and what the arr says of each: { series | movie, episodes, rejections }. */
+    const got = (id, arr, name, items, more = {}) => {
+      const kept = items.map((item, n) => ({ ...item, path: put(`dl/${arr}/${name}.${n + 1}.mkv`), rejections: (item.no ?? []).map((reason) => ({ reason, type: 'permanent' })) }));
+      files[arr][id.toUpperCase()] = kept;
+      torrents.push({ id, name, folder: join(dir, 'dl', arr), files: kept.map((_, n) => ({ name: `${name}.${n + 1}.mkv` })), complete: true, active: false, done: Date.now() - 3 * 86400000, size: 5e9, ...more });
+    };
+    const LOWER = 'Not an upgrade for existing episode file(s). Existing quality: WEBDL-1080p. New Quality WEBDL-720p.';
+    const lights = (n, no, file = n) => ({ series: { title: 'Harbor Lights' }, seasonNumber: 2, episodes: n ? [{ episodeNumber: n, episodeFileId: file }] : [], no });
+    const film = (id, title, no) => ({ movie: { id, title, year: 2024 }, no });
+    got('aa', 'sonarr', 'Lights.S02.720p', [lights(1, [LOWER]), lights(2, [LOWER, 'Not a Custom Format upgrade for existing episode file(s). New: [] (0) do not improve on Existing: [] (0)'])]);
+    got('ab', 'sonarr', 'Lights.S02.seeding', [lights(1, [LOWER])], { active: true });
+    got('ac', 'sonarr', 'Lights.S02E03.gone', [lights(3, [LOWER])]);
+    got('ad', 'sonarr', 'Lights.S02.mixed', [lights(1, [LOWER]), lights(4, ['Episode has a TBA title and recently aired'], 0)]);
+    got('ae', 'sonarr', 'Lights.S02.odd', [lights(0, ['Unable to parse file']), lights(0, ['Unable to parse file'])]);
+    got('ba', 'radarr', 'Orchard.720p', [film(1, 'The Glass Orchard', ['Not an upgrade for existing movie file. Existing quality: Bluray-1080p. New Quality WEBDL-720p.'])]);
+    got('bb', 'radarr', 'Whatever.720p', [{ no: ['Unknown Movie'] }]);
+    const library = { 1: put('shows/1.mkv'), 2: put('shows/2.mkv'), 3: join(dir, 'shows/3.mkv') };
+    const orchard = put('movies/orchard.mkv');
+    let broken = false;
+    const asks = [];
+    const arr = (name, key, field) => instance(name, (path) => {
+      const u = new URL(path, 'http://x');
+      if (u.pathname === '/api/v3/downloadclient') return [{ implementation: 'Transmission', enable: true, fields: [{ name: `${field}Directory`, value: join(dir, 'dl', key) }] }];
+      if (u.pathname === '/api/v3/manualimport') return asks.push(u.searchParams.get('downloadId')), broken ? new Error(`${name} GET /api/v3/manualimport: 500`) : files[key][u.searchParams.get('downloadId')] ?? [];
+      if (u.pathname === '/api/v3/episodefile') return u.searchParams.getAll('episodeFileIds').map((id) => ({ id: Number(id), path: library[id] }));
+      if (u.pathname === '/api/v3/moviefile') return u.searchParams.get('movieId') === '1' ? [{ id: 9, path: orchard }] : [];
+      return [];
+    });
+    const run = (list) => {
+      const out = { removed: [], notes: [], journal: [], logs: [] };
+      const dc = { type: 'transmission', name: 'Transmission', torrents: async () => list, remove: async (id) => out.removed.push(id), categoryFolder: async () => '' };
+      out.job = downloadCleanup({ client: () => dc, radarrs: () => [arr('Radarr', 'radarr', 'movie')], sonarrs: () => [arr('Sonarr', 'sonarr', 'tv')], notify: async (n) => out.notes.push(n), log: (l) => out.logs.push(l), journal: { add: (e) => out.journal.push(e.text) } });
+      return out;
+    };
+    const all = run(torrents);
+    await all.job.run();
+    assert.deepEqual(all.removed, ['aa', 'ba']);
+    assert.deepEqual(all.journal.slice(0, 2), ["Harbor Lights season 2: a download that wasn't needed removed from Transmission, the library has it in the same or better quality (4.7 GB)", "The Glass Orchard (2024): a download that wasn't needed removed from Transmission, the library has it in the same or better quality (4.7 GB)"]);
+    assert.equal(all.notes.length, 1);
+    assert.equal(all.notes[0].title, '4 downloads were never imported');
+    assert.deepEqual(all.notes[0].message.split('\n'), [
+      "• Harbor Lights S2E3 (4.7 GB): Sonarr says the library has it as good or better, but that copy isn't on the disk",
+      '• Harbor Lights season 2 (4.7 GB): Sonarr says: "Episode has a TBA title and recently aired"',
+      "• Harbor Lights season 2 (4.7 GB): Sonarr couldn't match its files to episodes",
+      "• Whatever.720p (4.7 GB): Radarr couldn't tell which movie it is",
+      'Import them in Radarr or Sonarr, or remove them from Transmission.',
+    ]);
+    const seen = Object.fromEntries(all.job.decisions().torrents.map((x) => [x.name, `${x.action}: ${x.why}`]));
+    assert.equal(seen['Lights.S02.seeding'], 'keep: the library has it in the same or better quality, still seeding');
+    assert.equal(seen['Lights.S02.odd'], "report: Sonarr couldn't match its files to episodes.");
+
+    // Not asked again every round, but always right before a removal: it stops seeding, and the better copy is gone by then
+    const seeding = torrents.find((t) => t.id === 'ab');
+    const later = run([seeding]);
+    asks.length = 0;
+    await later.job.run();
+    await later.job.run();
+    assert.equal(asks.length, 1);
+    seeding.active = false;
+    files.sonarr.AB[0].rejections = [];
+    await later.job.run();
+    assert.equal(asks.length, 2);
+    assert.deepEqual(later.removed, []);
+    assert.deepEqual(later.notes.map((n) => [n.title, n.message]), [['Harbor Lights S2E1 was never imported', 'Not in the library, finished 3 days ago. Import it in Sonarr, or remove it from Transmission.']]);
+
+    // One alone, in full; the arr failing to say why: asked once more, then told without; never removed
+    const odd = run(torrents.filter((t) => t.id === 'ae'));
+    await odd.job.run();
+    assert.deepEqual(odd.notes.map((n) => [n.title, n.message]), [['Harbor Lights season 2 was never imported', "Sonarr couldn't match its files to episodes. Import it by hand in Sonarr, or remove it from Transmission."]]);
+    broken = true;
+    const failing = run(torrents.filter((t) => t.id === 'aa'));
+    await failing.job.run();
+    assert.deepEqual(failing.notes, []);
+    await failing.job.run();
+    assert.deepEqual([failing.removed, failing.notes.map((n) => n.title)], [[], ['Lights.S02.720p was never imported']]);
+
+    // Two torrents with the same file: neither goes
+    broken = false;
+    const twin = { ...torrents[0], id: 'af' };
+    files.sonarr.AF = files.sonarr.AA;
+    const shared = run([torrents[0], twin]);
+    await shared.job.run();
+    assert.deepEqual([shared.removed, shared.notes], [[], []]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

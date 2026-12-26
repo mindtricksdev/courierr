@@ -34,7 +34,7 @@ You've probably seen some of these:
 | Deleted in Jellyfin, still in Radarr, Sonarr and Seerr | Removes it from Radarr or Sonarr and clears the Seerr request, so it can be requested again. Only after careful checks: never for a copy, an upgrade or a rename. |
 | Too many subtitle and audio tracks | Removes the languages you don't use: subtitles stay in your Bazarr languages, audio in the original language plus those. A lossless copy (no re-encoding), checked before it replaces the file. |
 | Jellyfin shows the wrong subtitles | Sets every Jellyfin user's subtitle language to Bazarr's first language, in Smart mode: subtitles come on when the audio is in another language. |
-| Finished downloads pile up | Removes stopped or finished torrents once every video in them is in your library. Tells you about the ones that were never imported. |
+| Finished downloads pile up | Removes stopped or finished torrents once every video in them is in your library, or your library has it in the same or better quality. Tells you about the others that were never imported, and why. |
 | You don't know what happened | Tells you in plain words: on its own page, as phone notifications (ntfy, Discord, Telegram, Gotify, Apprise, a webhook), and in Home Assistant over MQTT. |
 
 Each job that changes files is a checkbox, and it's off until you tick it.
@@ -126,7 +126,7 @@ packages and no frontend framework, in one small image for amd64 and arm64.
 | Rehearse that cleanup (dry run) | off | Does every check, removes nothing, and says what it would have done. |
 | Remove unused languages | off | Removes subtitles and audio in languages you don't use (needs Bazarr and your media). |
 | Jellyfin subtitles follow Bazarr | off | Sets everyone's subtitle language in Jellyfin, in Smart mode (needs Bazarr). |
-| Clean up finished downloads | off | Removes imported torrents from your download client (needs the client and your downloads). |
+| Clean up finished downloads | off | Removes imported torrents, and ones you have in the same or better quality, from your download client (needs the client and your downloads). |
 
 **Where things are** is set on the page too, in **Settings → Connections** (Seerr, Bazarr, your download client,
 MQTT) and **Settings → General** (the links in messages). Changes apply right away.
@@ -316,12 +316,16 @@ Every 10 minutes, Courierr looks at your download client's torrents:
   folder, and every video in it (samples, trailers and extras aside) is already in your library. Your library keeps
   its own copy (a hardlink), so nothing you watch goes. A torrent that shares a file with another torrent (a
   cross-seed) is never removed.
-- A torrent that finished **2 days ago but was never imported** gets one message. It's never removed. Neither is
-  anything you added by hand outside Radarr's and Sonarr's folders.
+- For a torrent that finished **2 days ago but was never imported**, Courierr asks Radarr or Sonarr why:
+  - **You already have it, in the same or better quality** (a 720p that came out before the 1080p): it's removed too,
+    once it's stopped, without a message (it's in Activity). Radarr or Sonarr is asked again right before that, and your
+    library's copy has to be on the disk.
+  - **Anything else** gets one message with the reason, and is never removed.
+- Anything you added by hand outside Radarr's and Sonarr's folders is never removed.
 
 ```
 2 downloads were never imported
-• Harbor.Lights.S01.1080p.WEB-DL (11 GB): not in the library, finished 4 months ago
+• Harbor Lights season 1 (11 GB): Sonarr couldn't match its files to episodes
 • Home.Movies.2009.DVD (4.4 GB): added by hand, finished 2 weeks ago
 Import them in Radarr or Sonarr, or remove them from qBittorrent.
 ```
@@ -403,7 +407,7 @@ Some examples (made-up titles):
 | Janitorr deleted it | **Janitorr removed The Glass Orchard**<br>Nobody watched it lately. 4.2 GB freed. Ana can request it again. | When Janitorr's log says so (`/janitorr` mounted) or that very item had a copy in a Leaving Soon library; otherwise "The Glass Orchard was deleted" | `jellyfin/item_deleted` |
 | Many deletions at once | **Did you delete all of these?**<br>Courierr removed the first 5 and is holding 8 more. Confirm or keep them in Activity. | Red, high importance, once per burst | `jellyfin/item_deleted` (`held`) |
 | The first run over the library is done (unused languages) | **Library cleaned up: 48 GB freed**<br>Removed unused languages from 37 files. 1 file was skipped: The Quiet Harbor (2021). | Once. Several skipped: "3 files were skipped, see Library." | |
-| A download never imported (downloads cleanup) | **Paper.Lanterns.S01.COMPLETE.720p was never imported**<br>Not in the library, finished 3 days ago. Import it in Sonarr, or remove it from qBittorrent. | Once per torrent; several at once in one message | |
+| A download never imported (downloads cleanup) | **Paper Lanterns season 1 was never imported**<br>Sonarr couldn't match its files to episodes. Import it by hand in Sonarr, or remove it from qBittorrent. | Once per torrent; several at once in one message. None for one your library has in the same or better quality: it's removed | |
 
 Every Seerr event also sets the **status** sensor (e.g. "The Glass Orchard (2024) was requested").
 

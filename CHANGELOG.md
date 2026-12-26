@@ -3,6 +3,16 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.12.0] - 2026-12-26
+
+### Changed
+- "Clean up finished downloads" also removes a download that was never imported because your library already has it in
+  the same or better quality (a 720p that came out before the 1080p), with no message: it's in Activity. Only 2 days
+  after it finished, once it's stopped, in Radarr's or Sonarr's folder, sharing no file with another torrent, when Radarr
+  or Sonarr says so at that moment and your library's copy is on the disk.
+- The other downloads never imported say why ("Sonarr couldn't match its files to episodes."), and are named like the rest:
+  "Harbor Lights season 2", not the release's name.
+
 ## [3.11.1] - 2026-12-25
 
 ### Changed
@@ -361,6 +371,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.12.0]: https://github.com/mindtricksdev/courierr/compare/v3.11.1...v3.12.0
 [3.11.1]: https://github.com/mindtricksdev/courierr/compare/v3.11.0...v3.11.1
 [3.11.0]: https://github.com/mindtricksdev/courierr/compare/v3.10.0...v3.11.0
 [3.10.0]: https://github.com/mindtricksdev/courierr/compare/v3.9.1...v3.10.0

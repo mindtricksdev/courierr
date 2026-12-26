@@ -279,7 +279,7 @@ async function activityPage(el) {
     <div class="section"><div class="legend">Queue</div>
       <h3 style="margin:0 0 4px;font-size:15px">Unused languages</h3>${passBlock(t?.pass, !!t, t?.waiting)}
       ${t ? `<p class="small muted" style="margin-top:10px">${t.trimmed ? `${plural(t.trimmed, 'file')} cleaned up so far, ${size(t.freed)} freed.` : 'Nothing removed yet.'}${t.next ? ` Next run ${inTime(t.next)}.` : ''}</p>` : ''}
-      ${d ? `<p class="small muted">Downloads: ${plural(d.torrents, 'torrent')} in ${esc(d.client ?? 'the download client')}, ${d.removed} removed after import so far${d.notImported ? `, <b>${d.notImported} never imported</b> (Downloads)` : ''}.</p>` : ''}
+      ${d ? `<p class="small muted">Downloads: ${plural(d.torrents, 'torrent')} in ${esc(d.client ?? 'the download client')}, ${d.removed} removed so far${d.notImported ? `, <b>${d.notImported} never imported</b> (Downloads)` : ''}.</p>` : ''}
     </div>
     <div class="section"><div class="legend">History</div>
       ${items.length ? `<table><tbody>${rows}</tbody></table>` : '<div class="empty">Nothing yet: what Courierr does shows up here.</div>'}
@@ -345,7 +345,7 @@ async function libraryPage(el) {
 
 // ---- Downloads
 const STATES = { downloading: 'Downloading', seeding: 'Seeding', stopped: 'Stopped', finished: 'Finished', queued: 'Queued', checking: 'Checking', error: 'Error' };
-const DECISION = { removed: ['success', 'Removed after import'], remove: ['success', 'Removing'], report: ['warning', 'Never imported'], keep: ['ghost', 'Left alone'] };
+const DECISION = { removed: ['success', 'Removed'], remove: ['success', 'Removing'], report: ['warning', 'Never imported'], keep: ['ghost', 'Left alone'] };
 async function downloadsPage(el) {
   toolbar([{ id: 'refresh', icon: 'refresh', label: 'Refresh', run: () => show() }, '|', { id: 'check', icon: 'play', label: 'Check now', title: 'Check the downloads now', run: () => runTask('downloads') }]);
   const d = await api('/downloads');
@@ -359,11 +359,11 @@ async function downloadsPage(el) {
     ${d.on ? '' : '<div class="section"><span class="status-icon warning">' + icon('warning') + '</span> Clean up finished downloads is off (Settings → Features).</div>'}
     <div class="stats">
       <div class="stat"><div class="n">${d.torrents.length}</div><div class="t">Torrents in ${esc(d.client ?? 'the client')}</div></div>
-      <div class="stat"><div class="n">${d.status?.removed ?? 0}</div><div class="t">Removed after import</div></div>
+      <div class="stat"><div class="n">${d.status?.removed ?? 0}</div><div class="t">Removed</div></div>
       <div class="stat" style="border-left-color:${d.status?.notImported ? 'var(--warning)' : 'var(--accent)'}"><div class="n">${d.status?.notImported ?? 0}</div><div class="t">Never imported</div></div>
     </div>
     <div class="section"><div class="legend">Torrents</div>
-      <p class="small muted">A stopped or finished torrent in Radarr’s or Sonarr’s folder whose every video is in the library is removed with its data; one never imported after 2 days is reported, never removed.${d.at ? ` Checked ${ago(d.at)}.` : ''}</p>
+      <p class="small muted">A stopped or finished torrent in Radarr’s or Sonarr’s folder whose every video is in the library is removed with its data. One never imported after 2 days is removed too when the library has it in the same or better quality, else reported with the reason.${d.at ? ` Checked ${ago(d.at)}.` : ''}</p>
       ${rows ? `<table><thead><tr><th>Name</th><th class="num hide-phone">Size</th><th class="hide-phone">State</th><th>Courierr</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="empty">The download client has no torrents.</div>'}
     </div>
     <div class="section"><div class="legend">History</div>${hist ? `<table><tbody>${hist}</tbody></table>` : '<div class="empty">Nothing yet.</div>'}</div>`;
