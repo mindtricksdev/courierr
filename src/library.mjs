@@ -36,6 +36,8 @@ const DETAILS = 'Overview,ProviderIds,Genres,Taglines,PremiereDate';
 const SOON_KEPT = 3 * 86400000;
 // Sizes read for this many items per call
 const SIZE_BATCH = 100;
+/** A file replaced by another: the old item goes this long at most before the new one is told. */
+const REPLACED = 3600000;
 
 const hasIds = (r) => !!(r && (r.tmdb || r.tvdb || r.imdb));
 
@@ -136,7 +138,7 @@ export function record(item, folders, series = null) {
  * { jellyfin (api.mjs), file (library.json, or null), log, onItem(payload) (each change, as the Webhook plugin's
  *   payload: items.mjs handles it), onRemoved(records) (what went, before library.json forgets it: deletion.mjs keeps
  *   it, so a stop in between loses nothing), serverUrl() (the plugin's ServerUrl: Jellyfin's public address) }.
- * Returns { refresh(), get(id), gone(id), all(), folders(), loaded(), details(ids), lastOk(), waiting() }.
+ * Returns { refresh(), get(id), gone(id), another(record, but), all(), folders(), loaded(), details(ids), lastOk(), waiting() }.
  */
 export function libraryIndex({ jellyfin, file = null, log, onItem = () => {}, onRemoved = () => {}, serverUrl = () => '', now = () => Date.now() }) {
   let items = new Map();
@@ -327,6 +329,17 @@ export function libraryIndex({ jellyfin, file = null, log, onItem = () => {}, on
     get: (id) => items.get(id),
     /** An item removed in the last day, as the index had it. */
     gone: (id) => removedLately.get(id),
+    /**
+     * Whether a movie or episode is another copy of one its library has, or had until just now (a file replaced by a
+     * better one is a new item, and the old one goes just before or after). Not of a missing episode's placeholder, which
+     * has no file. but: ids that don't count (added with it).
+     */
+    another(rec, but = new Set()) {
+      const same = (r) =>
+        r.id !== rec.id && !but.has(r.id) && r.type === rec.type && !!r.path && r.library === rec.library &&
+        (rec.type === 'Movie' ? !!rec.tmdb && r.tmdb === rec.tmdb : rec.type === 'Episode' && rec.season != null && rec.episode != null && r.seriesId === rec.seriesId && r.season === rec.season && r.episode === rec.episode);
+      return !rec.leaving && ([...items.values()].some(same) || [...removedLately.values()].some((r) => now() - r.at < REPLACED && same(r)));
+    },
     waiting: () => [...waiting.keys()],
     all: () => [...items.values()],
     folders: () => folders,

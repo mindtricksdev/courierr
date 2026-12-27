@@ -286,6 +286,7 @@ test('downloads: one not imported because the library has it as good or better i
       const u = new URL(path, 'http://x');
       if (u.pathname === '/api/v3/downloadclient') return [{ implementation: 'Transmission', enable: true, fields: [{ name: `${field}Directory`, value: join(dir, 'dl', key) }] }];
       if (u.pathname === '/api/v3/manualimport') return asks.push(u.searchParams.get('downloadId')), broken ? new Error(`${name} GET /api/v3/manualimport: 500`) : files[key][u.searchParams.get('downloadId')] ?? [];
+      if (u.pathname === '/api/v3/history') return { records: files[key][u.searchParams.get('downloadId')] ? [{ eventType: 'grabbed', episodeId: 1, data: { releaseSource: 'Rss' } }] : [] };
       if (u.pathname === '/api/v3/episodefile') return u.searchParams.getAll('episodeFileIds').map((id) => ({ id: Number(id), path: library[id] }));
       if (u.pathname === '/api/v3/moviefile') return u.searchParams.get('movieId') === '1' ? [{ id: 9, path: orchard }] : [];
       return [];
@@ -336,7 +337,7 @@ test('downloads: one not imported because the library has it as good or better i
     await failing.job.run();
     assert.deepEqual(failing.notes, []);
     await failing.job.run();
-    assert.deepEqual([failing.removed, failing.notes.map((n) => n.title)], [[], ['Lights.S02.720p was never imported']]);
+    assert.deepEqual([failing.removed, failing.notes.map((n) => [n.title, n.message])], [[], [['Lights.S02.720p was never imported', "Sonarr didn't say why. Import it by hand in Sonarr, or remove it from Transmission."]]]);
 
     // Two torrents with the same file: neither goes
     broken = false;
@@ -345,6 +346,124 @@ test('downloads: one not imported because the library has it as good or better i
     const shared = run([torrents[0], twin]);
     await shared.job.run();
     assert.deepEqual([shared.removed, shared.notes], [[], []]);
+    assert.match(shared.job.decisions().torrents[0].why, /another torrent shares its files/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('downloads: one the library has as good or better stays, and is told, at any doubt that all of it is there', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-'));
+  try {
+    const put = (rel) => (mkdirSync(join(dir, rel, '..'), { recursive: true }), writeFileSync(join(dir, rel), 'video'), join(dir, rel));
+    const LOWER = 'Not an upgrade for existing episode file(s). Existing quality: WEBDL-1080p. New Quality WEBDL-720p.';
+    const LOWER_MOVIE = 'Not an upgrade for existing movie file. Existing quality: Bluray-1080p. New Quality WEBDL-720p.';
+    const GB = 1e9;
+    const ep = (n, no = [LOWER], file = n) => ({ series: { id: 5, title: 'Harbor Lights' }, seasonNumber: 1, episodes: [].concat(n).map((e, k) => ({ episodeNumber: e, episodeFileId: [].concat(file)[k] })), no });
+    const film = (no = [LOWER_MOVIE], id = 1, title = 'Ember Tide') => ({ movie: { id, title, year: 2019 }, no });
+    /**
+     * One download, 3 days old: files { name: [size, what the arr says of it (none: it leaves it out)] }. arrs: [{ name,
+     * source (how it grabbed it; null: it didn't), says (instead of the files' own; an Error: its answer), brought (the
+     * episodes its history says it imported), down }]. linked: the files in the library already.
+     */
+    const run = async (files, { arrs = [{}], linked = [], active = false, meanwhile = null } = {}) => {
+      const out = { removed: [], notes: [] };
+      const kind = Object.values(files).some(([, i]) => i?.movie) ? 'movie' : 'tv';
+      const folder = join(dir, 'dl');
+      const torrent = { id: 'aa', name: 'Some.Release', folder, files: Object.entries(files).map(([name, [size]]) => ({ name, size })), complete: true, active, done: Date.now() - 3 * 86400000, size: 5 * GB };
+      const items = Object.entries(files).filter(([, [, i]]) => i).map(([name, [, i]]) => ({ ...i, path: join(folder, name), rejections: i.no.map((reason) => ({ reason })) }));
+      const shelf = {};
+      rmSync(join(dir, 'shows'), { recursive: true, force: true });
+      for (const name of Object.keys(files)) {
+        put(join('dl', name));
+        if (!linked.includes(name)) continue;
+        const id = files[name][1].episodes[0].episodeFileId;
+        mkdirSync(join(dir, 'shows'), { recursive: true });
+        linkSync(join(folder, name), (shelf[id] = join(dir, `shows/${id}.mkv`)));
+      }
+      const list = arrs.map(({ name = kind === 'movie' ? 'Radarr' : 'Sonarr', source = 'Rss', down = false, says = items, brought = [] }) => instance(name, (path) => {
+        const u = new URL(path, 'http://x');
+        if (down) return new Error(`${name} doesn't answer`);
+        if (u.pathname === '/api/v3/downloadclient') return [{ implementation: 'Transmission', enable: true, fields: [{ name: `${kind}Directory`, value: folder }] }];
+        if (u.pathname === '/api/v3/manualimport') return says;
+        if (u.pathname === '/api/v3/history') return { records: [...(source ? [1, 2].map((e) => ({ eventType: 'grabbed', episodeId: e, data: { releaseSource: source } })) : []), ...brought.map((e) => ({ eventType: 'downloadFolderImported', episodeId: e, data: {} }))] };
+        if (u.pathname === '/api/v3/series') return [{ id: 5 }];
+        if (u.pathname === '/api/v3/episodefile' && u.searchParams.has('seriesId')) return Object.entries(shelf).map(([id, path]) => ({ id: Number(id), path }));
+        if (u.pathname === '/api/v3/episodefile') return u.searchParams.getAll('episodeFileIds').map((id) => ({ id: Number(id), path: shelf[id] ?? put(`shows/${id}.mkv`) }));
+        if (u.pathname === '/api/v3/moviefile') return [{ id: 9, path: put(`movies/${u.searchParams.get('movieId')}.mkv`) }];
+        return [];
+      }));
+      let asked = 0;
+      const torrents = async () => (asked++ && meanwhile ? meanwhile(torrent) : [torrent]);
+      const dc = { type: 'transmission', name: 'Transmission', torrents, remove: async (id) => out.removed.push(id), categoryFolder: async () => '' };
+      const job = downloadCleanup({ client: () => dc, radarrs: () => (kind === 'movie' ? list : []), sonarrs: () => (kind === 'tv' ? list : []), notify: async (n) => out.notes.push(`${n.title}. ${n.message}`), log: () => {} });
+      await job.run();
+      const [{ action, why }] = job.decisions().torrents;
+      return out.removed.length ? 'removed' : (out.notes[0]?.replace(/ (Import it |Not in the library, f).*$/, '') ?? `${action}: ${why}`);
+    };
+    const check = async (expected, files, more) => assert.equal(await run(files, more), expected);
+
+    // Everything accounted for: goes, with a sample and the like
+    const one = { 'Lights.S01/Lights.S01E01.mkv': [GB, ep(1)] };
+    const E1 = Object.keys(one)[0];
+    await check('removed', { ...one, 'Lights.S01/Lights.S01E02.mkv': [GB, ep(2)], 'Lights.S01/Sample/sample.mkv': [3e7, ep(1, ['Sample'])], 'Lights.S01/info.nfo': [1e4] });
+    // Two episodes in a file, one file in the library too
+    await check('removed', { 'Lights.S01E01E02.mkv': [GB, ep([1, 2], [LOWER], [7, 7])] });
+    // Imported at first, then replaced by a better one while it was seeding. Only imported (a copy, not a link, or the
+    // library's replaced by a worse one since): stays, and that's no news
+    const WAS = 'Episode file already imported at 12/20/2026 10:00:00';
+    await check('removed', { [E1]: [GB, ep(1, [WAS, LOWER])] });
+    await check('removed', { [E1]: [GB, ep(1, [WAS, LOWER])] }, { arrs: [{ source: 'InteractiveSearch' }] });
+    const before = 'keep: imported before, no longer linked to the library';
+    await check(before, { [E1]: [GB, ep(1, [WAS])] });
+    await check(before, { [E1]: [GB, ep(1, [WAS])], 'Lights.S01/Lights.S01E02.mkv': [GB, ep(2, [WAS, LOWER])] });
+    // Sonarr restarted since: it has forgotten the files, but not that it imported them all. Not all: told
+    await check(before, one, { arrs: [{ says: [], brought: [1, 2] }] });
+    await check(before, one, { arrs: [{ says: new Error('Sonarr GET /api/v3/manualimport: 500'), brought: [1, 2] }] });
+    await check('Some.Release was never imported.', one, { arrs: [{ says: [], brought: [1] }] });
+
+    // Several movies that Radarr takes for the one it was grabbed for; two files for an episode
+    await check('Ember Tide (2019) was never imported. Radarr took several of its files for the same movie.', { 'Tide/One.mkv': [GB, film()], 'Tide/Two.mkv': [GB, film()], 'Tide/Three.mkv': [GB, film()] });
+    await check('Harbor Lights S1E1 was never imported. Sonarr took several of its files for the same episode.', { 'Lights/a.mkv': [GB, ep(1)], 'Lights/b.mkv': [GB, ep(1)] });
+    // Two episodes in a file: Sonarr stops at the first it has better
+    await check('Harbor Lights season 1 was never imported. Sonarr compared only one of the episodes in a file that has several.', { 'Lights.S01E01E02.mkv': [GB, ep([1, 2], [LOWER], [7, 8])] });
+    await check('Harbor Lights season 1 was never imported. Sonarr compared only one of the episodes in a file that has several.', { 'Lights.S01E01E02.mkv': [GB, ep([1, 2], [LOWER], [7, 0])] });
+    // A file Sonarr has nothing to say about: a video, or anything big, in one file or in parts
+    const partly = "Harbor Lights S1E1 was never imported. Sonarr didn't look at all of its files.";
+    const loose = "Harbor Lights S1E1 was never imported. Some of its files aren't in the library.";
+    for (const name of ['Lights.S01E02.The.Interview.mkv', 'Lights.S01E02.Trailer.Harbor.mkv', 'Lights.1x02.Extras.mkv']) await check(partly, { ...one, [`Lights.S01/${name}`]: [GB] });
+    for (const name of ['Lights.S01E02.mpg', 'Lights.disc2.iso', '05 - The Interview.mkv', 'Extras/Lights.S00E01.mkv']) await check(loose, { ...one, [`Lights.S01/${name}`]: [GB] });
+    await check(loose.replace('S1E1', 'season 1'), { ...one, 'Lights.S01/Lights.S01E02.flv': [4e7, ep(2, ['Invalid season or episode'])] });
+    await check('removed', { 'Lights.S01/Lights.S01E01.mkv': [9 * GB, ep(1)], 'Lights.S01/Sample/lights-sample.mkv': [8e7] });
+    await check(loose, { ...one, 'Lights.S01/The.Sample.mkv': [5e8] });
+    await check(loose, { ...one, 'Lights.S01/e2.rar': [4e7], 'Lights.S01/e2.r00': [4e7] });
+    // A show with such a word in its name, a small season packed with a big one: imported or not
+    const park = { 'Park/Trailer.Harbor.S08/Trailer.Harbor.S08E01.mkv': [GB, ep(1)], 'Park/Trailer.Harbor.S01/Trailer.Harbor.S01E01.avi': [1.7e8, { ...ep(1, ['Invalid season or episode']), seasonNumber: 8 }] };
+    await check('Harbor Lights seasons 1 and 8 were never imported. Sonarr couldn\'t match its files to episodes.', park);
+    await check('Harbor Lights seasons 1 and 8 were only partly imported. Only part of it is in the library. Sonarr couldn\'t match its files to episodes.', park, { linked: [Object.keys(park)[0]] });
+    for (const name of ['Trailer.Harbor.The.Movie.2006.mkv', 'Trailer.Harbor.S01.DVDRip/101 - Night Boat.avi']) await check('Some.Release was only partly imported. Only part of it is in the library, finished 3 days ago.', { 'Park/Trailer.Harbor.S01E01.mkv': [GB, ep(1)], [`Park/${name}`]: [4 * GB, null] }, { linked: ['Park/Trailer.Harbor.S01E01.mkv'] });
+    // Imported with its extras: goes as ever, however big they are; an episode that isn't there is no extra
+    await check('removed', { ...one, 'Lights.S01/Featurettes/Making of.mkv': [2 * GB], 'Lights.S01/Lights.S01E01.sample.mkv': [3e7] }, { linked: [E1] });
+    await check("Some.Release was only partly imported. Only part of it is in the library, finished 3 days ago.", { ...one, 'Lights.S01/Lights.S01E02.The.Interview.mkv': [GB] }, { linked: [E1], arrs: [{ says: [] }] });
+    // Better but for its name
+    await check('Ember Tide (2019) was never imported. Radarr says: "Not a Custom Format upgrade for existing movie file(s)".', { 'Tide.mkv': [GB, film(['Not a Custom Format upgrade for existing movie file(s). AfterRename: [] (0) do not improve on Existing: [] (0) even though BeforeRename: [x] (5) did.'])] });
+    await check('Harbor Lights S1E1 was never imported. Sonarr says: "Episode 1x01 was not found in the grabbed release: Mr. Lights".', { [E1]: [GB, ep(1, ['Episode 1x01 was not found in the grabbed release: Mr. Lights'])] });
+    // Picked by hand in Radarr or Sonarr (and nothing of it was used), or added by hand to their folder
+    await check('Harbor Lights S1E1 was never imported. It was picked by hand, but the library already has it as good or better.', one, { arrs: [{ source: 'InteractiveSearch' }] });
+    await check('Harbor Lights S1E1 was never imported. It was added by hand, but the library already has it as good or better.', one, { arrs: [{ source: null }] });
+    await check('removed', { ...one, 'Lights.S01/Lights.S01E02.mkv': [GB, ep(2)] }, { linked: [E1], arrs: [{ source: 'InteractiveSearch' }] });
+    await check('Harbor Lights season 1 was never imported. It was picked by hand, but the library already has it as good or better.', { ...one, 'Lights.S01/Lights.S01E02.mpg': [GB, ep(2)] }, { arrs: [{ source: 'InteractiveSearch' }] });
+    // Two Sonarrs with the same folder: the one that downloaded it is asked; with one of them down, nothing goes or is told
+    await check('Harbor Lights S1E1 was never imported. It was picked by hand, but the library already has it as good or better.', one, { arrs: [{ name: 'Sonarr', source: null }, { name: 'Sonarr 4K', source: 'InteractiveSearch' }] });
+    await check('removed', one, { arrs: [{ name: 'Sonarr', source: null }, { name: 'Sonarr 4K' }] });
+    assert.match(await run(one, { arrs: [{ name: 'Sonarr' }, { name: 'Sonarr 4K', down: true }] }), /^keep: the library has it in the same or better quality, but Sonarr 4K couldn't be read/);
+    // Both downloaded it: both have to agree
+    assert.match(await run(one, { arrs: [{ name: 'Sonarr' }, { name: 'Sonarr 4K', says: [] }] }), /^Some\.Release was never imported\./);
+    // Started again, or a cross-seed added, while Sonarr was looking
+    const changed = 'keep: the library has it in the same or better quality, but it changed just now: looked at again next time';
+    await check(changed, one, { meanwhile: (t) => [{ ...t, active: true }] });
+    await check(changed, one, { meanwhile: (t) => [t, { ...t, id: 'bb' }] });
+    await check('keep: imported, but it changed just now: looked at again next time', one, { linked: [E1], meanwhile: (t) => [t, { ...t, id: 'bb' }] });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

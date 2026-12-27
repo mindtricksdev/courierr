@@ -175,6 +175,56 @@ test('a new show is told once (not each season and episode); a new episode alone
   }
 });
 
+test('a better copy of an episode or a movie that was there is not told again; one gone for long, or new in another library, is', async () => {
+  let clock = Date.now();
+  const copper = jf.series('s-copper', 'Copper Lane', 2026, { tvdb: 900201 });
+  const three = (id) => jf.episode(id, copper, 1, 3, 'Three', { path: `/media/episodes/Copper Lane/${id}.mkv` });
+  const tide = (id, more = {}) => jf.movie(id, 'Ember Tide', 2021, 700101, { path: `/media/movies/Ember Tide (2021)/${id}.mkv`, ...more });
+  const t = await setup({ jellyfin: { items: [copper, jf.season('s-copper-1', copper, 1), jf.episode('e1', copper, 1, 1, 'One'), three('e3-720p'), tide('m-720p')] }, now: () => clock });
+  t.jellyfin.folders = [...t.jellyfin.folders, { Name: 'Movies 4K', ItemId: 'lib-4k', CollectionType: 'movies', Locations: ['/media/movies-4k'] }];
+  const told = () => t.notes().map((n) => n.title);
+  const change = async (gone, ...added) => {
+    t.jellyfin.items = t.jellyfin.items.filter((i) => !gone.includes(i.Id));
+    t.jellyfin.items.push(...added);
+    await t.rescan();
+  };
+  try {
+    // The old one goes with the new one, after it, or just before it
+    await change(['e3-720p', 'm-720p'], three('e3-1080p'), tide('m-1080p'));
+    await change([], three('e3-2160p'));
+    await change(['e3-1080p', 'e3-2160p']);
+    clock += 5 * 60000;
+    await change([], three('e3-proper'));
+    assert.deepEqual(told().filter((x) => !/deleted/.test(x)), []);
+    assert.equal(t.logs.filter((l) => /another copy of one that was there already: not told/.test(l)).length, 4);
+    assert.equal(t.events().filter((e) => e.topic.endsWith('/item_added')).length, 4);
+    // A new episode with it is told, and so is this one once it was gone for hours
+    await change(['e3-proper'], three('e3-again'), jf.episode('e4', copper, 1, 4, 'Four'));
+    assert.deepEqual(t.notes().filter((n) => /^New/.test(n.title)).map((n) => n.message), ['S1E4 "Four" is ready to watch.']);
+    await change(['e3-again']);
+    clock += 3 * 3600000;
+    await change([], three('e3-later'));
+    assert.equal(t.notes().filter((n) => /^New/.test(n.title)).length, 2);
+    // Jellyfin's placeholder for a missing episode is no copy of it
+    const five = (id, more = {}) => ({ ...jf.episode(id, copper, 1, 5, 'Five'), ...more });
+    await change([], five('e5-missing', { Path: undefined }));
+    const news = t.notes().length;
+    await change(['e5-missing'], five('e5'));
+    assert.equal(t.notes().slice(news).filter((n) => /^New/.test(n.title)).length, 1);
+    // A Leaving Soon copy, or one in another library, is no reason to leave the movie out
+    const spring = (id, folder) => jf.movie(id, 'Second Spring', 2013, 700202, { path: `${folder}/Second Spring (2013)/${id}.mkv` });
+    const added = () => told().filter((x) => x === 'Second Spring (2013) was added to Jellyfin').length;
+    await change([], spring('ls-spring', '/data/leaving_soon/movies/media'));
+    assert.equal(added(), 0);
+    await change([], spring('m-spring', '/media/movies'));
+    assert.equal(added(), 1);
+    await change([], spring('m-spring-4k', '/media/movies-4k'));
+    assert.equal(added(), 2);
+  } finally {
+    await t.stop();
+  }
+});
+
 test('what was added while Courierr was stopped is told when it starts (the index is kept); the very first start tells nothing', async () => {
   const { mkdtempSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');

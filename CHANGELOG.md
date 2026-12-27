@@ -3,6 +3,22 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.12.1] - 2026-12-27
+
+### Fixed
+- "Clean up finished downloads" could remove a download that was never imported although your library didn't have all of
+  it: several movies in one download that Radarr took for the same one, a file with two episodes, an episode whose title
+  has a word like "Interview" or "Trailer", an old video format, or two Sonarrs sharing a folder. Now Radarr or Sonarr has
+  to account for every file in it (but 50 MB in all: subtitles, a sample), each for its own movie or episode. At any
+  doubt the download stays and you're told why.
+- One you picked by hand, or added by hand to Radarr's or Sonarr's folder, is never removed as not needed: you're told.
+- A download imported, then replaced by a better one while it was still seeding, isn't told as never imported: it's
+  cleaned up, or left alone when Radarr or Sonarr only knows that it was imported.
+- An imported download with an episode that isn't, whose title has a word like "Interview", isn't removed.
+- A better copy of a movie or an episode nobody requested, replacing the one you had, isn't told again as "New episode"
+  or "was added to Jellyfin".
+- "was only partly imported" instead of "was never imported" when part of it is in the library.
+
 ## [3.12.0] - 2026-12-26
 
 ### Changed
@@ -371,6 +387,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.12.1]: https://github.com/mindtricksdev/courierr/compare/v3.12.0...v3.12.1
 [3.12.0]: https://github.com/mindtricksdev/courierr/compare/v3.11.1...v3.12.0
 [3.11.1]: https://github.com/mindtricksdev/courierr/compare/v3.11.0...v3.11.1
 [3.11.0]: https://github.com/mindtricksdev/courierr/compare/v3.10.0...v3.11.0

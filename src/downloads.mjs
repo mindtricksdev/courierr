@@ -10,16 +10,17 @@
 //   not imported             complete for 2 days and its videos never imported (not all of them, or files missing): the
 //                            arr it belongs to is asked why (whynot.mjs). Already in the library, as good or better (a
 //                            720p that came before the 1080p): removed too, under the same conditions, and only on an
-//                            answer from that moment. Anything else is told, once, with the reason: one message for all
-//                            of them, never removed. A torrent outside the arrs' folders (added by hand) is only ever
-//                            told about
+//                            answer from that moment that accounts for every file of it, from the one that downloaded it
+//                            by its own choice (not picked by hand). Anything else, any doubt too, is told, once, with the
+//                            reason: one message for all of them, never removed. A torrent outside the arrs' folders
+//                            (added by hand) is only ever told about
 // Anything else (downloading, seeding with nothing wrong, no video at all) is left alone.
 // Every Radarr and Sonarr instance Seerr knows counts (a 4K one too): a torrent in any instance's folder is the arrs',
 // imported means hardlinked into any instance's library. An instance that doesn't answer: nothing is told that round
-// (its torrents would look added by hand, its imports missing); a torrent with every video imported is still removed.
+// (its torrents would look added by hand, its imports missing), and only a torrent with every video imported is removed.
 import { statSync, readFileSync } from 'node:fs';
 import { saveJson, trimSlash as trim, inode } from './files.mjs';
-import { join, extname } from 'node:path';
+import { join, extname, basename } from 'node:path';
 import { arrFiles } from './media.mjs';
 import { ARR_NAME } from './downloadclient.mjs';
 import { size as sayBytes, duration } from './format.mjs';
@@ -29,7 +30,19 @@ import { whyNot } from './whynot.mjs';
 const EVERY = 10 * 60000;
 const VIDEO = new Set(['.mkv', '.mp4', '.m4v', '.avi', '.ts', '.m2ts', '.mov', '.wmv', '.webm']);
 // Not the movie or episode itself: a sample, a trailer, the extras
-export const EXTRA = /(^|[/._ -])(sample|trailer|teaser|featurettes?|extras?|bonus|interviews?|behind[._ -]the[._ -]scenes|deleted[._ -]scenes)([/._ -]|$)/i;
+const EXTRA = /(^|[/._ -])(sample|trailer|teaser|featurettes?|extras?|bonus|interviews?|behind[._ -]the[._ -]scenes|deleted[._ -]scenes)([/._ -]|$)/i;
+const EXTRAS_FOLDER = /\/(samples?|trailers?|teasers?|featurettes?|extras?|bonus|interviews?|behind[._ -]the[._ -]scenes|deleted[._ -]scenes)\//i;
+const EPISODE = /(^|[^a-z0-9])(s\d{1,4}[._ -]?e\d{1,4}|\d{1,2}x\d{2,3})([^0-9]|$)/i;
+/**
+ * The names of a torrent's videos but its extras. A title can have those words too: an episode's
+ * ("Harbor.Lights.S01E02.The.Interview.mkv") is no extra, and when there's one, the word can be the show's own: then only a
+ * sample, or what's in a folder of extras, is one.
+ */
+function watched(names) {
+  const sure = (n) => EXTRAS_FOLDER.test(n) || (EXTRA.test(n) && /sample/i.test(basename(n)));
+  const titled = names.some((n) => EXTRA.test(n) && EPISODE.test(basename(n)) && !sure(n));
+  return new Set(names.filter((n) => !sure(n) && (titled || !EXTRA.test(n))));
+}
 export const NOT_IMPORTED_AFTER = 2 * 86400000;
 /** Why one wasn't imported is asked again after this long. */
 const ASK_AGAIN = 6 * 3600000;
@@ -41,8 +54,9 @@ const under = (dir, folder) => dir === folder || dir.startsWith(`${folder}/`);
  * What to do with each torrent. `torrents`: the download client's (downloadclient.mjs); `folders`: the arrs' download
  * folders (paths, or { dir, instance, app, arr, kind }); `stat(path)` → fs.Stats or null; `library`: the library files'
  * inodes (Set of "dev:ino"); `now` in ms. Returns [{ torrent, action: 'remove' | 'report' | 'keep', why, outside, missing, instance }];
- * one to report also has `left` (its videos that aren't in the library), `shared` (with another torrent), and the arr
- * it belongs to: `arr` (its API), `kind` ('movie' | 'tv').
+ * one to report also has `files` (all of them: [{ path, size, st, linked (in the library) }]), `left` (its videos that
+ * aren't in the library), `shared` (with another torrent), and `owners`, the arrs it can belong to: [{ arr (its API),
+ * kind ('movie' | 'tv') }], several when they share a folder.
  */
 export function decide(torrents, { folders: given, stat, library, now }) {
   const folders = given.map((f) => (typeof f === 'string' ? { dir: f } : f));
@@ -64,11 +78,18 @@ export function decide(torrents, { folders: given, stat, library, now }) {
   });
   return torrents.map((t) => {
     const dir = trim(t.folder);
-    const owner = folders.filter((f) => under(dir, f.dir)).sort((a, b) => b.dir.length - a.dir.length)[0];
+    const around = folders.filter((f) => under(dir, f.dir)).sort((a, b) => b.dir.length - a.dir.length);
+    const owner = around[0];
     const outside = !owner;
-    const videos = (t.files ?? []).filter((f) => VIDEO.has(extname(f.name).toLowerCase()) && !EXTRA.test(f.name)).map((f) => ({ path: join(dir, f.name), st: stat(join(dir, f.name)) }));
+    const files = (t.files ?? []).map((f) => {
+      const path = join(dir, f.name);
+      const st = stat(path);
+      return { name: f.name, path, size: f.size ?? st?.size ?? 0, st, linked: !!st && st.nlink > 1 && library.has(inode(st)) };
+    });
+    const names = watched(files.map((f) => f.name).filter((n) => VIDEO.has(extname(n).toLowerCase())));
+    const videos = files.filter((f) => names.has(f.name));
     const missing = videos.filter((v) => !v.st).length;
-    const left = videos.filter((v) => !(v.st && v.st.nlink > 1 && library.has(inode(v.st))));
+    const left = videos.filter((v) => !v.linked);
     const imported = videos.length - left.length;
     const complete = t.complete;
     const done = t.done || t.added || 0;
@@ -81,7 +102,7 @@ export function decide(torrents, { folders: given, stat, library, now }) {
       return { ...base, action: 'remove', why: 'imported' };
     }
     if (now - done < NOT_IMPORTED_AFTER) return { ...base, action: 'keep', why: 'not imported yet' };
-    return { ...base, left, shared: shared(t), ...(owner?.arr ? { arr: owner.arr, kind: owner.kind } : {}), action: 'report', why: missing ? 'files missing' : imported ? 'partly imported' : 'never imported' };
+    return { ...base, files, left, shared: shared(t), owners: around.filter((f) => f.arr && f.dir === owner.dir).map(({ arr, kind }) => ({ arr, kind })), action: 'report', why: missing ? 'files missing' : imported ? 'partly imported' : 'never imported' };
   });
 }
 
@@ -109,7 +130,7 @@ export function reportNote(reports, now, client = 'the download client') {
   // In a list it follows a colon (an app's name keeps its capital)
   const short = (d) => reason(d).replace(/\.$/, '').replace(/^(Its|Only|Added|Not)\b/, (w) => w.toLowerCase());
   return {
-    title: one ? `${name(reports[0])} was never imported` : `${reports.length} downloads were never imported`,
+    title: one ? `${name(reports[0])} ${/ seasons \d/.test(name(reports[0])) ? 'were' : 'was'} ${reports[0].why === 'partly imported' ? 'only partly' : 'never'} imported` : `${reports.length} downloads were never imported`,
     message: one ? `${reason(reports[0])} Import it ${reports[0].reason ? 'by hand ' : ''}in ${where(reports)}, or remove it from ${client}.` : `${reports.map((d) => `• ${name(d)} (${sayBytes(d.torrent.size)}): ${short(d)}`).join('\n')}\nImport them in ${where(reports)}, or remove them from ${client}.`,
     icon: 'mdi:download-off',
     color: '#ff9800',
@@ -174,7 +195,8 @@ export function downloadCleanup({ client, radarr, sonarr, radarrs = () => (radar
 
   /**
    * Why one wasn't imported (whynot.mjs), or null when that isn't known; undefined the first time the arr fails to say
-   * (nothing is told that round). Never an old answer for one that would be removed.
+   * (nothing is told that round). Never an old answer for one that would be removed. Of several arrs with the same
+   * folder, the one (or ones) that downloaded it answer.
    */
   const asked = new Map();
   async function why(d) {
@@ -182,13 +204,20 @@ export function downloadCleanup({ client, radarr, sonarr, radarrs = () => (radar
     const hit = asked.get(id);
     if (hit && !hit.failed && now() - hit.at < ASK_AGAIN && (!hit.answer?.better || active || d.shared)) return hit.answer;
     try {
-      const answer = await whyNot({ arr: d.arr, kind: d.kind, id, videos: d.left, stat });
+      const answers = await Promise.all(d.owners.map(async ({ arr, kind }) => {
+        const said = await whyNot({ arr, kind, id, files: d.files, left: d.left, stat });
+        return said && { ...said, app: arr.name };
+      }));
+      // Downloaded by several: it goes only if every one of them agrees
+      const theirs = answers.filter((a) => a?.grabbed);
+      const answer = theirs.find((a) => !a.better) ?? theirs[0] ?? answers.find(Boolean) ?? null;
       asked.set(id, { at: now(), answer });
       return answer;
     } catch (error) {
       log(`${name}: couldn't ask ${d.app} why it wasn't imported (${error.message})`);
-      asked.set(id, { at: now(), answer: null, failed: !hit?.failed });
-      return hit?.failed ? null : undefined;
+      const answer = hit?.failed ? { title: null, better: false, reason: `${d.app} didn't say why.` } : undefined;
+      asked.set(id, { at: now(), answer, failed: !answer });
+      return answer;
     }
   }
 
@@ -215,14 +244,24 @@ export function downloadCleanup({ client, radarr, sonarr, radarrs = () => (radar
       if (st) library.add(inode(st));
     }
     const decisions = decide(torrents, { folders: where, stat, library, now: now() });
-    for (const d of decisions.filter((x) => x.action === 'report' && x.arr && !x.missing)) {
+    for (const d of decisions.filter((x) => x.action === 'report' && x.owners.length && !x.missing)) {
       const answer = await why(d);
       if (answer === undefined) Object.assign(d, { action: 'keep', why: `${d.why} (${d.app} didn't say why: asked again)` });
       if (!answer) continue;
-      Object.assign(d, { title: answer.title, reason: answer.reason });
+      Object.assign(d, { title: answer.title, reason: answer.reason, ...(answer.app ? { app: answer.app } : {}) });
+      if (answer.imported) Object.assign(d, { action: 'keep', why: 'imported before, no longer linked to the library' });
       if (!answer.better) continue;
-      const stays = d.torrent.active ? ', still seeding' : d.shared ? ', but another torrent shares its files (a cross-seed)' : '';
+      const stays = d.torrent.active ? ', still seeding' : d.shared ? ', but another torrent shares its files (a cross-seed)' : partial ? `, but ${partial}` : '';
       Object.assign(d, { action: stays ? 'keep' : 'remove', why: HAVE + stays, have: true });
+    }
+    // Asking takes a while: the client's torrents once more, for one started again or a cross-seed added meanwhile
+    const going = decisions.filter((x) => x.action === 'remove');
+    if (going.length) {
+      const again = new Map(decide(await dc.torrents(), { folders: where, stat, library, now: now() }).map((x) => [x.torrent.id, x]));
+      for (const d of going) {
+        const x = again.get(d.torrent.id);
+        if (x?.action !== (d.have ? 'report' : 'remove') || x.shared || x.torrent.active) Object.assign(d, { action: 'keep', why: `${d.have ? HAVE : d.why}, but it changed just now: looked at again next time` });
+      }
     }
     for (const d of decisions.filter((x) => x.action === 'remove')) {
       try {

@@ -1,7 +1,7 @@
 // What's new in Jellyfin's library (items.mjs hands it over, from the Webhook plugin's ItemAdded payloads): "X was added to Jellyfin" ("New episode of X").
 // A copy in Janitorr's Leaving Soon libraries is only an event here (its message: leaving.mjs). Told once per thing: a new show once (not each season and episode
 // with it), a new season of a show once, a new episode alone each; a show arriving in Leaving Soon once per season
-// (Janitorr lists seasons).
+// (Janitorr lists seasons). A better copy of a movie or an episode that was there already is only an event too.
 import { watching, poster, eventItem, numbered } from './text.mjs';
 
 /** The items worth a message among those added (the rest came with them). */
@@ -32,6 +32,7 @@ export function announcer({ library, notify, event, log, requested = null, publi
     const list = heads(added);
     if (!list.length) return [];
     const out = [];
+    const ids = new Set(added.map((r) => r.id));
     const theirs = (!test && (await requested?.arrived(added).catch((error) => void log(`requested: ${error.message}: told as any other`)))) || new Set();
     for (const it of list) {
       const show = it.seriesId ? library.get(it.seriesId) : null;
@@ -39,7 +40,12 @@ export function announcer({ library, notify, event, log, requested = null, publi
       const full = { ...it, year: it.year ?? show?.year, overview: it.overview ?? '' };
       log(`jellyfin: ${it.type} "${watching(it)}" added${it.leaving ? ' (a Leaving Soon copy)' : ''}`);
       event('jellyfin', it.leaving ? 'leaving_soon' : 'item_added', { item: eventItem(it, { ids: true }) }, { test });
-      if (!theirs.has(it.id) && !it.leaving) out.push(await notify(available(full, show, publicUrl(), it.type === 'Episode' && it.seriesId ? await requested?.releasedText([it]) : ''), { test }));
+      if (theirs.has(it.id) || it.leaving) continue;
+      if (!test && library.another(it, ids)) {
+        log(`jellyfin: ${it.type} "${watching(it)}": another copy of one that was there already: not told`);
+        continue;
+      }
+      out.push(await notify(available(full, show, publicUrl(), it.type === 'Episode' && it.seriesId ? await requested?.releasedText([it]) : ''), { test }));
     }
     if (!test && list.some((r) => !r.leaving)) changed();
     return out;
