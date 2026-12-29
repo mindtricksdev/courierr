@@ -9,11 +9,11 @@ export const WINDOW = 3600000;
 /**
  * { file (null: nothing is kept), log, now } → {
  *   queued     gone from the library, not in a check yet: id → its record, `at` when it went,
- *   pending    the checks in hand: id → { id, kind, key, items, at },
+ *   pending    the checks in hand: id → { id, kind, key, items, at, confirmed },
  *   held       the checks waiting for a person to confirm: id → the check, `heldAt`,
  *   removals   when the last ones happened (ms, oldest first),
  *   left       what the last run left in `pending` and `queued`, as lists,
- *   heldTold   whether the message about the held ones was sent,
+ *   heldToldAt when the message about the held ones was sent (ms; 0: not),
  *   forgetOldRemovals(), save() }.
  */
 export function deletionState({ file, log, now }) {
@@ -23,7 +23,7 @@ export function deletionState({ file, log, now }) {
     held: new Map(),
     removals: [],
     left: { pending: [], queued: [] },
-    heldTold: false,
+    heldToldAt: 0,
 
     /** Drops the removals too old to count. */
     forgetOldRemovals() {
@@ -41,6 +41,7 @@ export function deletionState({ file, log, now }) {
           queued: [...state.queued.values()],
           held: [...state.held.values()],
           removals: state.removals,
+          heldToldAt: state.heldToldAt,
         });
       } catch (error) {
         log(`deletions: can't keep the checks in hand in ${file} (${error.message})`);
@@ -59,7 +60,8 @@ export function deletionState({ file, log, now }) {
       for (const entry of saved.held ?? []) state.held.set(entry.id, entry);
       const recent = (saved.removals ?? []).filter((t) => Number.isFinite(t) && now() - t <= WINDOW);
       state.removals.push(...recent.sort((a, b) => a - b));
-      state.heldTold = state.held.size > 0;
+      // (not kept before 3.13: they count as told)
+      state.heldToldAt = saved.heldToldAt ?? Math.max(0, ...[...state.held.values()].map((entry) => entry.heldAt || 0));
     } catch (error) {
       if (error.code !== 'ENOENT') log(`deletions: ${file} can't be read (${error.message}): no checks to resume`);
     }

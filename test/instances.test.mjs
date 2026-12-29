@@ -830,9 +830,11 @@ test('downloads: one the library has as good or better stays, and is told, at an
       'Lights.S01E02.The.Interview.mkv',
       'Lights.S01E02.Trailer.Harbor.mkv',
       'Lights.1x02.Extras.mkv',
+      '05 - The Interview.mkv',
+      'The.Sample.mkv',
     ])
       await check(partly, { ...one, [`Lights.S01/${name}`]: [GB] });
-    for (const name of ['Lights.S01E02.mpg', 'Lights.disc2.iso', '05 - The Interview.mkv', 'Extras/Lights.S00E01.mkv'])
+    for (const name of ['Lights.S01E02.mpg', 'Lights.disc2.iso', 'Extras/Lights.S00E01.mkv'])
       await check(loose, { ...one, [`Lights.S01/${name}`]: [GB] });
     await check(loose.replace('S1E1', 'season 1'), {
       ...one,
@@ -842,7 +844,6 @@ test('downloads: one the library has as good or better stays, and is told, at an
       'Lights.S01/Lights.S01E01.mkv': [9 * GB, ep(1)],
       'Lights.S01/Sample/lights-sample.mkv': [8e7],
     });
-    await check(loose, { ...one, 'Lights.S01/The.Sample.mkv': [5e8] });
     await check(loose, { ...one, 'Lights.S01/e2.rar': [4e7], 'Lights.S01/e2.r00': [4e7] });
     // A show with such a word in its name, a small season packed with a big one: imported or not
     const park = {

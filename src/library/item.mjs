@@ -1,10 +1,13 @@
 // A movie, show, season or episode as the index keeps it: a record.
 //
-// { id, type: Movie | Series | Season | Episode, name, year, tmdb, imdb, tvdb, path, library (its name), leaving (in a
-//   Leaving Soon library), seriesId, series, season, episode, runtimeTicks }, and later `size` and `soon`
-//   (../library.mjs).
+// { id, type: Movie | Series | Season | Episode, name, year, tmdb, imdb, tvdb, path (none: an episode nobody has, which
+//   a plugin like TheTVDB's lists as missing), library (its name), leaving (in a Leaving Soon library), seriesId,
+//   series, season, episode, episodeEnd (the last one of a file with several), runtimeTicks }, and later `size` and
+//   `soon` (../library.mjs).
 
 const LEAVING_SOON = /leaving[\s_-]*soon/i;
+/** The most episodes a file is taken to hold: more is a name misread. */
+const MOST_EPISODES = 10;
 const text = (v) => (v === undefined || v === null || v === '' ? undefined : String(v));
 
 /** Whether one of Jellyfin's libraries is one of Janitorr's Leaving Soon ones: by its name, or its folder's. */
@@ -31,7 +34,7 @@ export function record(item, folders, series = null) {
   const home = !folder && series ? series : { library: folder?.name, leaving: !!folder?.leaving };
   const numbers = {
     Season: { season: item.IndexNumber },
-    Episode: { season: item.ParentIndexNumber, episode: item.IndexNumber },
+    Episode: { season: item.ParentIndexNumber, episode: item.IndexNumber, episodeEnd: item.IndexNumberEnd },
   }[type];
   return {
     id: item.Id,
@@ -46,10 +49,40 @@ export function record(item, folders, series = null) {
     series: text(item.SeriesName),
     season: numbers?.season ?? undefined,
     episode: numbers?.episode ?? undefined,
+    episodeEnd: numbers?.episodeEnd ?? undefined,
     runtimeTicks: item.RunTimeTicks ?? undefined,
     library: home.library,
     leaving: home.leaving,
   };
+}
+
+/**
+ * The numbers of the episodes in an episode's file: usually one ("S01E01-E02" has two). Jellyfin misreads some names as
+ * holding several ("S01E05-10bit", "S01E05-7 Days Later"): the last number must be written as an episode's, "E07",
+ * "x07" or "-07".
+ */
+export function episodesIn({ episode, episodeEnd, path }) {
+  if (episode == null) return [];
+  const more = episodeEnd - episode;
+  const file = (path ?? '').split(/[/\\]/).at(-1);
+  const isNamed = () => new RegExp(`([ex]0*|-0+)${episodeEnd}(?![0-9a-z])`, 'i').test(file);
+  const count = more > 0 && more < MOST_EPISODES && isNamed() ? more + 1 : 1;
+  return Array.from({ length: count }, (_, i) => episode + i);
+}
+
+/**
+ * The items (records) without those that never had a file: the episodes a plugin lists as missing, which come and go by
+ * themselves, and a season with nothing else.
+ */
+export function withFiles(items) {
+  const isMissing = (r) => r.type === 'Episode' && !r.path;
+  const isOnlyMissing = (season) => {
+    const episodes = items.filter(
+      (r) => r.type === 'Episode' && r.seriesId === season.seriesId && r.season === season.season,
+    );
+    return episodes.length > 0 && episodes.every(isMissing);
+  };
+  return items.filter((r) => (r.type === 'Season' ? !isOnlyMissing(r) : !isMissing(r)));
 }
 
 /**

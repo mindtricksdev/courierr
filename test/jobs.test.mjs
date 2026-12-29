@@ -8,14 +8,16 @@ import {
   mkdirSync,
   writeFileSync,
   linkSync,
+  chownSync,
   statSync,
   readFileSync,
   chmodSync,
+  readdirSync,
   rmSync,
   existsSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { trimmer } from '../src/tracks.mjs';
 import { chooseStreams, externalLanguages, keptEndFrom, verifyRemux } from '../src/tracks/rules.mjs';
 import { dropped } from '../src/tracks/words.mjs';
@@ -131,9 +133,31 @@ test('tracks: never a file without audio; an unknown original language keeps all
   assert.deepEqual(chooseStreams(extras, { wanted: ES_EN, original: 'eng', code }).keep, [0, 1, 6, 3, 4, 5]);
 });
 
+test('tracks: no track in the original language, whatever code it has → all audio stays; one language under several codes is one', () => {
+  // Filipino (fil) is Radarr's and Bazarr's Tagalog (tgl)
+  const list = languages([...LIST, { name: 'Tagalog', code2: 'tl', code3: 'tgl' }]);
+  const film = probe([video(0), audio(1, 'fil'), audio(2, 'eng'), audio(3, 'rus')]);
+  for (const name of ['Tagalog', 'Filipino'])
+    assert.deepEqual(
+      chooseStreams(film, { wanted: ES_EN, original: list.byName(name), code: list.code }).keep,
+      [0, 1, 2],
+    );
+  assert.deepEqual(
+    ['scr', 'mol', 'pes', 'iw', 'in'].map((c) => list.code(c)),
+    ['hrv', 'ron', 'fas', 'heb', 'ind'],
+  );
+  // The original one tagged with a code nobody knows, next to a track in a profile language
+  const odd = probe([video(0), audio(1, 'xqz'), audio(2, 'eng'), audio(3, 'rus')]);
+  assert.deepEqual(chooseStreams(odd, { wanted: ES_EN, original: 'tgl', code: list.code }).drop, []);
+});
+
 test('tracks: Bazarr\'s subtitle files next to a video count ("<name>.es.srt", "<name>.es.forced.srt"), other videos\' don\'t', () => {
   const names = ['Film.mkv', 'Film.es.srt', 'Film.en.forced.ass', 'Film.nfo', 'Other.de.srt', 'Film.xx.srt'];
   assert.deepEqual([...externalLanguages('/m/Film.mkv', { code, list: () => names })].sort(), ['eng', 'spa']);
+  // "hi" after a language is "hearing impaired", alone it's Hindi
+  const hindi = languages([...LIST, { name: 'Hindi', code2: 'hi', code3: 'hin' }]);
+  const heard = (name) => [...externalLanguages('/m/Film.mkv', { code: hindi.code, list: () => [name] })];
+  assert.deepEqual([heard('Film.en.hi.srt'), heard('Film.hi.srt')], [['eng'], ['hin']]);
   assert.deepEqual(
     [
       ...externalLanguages('/m/Gone.mkv', {
@@ -279,24 +303,30 @@ function trimSetup({
     get: () => null,
   };
   const notes = [];
-  const t = trimmer({
-    radarr,
-    sonarr,
-    jellyfin,
-    bazarr,
-    client,
-    library,
-    notify: async (n) => notes.push(n),
-    log: (l) => logs.push(l),
-    file: join(dir, 'tracks.json'),
-    run,
-    pauseMs: 0,
-    sleep: async () => {},
-  });
+  const stateFile = join(dir, 'tracks.json');
+  /** Courierr started again, on the same files. */
+  const again = (more) =>
+    trimmer({
+      radarr,
+      sonarr,
+      jellyfin,
+      bazarr,
+      client,
+      library,
+      notify: async (n) => notes.push(n),
+      log: (l) => logs.push(l),
+      file: stateFile,
+      run,
+      pauseMs: 0,
+      sleep: async () => {},
+      ...more,
+    });
   return {
     dir,
     path,
-    t,
+    stateFile,
+    again,
+    t: again(),
     calls,
     ran,
     notes,
@@ -392,6 +422,88 @@ test('tracks: a file someone is watching is never replaced: not copied, or its c
     rmSync(s2.dir, { recursive: true, force: true });
   }
   rmSync(s.dir, { recursive: true, force: true });
+});
+
+test("tracks: foreign subtitles kept for want of one in the profile's languages go once Bazarr's arrives; nothing is probed before", async () => {
+  const streams = [video(0), audio(1, 'kor'), sub(2, 'rus'), sub(3, 'ara')];
+  const s = trimSetup({ streams });
+  await s.t.refresh();
+  assert.equal(await s.t.handle(s.file), 'kept');
+  assert.equal(await s.t.handle(s.file), 'done');
+  const besides = s.path.replace(/mkv$/, '');
+  writeFileSync(`${besides}de.srt`, 'x');
+  assert.equal(await s.t.handle(s.file), 'done', 'not a profile language');
+  assert.deepEqual(s.ran, ['ffprobe']);
+  writeFileSync(`${besides}es.srt`, 'x');
+  assert.equal(await s.t.handle(s.file), 'trimmed');
+  assert.match(s.logs.join('\n'), /removed 2 subtitles/);
+  assert.equal(await s.t.handle(s.file), 'done');
+  // A tracks.json from before this was kept apart: looked at again, once, only with such a file next to it
+  const old = trimSetup({ streams });
+  const st = statSync(old.path);
+  const kept = { done: { [old.path]: `${st.size}:${Math.round(st.mtimeMs)}` } };
+  writeFileSync(old.stateFile, JSON.stringify(kept));
+  const t = old.again();
+  await t.refresh();
+  assert.equal(await t.handle(old.file), 'done');
+  assert.deepEqual(old.ran, []);
+  writeFileSync(`${old.path.replace(/mkv$/, '')}en.srt`, 'x');
+  assert.equal(await t.handle(old.file), 'trimmed');
+  for (const x of [s, old]) rmSync(x.dir, { recursive: true, force: true });
+});
+
+test('tracks: a file upgraded or deleted while Jellyfin says whether it plays is never replaced by the copy of the old one', async () => {
+  for (const [expected, change] of [
+    ['changed', (path) => writeFileSync(path, Buffer.alloc(9000))],
+    ['missing', (path) => rmSync(path)],
+  ]) {
+    let asked = 0;
+    const s = trimSetup({
+      streams: [video(0), audio(1, 'kor'), audio(2, 'rus')],
+      // The second time: after the copy, right before the swap
+      sessions: () => {
+        if (++asked === 2) change(s.path);
+        return [];
+      },
+    });
+    await s.t.refresh();
+    assert.equal(await s.t.handle(s.file), expected);
+    assert.equal(existsSync(s.path) ? statSync(s.path).size : null, expected === 'changed' ? 9000 : null);
+    assert.deepEqual(
+      readdirSync(dirname(s.path)).filter((name) => name.endsWith('~')),
+      [],
+      'no copy left',
+    );
+    rmSync(s.dir, { recursive: true, force: true });
+  }
+});
+
+test("tracks: a file whose group Courierr can't give is left alone, not copied every time", async (ctx) => {
+  const s = trimSetup({ streams: [video(0), audio(1, 'kor'), audio(2, 'rus')] });
+  const folder = dirname(s.path);
+  const { gid } = statSync(s.path);
+  const isRoot = process.getuid() === 0;
+  const uid = isRoot ? 1000 : process.getuid();
+  const group = isRoot ? 1001 : process.getgroups().find((g) => g !== gid);
+  try {
+    if (group === undefined) return ctx.skip('this user has only one group');
+    chownSync(s.path, uid, group);
+    const names = readdirSync(folder);
+    // None of its groups, and a file made next to it gets another one
+    const left = s.again({ uid, gids: [gid] });
+    await left.refresh();
+    assert.equal(await left.handle(s.file), 'not ours');
+    assert.deepEqual([s.ran, readdirSync(folder)], [[], names]);
+    // The folder gives its group to what's made in it (setgid)
+    chownSync(folder, uid, group);
+    chmodSync(folder, 0o2775);
+    const given = s.again({ uid, gids: [gid] });
+    await given.refresh();
+    assert.equal(await given.handle(s.file), 'trimmed');
+    assert.equal(statSync(s.path).gid, group);
+  } finally {
+    rmSync(s.dir, { recursive: true, force: true });
+  }
 });
 
 test('tracks: a file still seeding (hardlinked, or a file the download client has) is left for later, not even probed', async () => {
@@ -749,6 +861,87 @@ test('downloads: removed only when stopped, complete, in an arr folder, every vi
     X2: 'keep: imported, but another torrent shares its files (a cross-seed)',
   });
   assert.equal(out.find((d) => d.torrent.name === 'Northbound Sky').outside, true);
+  // The library's own file is the torrent's (imported where it lies; its other link is a backup's): never removed
+  const [inPlace] = decide([generic(torrents.find((t) => t.name === 'Done'))], {
+    folders: ['/d/complete/radarr'],
+    stat,
+    library,
+    libraryPaths: new Set(['/d/complete/radarr/Done/d.mkv']),
+    now: NOW,
+  });
+  assert.equal(`${inPlace.action}: ${inPlace.why}`, "keep: its files are the library's own");
+  // One video imported, one not: whether that one is only an extra
+  const isLeftOut = (missing, imported) => {
+    const files = [missing, imported].map(([name, size]) => ({ name, size }));
+    const [d] = decide([{ ...generic(torrents.find((t) => t.name === 'Done')), files }], {
+      folders: ['/d/complete/radarr'],
+      stat: (path) => (path.endsWith(imported[0]) ? lib(20) : alone()),
+      library,
+      now: NOW,
+    });
+    return d.action === 'remove';
+  };
+  for (const [missing, imported] of [
+    [
+      ['Comet/Trailer.mkv', 90e6],
+      ['Comet/Glass.Comet.2024.mkv', 8e9],
+    ],
+    [
+      ['Comet/glass-comet-sample.mkv', 80e6],
+      ['Comet/The.Interview.At.Sea.2024.mkv', 9e9],
+    ],
+    [
+      ['Comet/Interviews/Ana.mkv', 1e9],
+      ['Comet/Glass.Comet.2024.mkv', 8e9],
+    ],
+    [
+      ['Lights/Extras/Lights.S00E01.mkv', 1e9],
+      ['Lights/Lights.S01E01.mkv', 2e9],
+    ],
+    [
+      ['Lights/Sample/lights.s01e01.mkv', 6e7],
+      ['Lights/Lights.S01E01.mkv', 2e9],
+    ],
+  ])
+    assert.equal(isLeftOut(missing, imported), true, missing[0]);
+  for (const [missing, imported] of [
+    // The word is in the title, or in the torrent's: a small old copy beside a big one
+    [
+      ['Trailer.Harbor.Movies/Trailer.Harbor.2006.avi', 734e6],
+      ['Trailer.Harbor.Movies/Trailer.Harbor.Two.mkv', 8.5e9],
+    ],
+    [
+      ['The.Interview.And.Others/Small.Film.1999.avi', 700e6],
+      ['The.Interview.And.Others/Comet.2160p.mkv', 50e9],
+    ],
+    [
+      ['Pack/The.Interview/The.Interview.1999.avi', 700e6],
+      ['Pack/Glass.Comet.2160p.mkv', 50e9],
+    ],
+    // Short episodes with no number that says so
+    [
+      ['Interviews/Interviews with Ana - 01.mkv', 48e6],
+      ['Interviews/Interviews with Ana - 02.mkv', 53e6],
+    ],
+    [
+      ['Extra/Extra.2026.12.01.mp4', 45e6],
+      ['Extra/Extra.2026.12.02.mp4', 52e6],
+    ],
+    [
+      ['Pack/Bonus.Night.mp4', 45e6],
+      ['Pack/Quiet.Harbor.mp4', 52e6],
+    ],
+    [
+      ['Pack/The.Interview.1999.480p.avi', 290e6],
+      ['Pack/Glass.Comet.2024.mkv', 3e9],
+    ],
+    // A show called so, in its own folder
+    [
+      ['Pack/Extras/Extras.S01E01.1080p.mkv', 1.5e9],
+      ['Pack/Harbor/Harbor.Lights.S01E01.mkv', 2e9],
+    ],
+  ])
+    assert.equal(isLeftOut(missing, imported), false, missing[0]);
   // Imported, but somewhere the arrs don't download to: never removed
   const manual = decide(
     [generic({ ...torrents[0], downloadDir: '/d/complete', files: [{ name: 'sonarr/Show.S01/e1.mkv', length: big }] })],

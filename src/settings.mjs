@@ -27,6 +27,12 @@ const API_KEY = /^[0-9a-f]{32}$/;
 const PUBLIC_URLS = { seerrPublicUrl: "Seerr's public URL", jellyfinPublicUrl: "Jellyfin's public URL" };
 const CONNECTIONS = ['seerr', 'bazarr', 'downloadClient', 'mqtt'];
 const SECRETS = new Set(['apiKey', 'password']);
+/** What only a signed-in administrator may change, and how the page calls it. */
+const GUARDED = {
+  connections: (s) => [CONNECTIONS.map((k) => s[k]), Object.keys(PUBLIC_URLS).map((k) => s.general[k])],
+  notifications: (s) => s.notifications,
+  'who may sign in': (s) => [s.general.authRequired, s.general.frameFrom],
+};
 
 const newApiKey = () => randomBytes(16).toString('hex');
 const isSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -62,8 +68,8 @@ function maskSecrets(section) {
  * { file (settings.json or null), log, initial (instead of the file, for the tests), overrides (config.mjs's
  *   readOverrides), readOnly (never writes: for check.mjs), keys: { seerr(), bazarr(), downloadClient() } (each one's
  *   own key or login from a mounted config folder, or null: keys.mjs) }.
- * Returns { get(), feature(name), connections(), candidate(kind, value), view(), locked(), save(next), apiKey(),
- * regenerateKey(), onChange(fn) }.
+ * Returns { get(), feature(name), connections(), candidate(kind, value), guardedIn(next), view(), locked(), save(next),
+ * apiKey(), regenerateKey(), onChange(fn) }.
  */
 export function settingsStore({
   file = null,
@@ -208,23 +214,23 @@ export function settingsStore({
 
   // ---- as changed
 
-  /** The settings `next` would make (checked; throws on a bad one), without keeping them. */
-  function build(next) {
+  /** The settings `next` would make of `base` (checked; throws on a bad one), without keeping them. */
+  function build(next, base = current) {
     const given = next || {};
-    const savedConnection = (c) => current.notifications.find((o) => o.id === c.id);
+    const savedConnection = (c) => base.notifications.find((o) => o.id === c.id);
     return {
-      general: buildGeneral(given.general ?? {}),
-      features: withFeatures(current.features, given.features),
-      notifications: given.notifications?.map((c) => cleanConnection(c, savedConnection(c))) ?? current.notifications,
-      downloadClient: buildWhole('downloadClient', given),
-      seerr: buildFields('seerr', given),
-      bazarr: buildFields('bazarr', given),
-      mqtt: buildWhole('mqtt', given),
+      general: buildGeneral(given.general ?? {}, base),
+      features: withFeatures(base.features, given.features),
+      notifications: given.notifications?.map((c) => cleanConnection(c, savedConnection(c))) ?? base.notifications,
+      downloadClient: buildWhole('downloadClient', given, base),
+      seerr: buildFields('seerr', given, base),
+      bazarr: buildFields('bazarr', given, base),
+      mqtt: buildWhole('mqtt', given, base),
     };
   }
 
-  function buildGeneral(given) {
-    const general = { ...current.general };
+  function buildGeneral(given, base) {
+    const general = { ...base.general };
     if (given.authRequired !== undefined) {
       if (!AUTH_REQUIRED.includes(given.authRequired))
         throw new Error('Authentication Required is "enabled" or "disabledForLocalAddresses"');
@@ -240,18 +246,37 @@ export function settingsStore({
   }
 
   /** The download client or the broker: not changed when the environment sets it. */
-  const buildWhole = (name, given) =>
-    name in given && !env[name] ? clean[name](given[name], current[name]) : current[name];
+  const buildWhole = (name, given, base) =>
+    name in given && !env[name] ? clean[name](given[name], base[name]) : base[name];
 
   /** Seerr or Bazarr: the environment's fields win, and a secret from it isn't written to settings.json. */
-  function buildFields(name, given) {
-    const saved = current[name];
+  function buildFields(name, given, base) {
+    const saved = base[name];
     const { url, apiKey } = env[name];
     if (!(name in given) || (name === 'seerr' && url && apiKey)) return saved;
     const section = given[name] ? { ...given[name], ...(url ? { url } : {}), ...(apiKey ? { apiKey } : {}) } : null;
     const next = clean[name](section, saved);
     if (next && apiKey) next.apiKey = (saved?.url === next.url && saved.apiKey) || '';
     return next;
+  }
+
+  /**
+   * Which of the GUARDED settings `next` would change, by name (throws on a bad one, as save() does). Each saved secret
+   * is replaced by a random one first: only one sent back masked is unchanged, whatever else is sent is a change. Were
+   * it compared with the saved one, the answer would tell a visitor who guesses when the guess is right.
+   */
+  function guardedIn(next) {
+    // (an address: some secrets are one, like a webhook's)
+    const standIn = `http://${randomBytes(16).toString('hex')}/`;
+    const hidden = (section) =>
+      section && Object.fromEntries(Object.entries(section).map(([k, v]) => [k, v === MASK ? standIn : v]));
+    const now = {
+      ...current,
+      notifications: current.notifications.map((c) => ({ ...c, fields: hidden(masked(c).fields) })),
+      ...Object.fromEntries(CONNECTIONS.map((k) => [k, hidden(maskSecrets(current[k]))])),
+    };
+    const then = build(next, now);
+    return Object.keys(GUARDED).filter((name) => !isSame(GUARDED[name](then), GUARDED[name](now)));
   }
 
   function sayChanges(before) {
@@ -308,6 +333,7 @@ export function settingsStore({
     connections,
     /** A connection as it would be used if `value` were saved (Settings' Test buttons): connections()'s shape. */
     candidate: (kind, value) => connections(build({ [kind]: value }))[kind],
+    guardedIn,
     /** The settings as the page may see them: what's used (the environment's where it sets them), secrets masked. */
     view,
     /**

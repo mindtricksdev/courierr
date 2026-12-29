@@ -235,6 +235,7 @@ export function courierr(
     cleanup: () => feature('cleanupOnDelete'),
     dryRun: () => feature('cleanupDryRun'),
     settleMs: cfg.settleMs,
+    startingMs: cfg.startingMs,
     changed: () => sensors.soon(),
     now,
     sleep,

@@ -2,7 +2,7 @@
 // Pages like the *arr apps' (pages/): Activity, Library, Downloads, Settings (General, Connections, Features,
 // Notifications), System (Status, Tasks, Logs). What they share is in lib/.
 import { SIGNED_OUT } from './lib/api.js';
-import { open, setPages } from './lib/frame.js';
+import { LOCAL, open, setPages } from './lib/frame.js';
 import { activityPage } from './pages/activity.js';
 import { connectionsPage } from './pages/connections.js';
 import { downloadsPage } from './pages/downloads.js';
@@ -34,8 +34,9 @@ addEventListener(SIGNED_OUT, () => renderSignIn());
 
 try {
   const { signedIn, user, setup } = await (await fetch('/api/v1/auth', { credentials: 'same-origin' })).json();
-  if (signedIn) open(user);
-  else if (setup) renderSetup();
+  // While Seerr isn't set up nobody can sign in, and a local visitor may not set it: the setup's token does
+  if (setup && (!signedIn || user === LOCAL)) renderSetup();
+  else if (signedIn) open(user);
   else renderSignIn();
 } catch {
   renderSignIn({ error: 'Courierr doesn’t answer.' });

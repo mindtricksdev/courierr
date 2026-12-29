@@ -94,11 +94,11 @@ export function leavingSoon({
     return to ? { to, name: person(by.displayName || by.username || to), user: by.jellyfinUserId ?? null } : null;
   }
 
-  /** The season's episodes in the library, in order. */
+  /** The season's episodes in the library, in order (not those a plugin lists as missing: they have no path). */
   const episodesOf = (show, season) =>
     library
       .all()
-      .filter((r) => r.type === 'Episode' && !r.leaving && r.seriesId === show.id && r.season === season)
+      .filter((r) => r.type === 'Episode' && r.path && !r.leaving && r.seriesId === show.id && r.season === season)
       .sort((a, b) => a.episode - b.episode);
 
   /** How far they are: { done, where: "you're on episode 4 of 10" or '' }. */

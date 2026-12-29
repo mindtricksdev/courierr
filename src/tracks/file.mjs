@@ -42,12 +42,12 @@ export function removeIfThere(path) {
 
 /**
  * { state and save() (tracks.json: ../tracks.mjs), intent (intent.mjs), tools (ffmpeg.mjs), jellyfin, library,
- * radarrs(),
- *   sonarrs(), log, journal, now, uid, stopped() }.
+ *   radarrs(), sonarrs(), log, journal, now, uid and gids (who Courierr runs as: its user, its groups), stopped() }.
  * Returns { handle(file) → what happened to it, a word (for the run's counts), plan(file) }.
  */
 export function fileTrimmer(parts) {
   const { state, save, intent, tools, jellyfin, library, radarrs, sonarrs, log, journal, now, uid, stopped } = parts;
+  const { gids } = parts;
 
   async function handle(f) {
     const format = FORMATS[extname(f.path).toLowerCase()];
@@ -63,10 +63,10 @@ export function fileTrimmer(parts) {
     const leave = whyLeave(f, before, key);
     if (leave) return leave;
 
-    const { probe, keep, drop } = await plan(f);
+    const { probe, keep, drop, waits } = await plan(f);
     if (stopped()) return 'stopped';
     if (!drop.length) {
-      state.done[f.path] = key;
+      lookedAt(f.path, key, waits);
       save();
       return 'kept';
     }
@@ -84,7 +84,7 @@ export function fileTrimmer(parts) {
     state.current = null;
     if (result.failure) return failed(f, key, result);
     if (!result.replaced) return result.leave;
-    remember(f, { before, probe, keep, drop });
+    remember(f, { before, probe, keep, drop, waits });
     await tellApps(f).catch((error) => log(`${nameOf(f)}: done, but ${error.message}`));
     return 'trimmed';
   }
@@ -94,13 +94,46 @@ export function fileTrimmer(parts) {
     if (state.done[f.path] === key) return 'done';
     if (state.failed[f.path]?.key === key) return 'failed';
     // No profile (or Bazarr doesn't know it yet): no intent, nothing done; asked again next pass
-    if (!intent.profileOf(f).wanted.length) return 'no profile';
+    const { wanted } = intent.profileOf(f);
+    if (!wanted.length) return 'no profile';
+    if (state.waiting[f.path] === key && !hasSubtitle(f.path, wanted)) return 'done';
     if (intent.isSeeding(st)) return 'seeding';
-    // Not running as root: only its own files can keep their owner (README.md, "PUID and PGID"); others are left
-    if (uid !== 0 && st.uid !== uid) return 'not ours';
+    // Not running as root: only its own files can keep their owner and group (README.md, "File owners"); others are left
+    if (uid !== 0 && (st.uid !== uid || !canGive(f.path, st.gid))) return 'not ours';
     // Janitorr is about to delete it (its Leaving Soon copy): not worth a remux
     if (itemOf(f.path)?.soon) return 'leaving soon';
     return null;
+  }
+
+  /** Whether a subtitle file next to it (Bazarr's) is in a wanted language. */
+  function hasSubtitle(path, wanted) {
+    const external = externalLanguages(path, { code: intent.code });
+    return wanted.some((language) => external.has(language));
+  }
+
+  /** Whether a file made next to it can have that group: one of Courierr's, or the folder gives it (setgid). */
+  function canGive(path, gid) {
+    if (gids.includes(gid)) return true;
+    const trial = partialName(path);
+    try {
+      closeSync(openSync(trial, 'w'));
+      return statSync(trial).gid === gid;
+    } catch {
+      // It can't write there: the copy says so
+      return true;
+    } finally {
+      removeIfThere(trial);
+    }
+  }
+
+  /**
+   * Remembered as done; one that keeps its foreign subtitles until there's one in a wanted language, until a subtitle
+   * file in one comes next to it.
+   */
+  function lookedAt(path, key, waits) {
+    delete state.done[path];
+    delete state.waiting[path];
+    (waits ? state.waiting : state.done)[path] = key;
   }
 
   /** What a file keeps and drops, as a trim would decide it (check.mjs shows it too): probes it. */
@@ -143,14 +176,15 @@ export function fileTrimmer(parts) {
     if (stopped()) return { leave: 'stopped' };
     if (wrong) return failure(`the copy didn't check out: ${wrong}`, true);
 
-    const leave = await changedMeanwhile(f, before, key);
-    if (leave) return { leave };
+    // Asked first: the file is looked at last, right before the swap
+    if (await isPlaying(f)) return { leave: 'playing' };
+    if (stopped()) return { leave: 'stopped' };
     try {
-      swap(copy, f.path, before);
+      const leave = swap(copy, f.path, before, key);
+      return leave ? { leave } : { replaced: true };
     } catch (error) {
       return failure(`it couldn't be replaced (${error.code ?? error.message})`);
     }
-    return { replaced: true };
   }
 
   /** What's wrong with the copy, or null. */
@@ -169,27 +203,21 @@ export function fileTrimmer(parts) {
     return stillWrong;
   }
 
-  /** What happened to the file while it was copied, or null: the copy is of an old file, or someone started it. */
-  async function changedMeanwhile(f, before, key) {
-    let st;
-    try {
-      st = statSync(f.path);
-    } catch {
-      return 'missing';
-    }
-    if (statKey(st) !== key || st.ino !== before.ino) return 'changed';
-    if (await isPlaying(f)) return 'playing';
-    return stopped() ? 'stopped' : null;
-  }
-
-  /** The copy takes the file's place, with its owner, group and mode. */
-  function swap(copy, path, before) {
+  /**
+   * The copy takes the file's place, with its owner, group and mode; unless the file was replaced or deleted since it
+   * was copied (an upgrade, Janitorr): a word then, and nothing is touched.
+   */
+  function swap(copy, path, before, key) {
     chmodSync(copy, before.mode & 0o7777);
     if (before.uid !== uid || before.gid !== statSync(copy).gid) chownSync(copy, before.uid, before.gid);
     // On the disk before it takes the original's place, and the rename on the disk after
     syncToDisk(copy);
+    const st = statSync(path, { throwIfNoEntry: false });
+    if (!st) return 'missing';
+    if (statKey(st) !== key || st.ino !== before.ino) return 'changed';
     renameSync(copy, path);
     syncToDisk(dirname(path));
+    return null;
   }
 
   /**
@@ -213,14 +241,14 @@ export function fileTrimmer(parts) {
   }
 
   /** A trimmed file, in tracks.json, the page's activity and the log. */
-  function remember(f, { before, probe, keep, drop }) {
+  function remember(f, { before, probe, keep, drop, waits }) {
     const after = statSync(f.path);
     const freed = Math.max(0, before.size - after.size);
     const kept = probe.streams.filter((s) => keep.includes(s.index));
     const droppedIn = (type) => unique(drop.filter((d) => d.type === type).map((d) => d.language));
     const keptIn = (type) =>
       unique(kept.filter((s) => s.codec_type === type).map((s) => intent.code(languageTag(s)) || 'untagged'));
-    state.done[f.path] = statKey(after);
+    lookedAt(f.path, statKey(after), waits);
     delete state.failed[f.path];
     state.files[f.path] = {
       ...about(f),

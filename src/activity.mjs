@@ -102,6 +102,14 @@ export function activityLog({
       log(`activity: starting after entry ${lastId}`);
       return;
     }
+    const newest = list.reduce((m, e) => Math.max(m, e.Id), 0);
+    if (list.length && newest < lastId) {
+      // A new Jellyfin, or one restored from an older backup: its numbers start lower than the last one handled
+      log(`activity: Jellyfin's log starts over (entry ${newest}, ${lastId} was handled): followed from there`);
+      lastId = newest;
+      save();
+      return;
+    }
     const missed = list.filter((e) => e.Id > lastId);
     if (missed.length) await handle(missed);
   }

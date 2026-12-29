@@ -2,9 +2,11 @@
 //   The page: sign in with a Jellyfin user's name and password; Jellyfin checks them (/Users/AuthenticateByName) and
 //     says whether that user is an administrator (Policy.IsAdministrator). Jellyfin's own session for it is closed at
 //     once; Courierr keeps its own (a random token in an HttpOnly, SameSite=Strict cookie, 30 days, in memory: a
-//     restart asks again). Five wrong passwords from one address in 15 minutes: that address waits.
+//     restart asks again). Five wrong passwords from one address in 15 minutes: that address waits. Only what Jellyfin
+//     refused counts, not a Jellyfin that didn't answer.
 //   A script: X-Api-Key with Courierr's own API key (Settings → General, like the *arr apps), or a Jellyfin API key
-//     (Jellyfin is asked whether it opens its user list, administrators only; the answer is kept 5 minutes).
+//     (Jellyfin is asked whether it opens its activity log, which only an administrator may read: a plain user's own
+//     token is refused; the answer is kept 5 minutes).
 //   Settings → General → Authentication Required "Disabled for Local Addresses": a request from a private address
 //     (10/8, 172.16/12, 192.168/16, loopback, fc00::/7, fe80::/10) needs no sign-in, like the *arr apps, when the page
 //     was opened by its address or a local name (hostIsLocal).
@@ -15,6 +17,8 @@ const SESSION_MS = 30 * 86400000;
 const FAIL_WINDOW = 15 * 60000;
 const FAIL_MAX = 5;
 const KEY_MS = 5 * 60000;
+/** What only an administrator may ask of Jellyfin, and little to read. */
+const ADMIN_ONLY = '/System/ActivityLog/Entries?startIndex=0&limit=1';
 // Sign-ins waiting on Jellyfin at once: per address, and in all
 const INFLIGHT_PER_IP = 2;
 const INFLIGHT_ALL = 10;
@@ -136,17 +140,28 @@ export function authGate({
       throw new AuthError(400, 'Username and password, please');
     if ((inflight.get(ip) ?? 0) >= INFLIGHT_PER_IP || inflightAll >= INFLIGHT_ALL)
       throw new AuthError(429, 'Too many sign-ins at once: try again in a moment');
-    // Counted before Jellyfin is asked: a burst of guesses all count, whatever Jellyfin answers
-    failures.get(ip).push(now());
+    // Counted before Jellyfin is asked, so a burst of guesses all count; taken back when it didn't refuse this one
+    const at = now();
+    failures.get(ip).push(at);
     inflight.set(ip, (inflight.get(ip) ?? 0) + 1);
     inflightAll++;
     try {
       return await ask(username, password, ip);
+    } catch (error) {
+      if (![401, 403].includes(error.status)) forgive(ip, at);
+      throw error;
     } finally {
       inflightAll--;
       inflight.set(ip, inflight.get(ip) - 1);
       if (!inflight.get(ip)) inflight.delete(ip);
     }
+  }
+
+  /** Takes back a failure counted at `at`: Jellyfin never said the password was wrong. */
+  function forgive(ip, at) {
+    const list = failures.get(ip) ?? [];
+    const i = list.indexOf(at);
+    if (i >= 0) list.splice(i, 1);
   }
 
   async function ask(username, password, ip) {
@@ -217,18 +232,26 @@ export function authGate({
     return null;
   }
 
-  /** Whether it's a Jellyfin API key, asked of Jellyfin; a good one is remembered, a wrong one counts as a failure. */
+  /**
+   * Whether it's a Jellyfin API key (or an administrator's token), asked of Jellyfin: a good one is remembered, one it
+   * refuses counts as a failure. Jellyfin not answering: not let in, and not counted.
+   */
   async function opensJellyfin(key, ip) {
-    const isGood = await fetchImpl(`${base()}/Users`, {
-      headers: { Authorization: header(key) },
-      signal: AbortSignal.timeout(10000),
-    }).then(
-      (r) => r.ok,
-      () => false,
-    );
-    if (isGood) keys.set(keyId(key), now() + KEY_MS);
-    else failures.get(ip)?.push(now());
-    return isGood;
+    const where = `${base()}${ADMIN_ONLY}`;
+    let status = 0;
+    try {
+      const r = await fetchImpl(where, {
+        headers: { Authorization: header(key) },
+        signal: AbortSignal.timeout(10000),
+      });
+      status = r.status;
+      await r.body?.cancel();
+    } catch {
+      // It doesn't answer
+    }
+    if (status === 200) keys.set(keyId(key), now() + KEY_MS);
+    else if (status === 401 || status === 403) failures.get(ip)?.push(now());
+    return status === 200;
   }
 
   return {

@@ -5,12 +5,13 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setup } from './fakes.mjs';
+import { setup, USER_TOKEN } from './fakes.mjs';
 import { settingsStore } from '../src/settings.mjs';
 import { MASK } from '../src/settings/clean.mjs';
 import { journal } from '../src/journal.mjs';
 import { outbox } from '../src/outbox.mjs';
 import { newer } from '../src/page/latest.mjs';
+import { NOTIFIERS } from '../src/notifiers.mjs';
 
 async function withPage(opts = {}) {
   const t = await setup({ port: 0, ...opts });
@@ -84,6 +85,134 @@ test('the page: five wrong passwords and that address waits; a script gets in wi
   } finally {
     await again.t.app.page.close();
     await again.t.stop();
+  }
+});
+
+test("the page: a plain Jellyfin user's own token doesn't open the API, though it opens Jellyfin's user list", async () => {
+  const { t, call } = await withPage();
+  try {
+    const answer = await call('/api/v1/settings', { headers: { 'X-Api-Key': USER_TOKEN } });
+    assert.equal(answer.status, 401);
+  } finally {
+    await t.app.page.close();
+    await t.stop();
+  }
+});
+
+test("the page: Jellyfin not answering isn't a wrong password: nobody has to wait once it's back", async () => {
+  const { t, call, signIn } = await withPage();
+  const withKey = (key) => call('/api/v1/status', { headers: { 'X-Api-Key': key } });
+  try {
+    const { accounts, key } = t.jellyfin;
+    // Starting: it answers 503 to everything
+    Object.assign(t.jellyfin, { isStarting: true });
+    for (let i = 0; i < 6; i++) {
+      const { status } = (await signIn()).r;
+      assert.ok(status >= 500, `sign-in ${i + 1}: ${status}`);
+      assert.equal((await withKey(key)).status, 401);
+    }
+    Object.assign(t.jellyfin, { isStarting: false });
+    assert.ok(accounts.admin.admin);
+    assert.equal((await withKey(key)).status, 200);
+    assert.equal((await signIn()).r.status, 200);
+  } finally {
+    await t.app.page.close();
+    await t.stop();
+  }
+});
+
+test('the page: a local visitor changes what the jobs do, not where Courierr connects, its notifications or who gets in', async () => {
+  const general = { authRequired: 'disabledForLocalAddresses' };
+  const { t, call, signIn } = await withPage({ settings: { general } });
+  const put = async (body, cookie) => {
+    const r = await call('/api/v1/settings', { method: 'PUT', body, cookie });
+    return [r.status, (await r.json()).error];
+  };
+  try {
+    const evil = 'http://192.168.1.66:5055';
+    const isRefused = async (body, what) => {
+      const before = t.store.get();
+      assert.deepEqual(await put(body), [403, `Sign in to change ${what}`]);
+      assert.deepEqual(t.store.get(), before, 'nothing kept');
+    };
+    await isRefused({ seerr: { url: evil, apiKey: 'x' } }, 'connections');
+    await isRefused({ bazarr: { url: evil, apiKey: 'x' } }, 'connections');
+    await isRefused({ mqtt: { url: 'mqtt://192.168.1.66' } }, 'connections');
+    await isRefused({ general: { jellyfinPublicUrl: 'https://evil.example' } }, 'connections');
+    await isRefused({ general: { frameFrom: ['https://evil.example'] } }, 'who may sign in');
+    await isRefused({ general: { authRequired: 'enabled' } }, 'who may sign in');
+    const spy = { type: 'ntfy', name: 'Spy', enabled: true, fields: { server: evil, topic: 'x' } };
+    await isRefused({ notifications: [spy] }, 'notifications');
+    // The rest is theirs too, sent with the guarded ones as they are
+    const view = await (await call('/api/v1/settings')).json();
+    const same = { notifications: view.notifications, general: { authRequired: view.general.authRequired } };
+    assert.deepEqual(await put({ ...same, features: { notifications: false } }), [200, undefined]);
+    assert.equal(t.store.feature('notifications'), false);
+    const { cookie } = await signIn();
+    assert.equal((await put({ general: { frameFrom: ['https://dash.example'] } }, cookie))[0], 200);
+  } finally {
+    await t.app.page.close();
+    await t.stop();
+  }
+});
+
+test("the page: a local visitor who guesses a saved secret isn't told when it's right", async () => {
+  const client = { type: 'transmission', url: 'http://127.0.0.1:9', username: 'alex', password: 'hunter2' };
+  const saved = {
+    general: { authRequired: 'disabledForLocalAddresses' },
+    downloadClient: client,
+    bazarr: { url: 'http://127.0.0.1:9', apiKey: 'bazarr-key' },
+    mqtt: { url: 'mqtt://127.0.0.1:9', username: 'ha', password: 'mosquito' },
+    notifications: [{ id: 'n1', type: 'ntfy', name: 'Phone', fields: { server: 'http://127.0.0.1:9', topic: 'x' } }],
+  };
+  const secret = NOTIFIERS.ntfy.fields.find((f) => f.secret).name;
+  saved.notifications[0].fields[secret] = 'tk_right';
+  // One whose secret is its address
+  const hook = NOTIFIERS.discord.fields.find((f) => f.secret && f.url).name;
+  const discord = { id: 'n2', type: 'discord', name: 'Discord', fields: { [hook]: 'https://discord.example/hook' } };
+  saved.notifications.push(discord);
+  const { t, call, signIn } = await withPage({ settings: saved });
+  try {
+    const view = await (await call('/api/v1/settings')).json();
+    const [phone, chat] = view.notifications;
+    const put = async (body, cookie) => (await call('/api/v1/settings', { method: 'PUT', body, cookie })).status;
+    const guesses = {
+      downloadClient: (password) => ({ downloadClient: { ...view.downloadClient, password } }),
+      bazarr: (apiKey) => ({ bazarr: { ...view.bazarr, apiKey } }),
+      seerr: (apiKey) => ({ seerr: { ...view.seerr, apiKey } }),
+      mqtt: (password) => ({ mqtt: { ...view.mqtt, password } }),
+      'mqtt, in its URL': (password) => ({ mqtt: { url: `mqtt://ha:${password}@127.0.0.1:9` } }),
+      ntfy: (value) => ({ notifications: [{ ...phone, fields: { ...phone.fields, [secret]: value } }, chat] }),
+      discord: (value) => ({ notifications: [phone, { ...chat, fields: { ...chat.fields, [hook]: value } }] }),
+    };
+    const right = {
+      downloadClient: 'hunter2',
+      bazarr: 'bazarr-key',
+      seerr: 'seerr-key',
+      mqtt: 'mosquito',
+      'mqtt, in its URL': 'mosquito',
+      ntfy: 'tk_right',
+      discord: 'https://discord.example/hook',
+    };
+    const before = t.store.get();
+    const wrong = (what) => (what === 'discord' ? 'https://discord.example/wrong' : 'wrong');
+    for (const [what, body] of Object.entries(guesses))
+      assert.deepEqual([await put(body(wrong(what))), await put(body(right[what]))], [403, 403], what);
+    // Nor is what only looks like the mask kept as the new secret
+    for (const [what, body] of Object.entries(guesses))
+      for (const value of [`${MASK} `, [MASK]])
+        if (what !== 'discord') assert.ok([400, 403].includes(await put(body(value))), what);
+    assert.equal(await put(guesses['mqtt, in its URL'](MASK)), 403);
+    // As the page sends them back: masked
+    assert.equal(await put(view), 200);
+    assert.deepEqual(t.store.get(), before, 'every secret kept');
+    // Signed in: one switched off, the others as they were
+    const { cookie } = await signIn();
+    assert.equal(await put({ notifications: [phone, { ...chat, enabled: false }] }, cookie), 200);
+    assert.deepEqual(t.store.get().notifications[1], { ...before.notifications[1], enabled: false });
+  } finally {
+    await t.app.page.close();
+    await t.stop();
   }
 });
 
@@ -517,6 +646,25 @@ test('the first start: without Seerr nobody can sign in, so a setup opens with t
     assert.equal((await post('/api/v1/setup', { token, seerr: { url: 'http://evil:1', apiKey: 'x' } })).status, 409);
     assert.equal((await (await call('/api/v1/auth')).json()).setup, false);
     assert.equal((await signIn()).r.status, 200);
+  } finally {
+    await t.app.page.close();
+    await t.stop();
+  }
+});
+
+test("the setup token is in the container's log only: not in the one a local visitor reads on the page", async () => {
+  const general = { authRequired: 'disabledForLocalAddresses' };
+  const { t, call } = await withPage({ settings: { seerr: null, general } });
+  try {
+    const auth = await (await call('/api/v1/auth')).json();
+    assert.deepEqual([auth.signedIn, auth.setup], [true, true]);
+    const token = t.app.page.setupToken();
+    assert.ok(t.logs.some((l) => l.includes(token)));
+    for (const filter of ['', '?filter=token', `?filter=${token.slice(0, 4)}`]) {
+      const lines = await (await call(`/api/v1/logs${filter}`)).json();
+      assert.ok(!JSON.stringify(lines).includes(token), filter);
+    }
+    assert.ok((await (await call('/api/v1/logs')).json()).length > 0, 'the rest is there');
   } finally {
     await t.app.page.close();
     await t.stop();

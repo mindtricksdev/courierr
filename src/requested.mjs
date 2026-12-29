@@ -70,9 +70,11 @@ export function requestedItems({
 
   // ---- what Jellyfin and Seerr have
 
-  /** The episodes of a season that can be watched. */
+  /** The episodes of a season that can be watched (not those a plugin lists as missing: they have no path). */
   const episodesHere = (seriesId, season) =>
-    library.all().filter((r) => r.type === 'Episode' && !r.leaving && r.seriesId === seriesId && r.season === season);
+    library
+      .all()
+      .filter((r) => r.type === 'Episode' && r.path && !r.leaving && r.seriesId === seriesId && r.season === season);
 
   /** A season's page in Jellyfin, or the show's when it has none. */
   const seasonPage = (show, season) =>

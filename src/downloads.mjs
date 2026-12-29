@@ -6,7 +6,7 @@
 //                            folder in the client), every video in it (samples, trailers and extras aside) hardlinked
 //                            into the library: imported. The library keeps its own link, so nothing it plays goes.
 //                            Never when another torrent shares a file with it (a cross-seed): removing one would take
-//                            the other's data
+//                            the other's data; nor when the library's own file is the torrent's (imported where it lies)
 //   not imported             complete for 2 days and its videos never imported (not all of them, or files missing): the
 //                            arr it belongs to is asked why (whynot.mjs). Already in the library, as good or better (a
 //                            720p that came before the 1080p): removed too, under the same conditions, and only on an
@@ -98,7 +98,8 @@ export function downloadCleanup({
     const { folders, failed } = await readFolders(dc);
     sayPartial([...read.failed, ...failed]);
 
-    const look = (list) => decide(list, { folders, stat, library: read.library, now: now() });
+    const { library, libraryPaths } = read;
+    const look = (list) => decide(list, { folders, stat, library, libraryPaths, now: now() });
     const decisions = look(torrents);
     await decideOnReasons(decisions);
     await keepWhatChanged(decisions, async () => look(await dc.torrents()));
@@ -131,15 +132,15 @@ export function downloadCleanup({
   }
 
   /**
-   * The library's files, as inodes: { library, failed }. Read again only now and then: a torrent imported meanwhile is
-   * simply removed a round or two later.
+   * The library's files, as inodes and as paths: { library, libraryPaths, failed }. Read again only now and then: a
+   * torrent imported meanwhile is simply removed a round or two later.
    */
   async function readLibrary() {
     const apps = { radarrs: radarrs(), sonarrs: sonarrs() };
     const { files, failed } = await arrFiles(apps, { maxAge: LIBRARY_KEPT });
     if (failed.length && failed.length === instances().length) throw together(failed);
     const stats = files.map((f) => stat(f.path)).filter(Boolean);
-    return { library: new Set(stats.map(inode)), failed };
+    return { library: new Set(stats.map(inode)), libraryPaths: new Set(files.map((f) => f.path)), failed };
   }
 
   /**

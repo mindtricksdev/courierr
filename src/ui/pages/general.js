@@ -13,7 +13,7 @@ const HELP = {
     'do not change unless you understand the risks.',
   frames:
     'Dashboards on another host that may show this page in a frame (Organizr, Homarr), comma separated. One on this ' +
-    'same host always may.',
+    'same host always may. Signing in inside the frame needs the same host or domain: otherwise use its own tab.',
 };
 
 export async function generalPage(el) {

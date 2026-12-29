@@ -243,7 +243,7 @@ test('a stopped command is killed outright, even one that ignores a polite stop'
   const { exec } = await import('../src/tracks/ffmpeg.mjs');
   const abort = new AbortController();
   const started = Date.now();
-  const run = exec('sh', ['-c', 'trap "" TERM; sleep 30'], { signal: abort.signal });
+  const run = exec('sh', ['-c', 'trap "" TERM; exec sleep 30'], { signal: abort.signal });
   setTimeout(() => abort.abort(), 200);
   const r = await run;
   assert.ok(Date.now() - started < 5000, 'ended within seconds, not after its sleep');

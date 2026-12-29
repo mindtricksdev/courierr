@@ -36,7 +36,7 @@
 import { eventItem } from './text.mjs';
 import { janitorrLog } from './janitorr.mjs';
 import { arrQuestions, LATELY } from './deletion/arr.mjs';
-import { CantTell, Held, Stopped } from './deletion/errors.mjs';
+import { CantTell, Held, NotYet, Stopped } from './deletion/errors.mjs';
 import { MOVIE, SERIES } from './deletion/kinds.mjs';
 import { removalLimits } from './deletion/limits.mjs';
 import { partsRemover } from './deletion/parts.mjs';
@@ -46,6 +46,12 @@ import { wholeRemover } from './deletion/whole.mjs';
 import { LOOK, RED, namesOf } from './deletion/words.mjs';
 
 export { CAP, WINDOW, CantTell, Held, Stopped };
+
+/**
+ * A check begun just after a start (`startingMs`) is tried again this often, this many times (10 minutes), while it
+ * can't tell: when the whole server restarted, the other apps are still starting too.
+ */
+const STARTING = { every: 30000, tries: 20 };
 
 const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
 const folderOf = (path) => path.replace(/\/[^/]*$/, '');
@@ -64,8 +70,9 @@ function samePlace(a, b, instances) {
 /**
  * { radarrs(), sonarrs() (every instance; or radarr, sonarr: one each), seerr (api.mjs), janitorr (janitorr.mjs: what
  *   its log says), library, notify, event, log, cleanup and dryRun (each a value or a function: read when they're used,
- *   the page can turn them on or off at any time), settleMs, recentMs, changed(), now, sleep, commandMs (how long a
- *   rescan may take), commandPollMs, file (where the checks in hand are kept) }.
+ *   the page can turn them on or off at any time), settleMs, startingMs (how long after a start the other apps may still
+ *   be starting), recentMs, changed(), now, sleep, commandMs (how long a rescan may take), commandPollMs, file (where
+ *   the checks in hand are kept) }.
  * Returns { hold(removed), handle(removed, { test }), resume(), stop(), heldList(), confirm(ids), dismiss(ids) }.
  *
  * A stop doesn't wait for a check: each one in hand (its settle time, the rescan) is kept in `file` from the moment it
@@ -88,6 +95,7 @@ export function deletions({
   cleanup = false,
   dryRun = false,
   settleMs = 30000,
+  startingMs = 0,
   recentMs = 10 * 60000,
   changed = () => {},
   now = () => Date.now(),
@@ -106,7 +114,8 @@ export function deletions({
   const limits = removalLimits({ state, stopper, now });
   const arr = arrQuestions({ stopper, now, recentMs, commandMs, commandPollMs });
   const removeWhole = wholeRemover({ arr, seerr, limits, dryRun: isDryRun, changed, told, log });
-  const removeParts = partsRemover({ arr, janitorr, settle, currentItems, dryRun: isDryRun, changed, told, log });
+  const removeParts = partsRemover({ arr, janitorr, settle, currentItems, dryRun: isDryRun, changed, told, log, now });
+  const startedAt = now();
   // The ids of the checks in hand, tests too
   const running = new Set();
   // Something was held since the message about the held ones was last due
@@ -166,8 +175,9 @@ export function deletions({
       state.pending.set(id, { id, ...entry });
       state.save();
     }
+    if (!test && now() - startedAt < startingMs) entry.triesLeft ??= STARTING.tries;
     try {
-      const result = await (entry.kind === 'movie' ? checkMovie(entry, test) : checkShow(entry, test));
+      const result = await untilItCanTell(entry, test);
       finished(id);
       return result;
     } catch (error) {
@@ -184,6 +194,23 @@ export function deletions({
     }
   }
 
+  /** The check itself: once, or (just after a start) again while it can't tell. */
+  async function untilItCanTell(entry, test) {
+    for (;;) {
+      try {
+        return await (entry.kind === 'movie' ? checkMovie(entry, test) : checkShow(entry, test));
+      } catch (error) {
+        if (!(error instanceof NotYet)) throw error;
+        if (entry.triesLeft === STARTING.tries)
+          log(`jellyfin: the deletion of ${namesOf(entry.items)} can't be checked yet (${error.message}): tried again`);
+        entry.triesLeft--;
+        await stopper.wait(STARTING.every);
+        // Those held meanwhile don't wait for this one
+        await tellHeld(test);
+      }
+    }
+  }
+
   function finished(id) {
     running.delete(id);
     if (state.pending.delete(id)) state.save();
@@ -191,7 +218,7 @@ export function deletions({
 
   // ---- held for a person to confirm
 
-  /** Holds a check; the message (one per burst) waits for the burst's other checks: tellHeld(). */
+  /** Holds a check; the message (one per burst, an hour's) waits for the burst's other checks: tellHeld(). */
   function holdForConfirm(entry, test) {
     state.held.set(entry.id, { ...entry, heldAt: now() });
     state.save();
@@ -200,14 +227,15 @@ export function deletions({
     for (const item of entry.items)
       if (isWhole(item) || entry.items.length === 1)
         told(item, 'held', { detail: 'Held: confirm or keep it in Activity.' }, test);
-    if (!state.heldTold) heldUntold = true;
+    if (now() - state.heldToldAt > WINDOW) heldUntold = true;
   }
 
   /** The burst's one message, with how many are held. */
   function tellHeld(test) {
-    if (!heldUntold || state.heldTold) return null;
+    if (!heldUntold) return null;
     heldUntold = false;
-    state.heldTold = true;
+    state.heldToldAt = now();
+    state.save();
     const held = `Courierr removed the first ${CAP} and is holding ${state.held.size} more.`;
     return notify(
       {
@@ -235,17 +263,18 @@ export function deletions({
   function takeHeld(ids) {
     const taken = [...state.held.values()].filter((entry) => !ids || ids.includes(entry.id));
     for (const entry of taken) state.held.delete(entry.id);
-    if (!state.held.size) state.heldTold = false;
+    if (!state.held.size) state.heldToldAt = 0;
     state.save();
     return taken;
   }
 
   /**
    * A person confirmed held checks (all, or `ids`): each is checked again from the start, then removed past the cap.
+   * Once: they wait for the answer on the page.
    */
   async function confirm(ids = null) {
     const confirmed = takeHeld(ids).map(({ kind, key, items, at }) => ({ kind, key, items, at, confirmed: true }));
-    return finishAll(confirmed.map((entry) => check(entry, false)));
+    return finishAll(confirmed.map((entry) => check({ ...entry, triesLeft: 0 }, false)));
   }
 
   /** Drops held checks (all, or `ids`) without removing anything. */
@@ -262,9 +291,12 @@ export function deletions({
 
   /**
    * The checks a stop cut short (the file), again: what's left of their settle time, then the rest as usual; and what
-   * went from the library just before the stop, before its check began (a day old at most), checked now.
+   * went from the library just before the stop, before its check began (a day old at most), checked now. Those held
+   * that nobody was told about yet are told.
    */
   async function resume() {
+    const lastHeldAt = Math.max(0, ...[...state.held.values()].map((entry) => entry.heldAt));
+    if (lastHeldAt > state.heldToldAt && now() - state.heldToldAt > WINDOW) heldUntold = true;
     const cutShort = state.left.pending.splice(0);
     const went = state.left.queued.splice(0).filter((r) => state.queued.has(r.id));
     const isOld = (r) => now() - r.at > LATELY;
@@ -277,16 +309,16 @@ export function deletions({
       );
       state.save();
     }
-    if (!cutShort.length && !recent.length) return [];
+    if (!cutShort.length && !recent.length) return finishAll([]);
     if (cutShort.length) {
       const names = cutShort.map((entry) => namesOf(entry.items)).join(', ');
       log(`jellyfin: ${plural(cutShort.length, 'deletion check')} cut short by a stop, resumed: ${names}`);
     }
     if (recent.length)
       log(`jellyfin: ${plural(recent.length, 'item')} gone just before a stop, checked now: ${namesOf(recent)}`);
-    const jobs = cutShort.map(({ id, kind, key, items, at }) => {
+    const jobs = cutShort.map(({ id, kind, key, items, at, confirmed }) => {
       state.pending.delete(id);
-      return check({ kind, key, items, at }, false);
+      return check({ kind, key, items, at, confirmed }, false);
     });
     if (recent.length) jobs.push(handle(recent));
     return finishAll(jobs);
@@ -334,11 +366,15 @@ export function deletions({
     }
   }
 
-  /** The two messages of a check: { send(title, color, lines), cantTell(why) }. `app`: 'Radarr' or 'Sonarr'. */
-  function messages({ subject, name, app, what, test }) {
+  /**
+   * The two messages of a check: { send(title, color, lines), cantTell(why) }. `app`: 'Radarr' or 'Sonarr'. A check
+   * (`entry`) that has tries left throws NotYet instead of saying that it can't tell.
+   */
+  function messages({ subject, name, app, what, test, entry }) {
     const send = (title, color, lines) =>
       notify({ title, message: lines.join(' '), ...LOOK, color, tag: `jellyfin_deleted#${name}` }, { test });
     const cantTell = (why) => {
+      if (entry.triesLeft) throw new NotYet(why);
       log(`${what}: nothing removed, can't tell whether it's still there (${why})`);
       const line = `Nothing was removed: Courierr couldn't check ${app} (${why}).`;
       told(subject, 'cant_tell', { detail: line }, test);
@@ -354,7 +390,7 @@ export function deletions({
     const { name, year } = item;
     const what = `${name}${year ? ` (${year})` : ''} deleted in Jellyfin${test ? ' (test)' : ''}`;
     if (nothingToCheck(item, [item], what, test)) return null;
-    const { send, cantTell } = messages({ subject: item, name, app: 'Radarr', what, test });
+    const { send, cantTell } = messages({ subject: item, name, app: 'Radarr', what, test, entry });
     let apps;
     let found;
     try {
@@ -385,8 +421,9 @@ export function deletions({
   async function checkWhole({ isSame, againSaid = '', byJanitorr, send, ...subject }) {
     const { item, kind, apps, found, what, test, entry } = subject;
     await settle(entry.at);
+    // (back in the same place it has the same id; a test's item never went)
     const again = (await currentItems()).find(
-      (r) => r.type === item.type && r.id !== item.id && isSame(r) && samePlace(r, item, apps.length),
+      (r) => r.type === item.type && !(test && r.id === item.id) && isSame(r) && samePlace(r, item, apps.length),
     );
     if (again) {
       log(`${what}: Jellyfin has it again ("${again.name}"${againSaid}): not a deletion`);
@@ -415,7 +452,7 @@ export function deletions({
       : `Parts of ${name} deleted in Jellyfin (${plural(items.length, 'item')})`;
     const what = `${went}${test ? ' (test)' : ''}`;
     if (nothingToCheck(subject, items, what, test)) return null;
-    const { send, cantTell } = messages({ subject, name, app: 'Sonarr', what, test });
+    const { send, cantTell } = messages({ subject, name, app: 'Sonarr', what, test, entry });
     let apps;
     let found;
     try {

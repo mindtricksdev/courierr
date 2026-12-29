@@ -49,6 +49,7 @@ export async function fakeApp(route = () => undefined) {
 // ---- Jellyfin
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+export const USER_TOKEN = '5f0c1e7a9b3d4c62a8e1f7d05b9c3e24';
 
 /** A server-side WebSocket text frame (unmasked). */
 function frame(text, opcode = 0x1) {
@@ -113,14 +114,18 @@ export async function fakeJellyfin({
     sockets: new Set(),
     subscribed: 0,
     refuse: false,
+    isStarting: false,
     loggedOut: [],
   };
   const authorized = (headers) => (headers.authorization ?? '').includes(`Token="${j.key}"`);
+  // A plain user's own token, from signing in: it opens much (the user list too), but nothing for administrators only
+  const isUser = (headers) => (headers.authorization ?? '').includes(`Token="${USER_TOKEN}"`);
   const server = createServer((req, res) => {
     const u = new URL(req.url, 'http://x');
     j.calls.push(`${req.method} ${u.pathname}${u.search}`);
     const reply = (status, body) =>
       res.writeHead(status, { 'Content-Type': 'application/json' }).end(body === undefined ? '' : JSON.stringify(body));
+    if (j.isStarting) return reply(503, {});
     // Signing in (the page's gate): a name and password, no token
     if (u.pathname === '/Users/AuthenticateByName' && req.method === 'POST') {
       let text = '';
@@ -138,8 +143,9 @@ export async function fakeJellyfin({
     }
     if (u.pathname === '/Sessions/Logout')
       return (j.loggedOut.push(req.headers.authorization.match(/Token="([^"]+)"/)?.[1]), reply(204));
-    if (!authorized(req.headers)) return reply(401, {});
     const p = u.pathname;
+    if (isUser(req.headers)) return p === '/Users' ? reply(200, []) : reply(403, {});
+    if (!authorized(req.headers)) return reply(401, {});
     if (p === '/Library/VirtualFolders') return reply(200, j.folders);
     if (p === '/Items') {
       const ids = u.searchParams.get('Ids');
@@ -488,9 +494,10 @@ export async function setup({
   const client = mqtt ?? fakeMqtt();
   const cfg = {
     ...readConfig(env),
-    // The internal values a test sets: its own state directory, no settle time
+    // The internal values a test sets: its own state directory, no settle time, the other apps up
     dataDir: dir,
     settleMs: 0,
+    startingMs: 0,
     ...override,
   };
   // The page's settings: the cleanup on (most tests are about it), the rest as a new install has them

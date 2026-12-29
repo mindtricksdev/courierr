@@ -6,6 +6,8 @@ import { icon } from './icons.js';
 
 const REFRESH_EVERY = 5000;
 const STATUS_EVERY = 15000;
+/** The user, as Courierr calls a visitor let in for being on the local network (auth.mjs). */
+export const LOCAL = 'local network';
 
 const NAV = [
   { path: '/activity', label: 'Activity', icon: 'activity' },
@@ -122,7 +124,7 @@ function frame() {
       <div class="dots" id="dots">${connectionDots()}</div>
       <div class="user">
         <span class="hide-phone">${esc(state.user)}</span>
-        <button title="Sign out" aria-label="Sign out" id="signout">${icon('signout')}</button>
+        ${signButton()}
       </div>
     </header>
     <nav class="sidebar nav" aria-label="Pages">${menu()}</nav>
@@ -130,6 +132,13 @@ function frame() {
       <div class="toolbar" id="toolbar"></div>
       <div class="page" id="page"><div class="empty">Loading…</div></div>
     </main>`;
+}
+
+/** Out, or in: a visitor let in for being on the local network hasn't signed in. */
+function signButton() {
+  const isIn = state.user !== LOCAL;
+  const label = isIn ? 'Sign out' : 'Sign in';
+  return `<button title="${label}" aria-label="${label}" id="signout">${icon(isIn ? 'signout' : 'signin')}</button>`;
 }
 
 function connectionDots() {

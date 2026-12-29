@@ -21,7 +21,10 @@ import { cleanConnection } from './settings/clean.mjs';
 import { filesView } from './tracks/words.mjs';
 import { webServer } from './web.mjs';
 
-/** A visitor let in for being local may look and change settings, but some things need to know who it is. */
+/**
+ * A visitor let in for being local may look, and change what the jobs do; but not where Courierr connects (it would send
+ * its keys there, and sign people in by it), nor who gets in.
+ */
 function needsSignIn(user, to) {
   if (user === LOCAL) throw new AuthError(403, `Sign in to ${to}`);
 }
@@ -139,13 +142,20 @@ export function pageApi({
         .slice(0, 50),
     }),
 
-    'GET /api/v1/logs': ({ query }) => journal.lines(query.get('filter') ?? '', 500),
+    // But the line with the setup token: it's for who runs the container, not for any visitor from a local address
+    'GET /api/v1/logs': ({ query }) => {
+      const token = setup.token();
+      const lines = journal.lines(query.get('filter') ?? '', 500);
+      return token ? lines.filter((l) => !l.text.includes(token)) : lines;
+    },
 
     // ---- the settings
 
     'GET /api/v1/settings': ({ user }) => settings(user),
 
     'PUT /api/v1/settings': async ({ body, user }) => {
+      const guarded = await orBadRequest(() => store.guardedIn(body));
+      if (guarded.length) needsSignIn(user, `change ${guarded.join(' and ')}`);
       await orBadRequest(async () => {
         // A new Seerr must answer first: everything (signing in included) is found through it
         if (body && 'seerr' in body) {

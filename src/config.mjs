@@ -137,6 +137,9 @@ export function readConfig(env = process.env) {
     // How long something must stay gone from Jellyfin to count as deleted: shorter could take an upgrade or a rename
     // (Jellyfin drops the old item, then adds the new one) for a deletion
     settleMs: 30000,
+    // How long after a start the other apps may still be starting (the whole server restarted): a deletion that can't
+    // be checked then is tried again, instead of telling that it couldn't
+    startingMs: 10 * 60000,
     sensorsEveryMs: 300000,
   };
 }

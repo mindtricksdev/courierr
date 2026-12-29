@@ -3,8 +3,7 @@
 //   subtitles  the profile's languages (forced and SDH ones too); untagged ones only when the file has none in a
 //              profile language; nothing else
 //   audio      the original language (Radarr's movie / Sonarr's show), the profile's languages, and untagged audio;
-//              other dubs go. Never a file without audio: if nothing would be left, all of it stays. Original language
-//              unknown: all of it stays
+//              other dubs go. Original language unknown, or no track in it: all of it stays
 //   the rest   video, cover art, fonts (attachments), chapters, metadata: all of it
 // A file with something to drop is remuxed losslessly (ffmpeg, -c copy) next to itself under a name Radarr, Sonarr and
 // Jellyfin ignore (.<name>.courierr.partial~), checked (ffprobe: the same duration within 1 s, or, when a dropped track
@@ -16,7 +15,8 @@
 // replacing it would only double the space. So is a file someone is watching in Jellyfin. One file at a time, ffmpeg at
 // the lowest CPU and disk priority, a pause after each.
 //
-// Every file looked at is remembered in /config/tracks.json by its path, size and mtime, so nothing is probed twice.
+// Every file looked at is remembered in /config/tracks.json by its path, size and mtime, so nothing is probed twice; one
+// that kept foreign subtitles for want of one in the profile's languages is looked at again once Bazarr's is there.
 // Every Radarr and Sonarr instance's files (a 4K one too): the original language from the instance that has the file,
 // its rescan there; Bazarr's profile by the movie's or show's id in the instance Bazarr follows (the first), else by
 // its IMDb (movie) or TVDB (show) id. An instance that doesn't answer is left out of that pass.
@@ -45,7 +45,7 @@ const totalSize = (files) => files.reduce((sum, f) => sum + (f.size ?? 0), 0);
 /**
  * { radarrs(), sonarrs() (every instance; or radarr, sonarr: one each), jellyfin, bazarr (bazarr.mjs), client() (the
  *   download client, downloadclient.mjs, or null), library (library.mjs: all()), notify, log, journal, file
- *   (tracks.json, or null), now, sleep, run (exec, for the tests), pauseMs (after each trimmed file), uid }.
+ *   (tracks.json, or null), now, sleep, run (exec, for the tests), pauseMs (after each trimmed file), uid, gids }.
  * Returns { start(), stop(), nudge(payload), runNow(), status(), files() } and, for check.mjs and the tests, {
  * refresh(), plan(file), handle(file), pass() }.
  */
@@ -67,6 +67,7 @@ export function trimmer({
   run = exec,
   pauseMs = 5000,
   uid = process.getuid?.() ?? 0,
+  gids = process.getgroups?.() ?? [],
 }) {
   const state = loadState(file);
   let stopped = false;
@@ -98,6 +99,7 @@ export function trimmer({
     journal,
     now,
     uid,
+    gids,
     stopped: () => stopped,
   });
 
@@ -203,7 +205,7 @@ export function trimmer({
   /** Forgets what isn't in the library any more. */
   function forgetOthers(files) {
     const paths = new Set(files.map((f) => f.path));
-    for (const byPath of [state.done, state.failed, state.files])
+    for (const byPath of [state.done, state.waiting, state.failed, state.files])
       for (const path of Object.keys(byPath)) if (!paths.has(path)) delete byPath[path];
   }
 
@@ -325,17 +327,19 @@ export function trimmer({
 }
 
 /**
- * tracks.json: { done and failed (every file looked at, by path: its size and mtime, and why it failed), files (what
- * was trimmed in each, by path: the page's Library), firstPass, trimmed, freed, passes, current (the copy being made)
- * }.
+ * tracks.json: { done and failed (every file looked at, by path: its size and mtime, and why it failed), waiting (done
+ * but for its foreign subtitles, which wait for one in the profile's languages: the same as done), files (what was
+ * trimmed in each, by path: the page's Library), firstPass, trimmed, freed, passes, current (the copy being made) }.
  */
 function loadState(file) {
-  const state = { done: {}, failed: {}, files: {}, firstPass: null, trimmed: 0, freed: 0, passes: 0 };
+  const state = { done: {}, waiting: null, failed: {}, files: {}, firstPass: null, trimmed: 0, freed: 0, passes: 0 };
   try {
     if (file) Object.assign(state, JSON.parse(readFileSync(file, 'utf8')));
   } catch {
     // None yet
   }
+  // From before the waiting ones were told apart: any of them may be one
+  if (!state.waiting) Object.assign(state, { waiting: state.done, done: {} });
   // A copy a stop cut short goes
   if (state.current) {
     removeIfThere(state.current);

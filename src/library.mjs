@@ -21,7 +21,7 @@
 // new), each season and show the sum of its episodes': the space a deletion freed, even once Radarr/Sonarr forgot it.
 import { readFileSync } from 'node:fs';
 import { saveJson, trimSlash } from './files.mjs';
-import { hasIds, isLeavingSoon, matchKeys, record } from './library/item.mjs';
+import { hasIds, isLeavingSoon, matchKeys, record, withFiles } from './library/item.mjs';
 import { webhookPayload } from './library/payload.mjs';
 
 const TYPES = 'Movie,Series,Season,Episode';
@@ -282,15 +282,16 @@ export function libraryIndex({
       return { added: [], removed: [] };
     }
 
-    for (const r of fresh) waiting.set(r.id, 0);
+    for (const r of withFiles(fresh)) waiting.set(r.id, 0);
     const added = takeReady();
     sayHeld(fresh.filter((r) => waiting.has(r.id)));
     // What went is kept elsewhere first (deletion.mjs), then forgotten here
-    if (removed.length) onRemoved(removed.map((r) => removedLately.get(r.id)));
+    const gone = withFiles(removed);
+    if (gone.length) onRemoved(gone.map((r) => removedLately.get(r.id)));
     if (fresh.length || removed.length || hadWaiting || isDirty) save();
     // Handed on, not handled here: a deletion waits out its settle time and reads the index again meanwhile
-    if (added.length || removed.length) await emit(added, removed).catch((error) => log(`library: ${error.message}`));
-    return { added, removed };
+    if (added.length || gone.length) await emit(added, gone).catch((error) => log(`library: ${error.message}`));
+    return { added, removed: gone };
   }
 
   return {

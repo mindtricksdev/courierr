@@ -146,6 +146,28 @@ test('the socket drops: what the log got meanwhile is read over REST after it re
   }
 });
 
+test("Jellyfin's log starts over (a new install, an older backup): followed from there, not silent until it catches up", async () => {
+  const t = await setup({ jellyfin: { items: ITEMS } });
+  try {
+    await until(() => t.jellyfin.connectedSockets() === 1);
+    t.jellyfin.log([{ Type: 'SessionStarted', Name: 'alex is online', Id: 48210 }]);
+    await until(() => t.app.activity.lastId() === 48210);
+    t.jellyfin.activity.length = 0;
+    t.jellyfin.log([{ ...playing, Id: 1 }]);
+    await until(() => t.app.activity.lastId() === 1);
+    assert.match(t.logs.join('\n'), /Jellyfin's log starts over \(entry 1, 48210 was handled\)/);
+    t.jellyfin.log([{ ...playing, Id: 2 }]);
+    await until(() => playback(t).length > 0);
+    assert.equal(playback(t).at(-1), 'alex started Far Meridian S01E01 - Pilot on a TV');
+    // An empty answer says nothing
+    t.jellyfin.activity.length = 0;
+    await t.app.activity.catchUp();
+    assert.equal(t.app.activity.lastId(), 2);
+  } finally {
+    await t.stop();
+  }
+});
+
 test('a play read more than 10 minutes late (Courierr stopped meanwhile) is followed, not told', async () => {
   const t = await setup({ jellyfin: { items: ITEMS } });
   try {
@@ -262,6 +284,28 @@ test('a new show is told once (not each season and episode); a new episode alone
     );
     assert.equal(t.events().filter((e) => e.topic.endsWith('/leaving_soon')).length, 2);
     assert.equal(t.notes()[1].message, 'S1E3 "Three" is ready to watch.');
+  } finally {
+    await t.stop();
+  }
+});
+
+test('an episode a plugin lists as missing is not new; it is once its file arrives', async () => {
+  const copper = jf.series('s-copper', 'Copper Lane', 2026, { tvdb: 900201 });
+  const first = [copper, jf.season('s-copper-1', copper, 1), jf.episode('e1', copper, 1, 1, 'One')];
+  const missing = (id, s, e) => ({ ...jf.episode(id, copper, s, e, 'Later'), Path: undefined });
+  const t = await setup({ jellyfin: { items: [...first] } });
+  try {
+    t.jellyfin.items.push(missing('x2', 1, 2), jf.season('s-copper-2', copper, 2), missing('x3', 2, 1));
+    await t.rescan();
+    assert.deepEqual([t.notes(), t.events()], [[], []]);
+    // The file of the second one: a new item, the placeholder goes
+    t.jellyfin.items = [...first, jf.episode('e2', copper, 1, 2, 'Two')];
+    await t.rescan();
+    assert.deepEqual(
+      t.notes().map((n) => n.title),
+      ['New episode of Copper Lane'],
+    );
+    assert.equal(t.events().length, 1, 'nothing about what was missing');
   } finally {
     await t.stop();
   }

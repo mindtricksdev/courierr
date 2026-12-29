@@ -143,6 +143,14 @@ run('who watched it all, and what nobody asked for: the phones only', { movie: n
   );
 });
 
+const listed = { ...jf.episode('missing-5', copper, 1, 5, 'Part 5'), Path: undefined };
+run('an episode a plugin lists as missing (no file) is none to watch', { items: [...show, listed] }, async (w) => {
+  w.t.jellyfin.watched['u-ana'] = { e1: { Played: true } };
+  await w.leave(...showLeaving);
+  await w.check(6);
+  assert.match(w.told()[0].whatsapp_message, /You're on episode 2 of 4\./);
+});
+
 run('stopped mid-episode: that one', {}, async (w) => {
   w.t.jellyfin.watched['u-ana'] = { e1: { Played: true }, e2: { PlaybackPositionTicks: 5 } };
   await w.leave(...showLeaving);

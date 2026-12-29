@@ -3,6 +3,47 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.13.0] - 2026-12-29
+
+### Security
+- With **Authentication Required** set to **Disabled for Local Addresses**, a visitor who hadn't signed in could change
+  where Courierr connects, and so point it at a server of theirs. The connections, the notifications and who may sign in
+  take a signed-in administrator now. There's a **Sign in** button at the top right for them.
+- Any Jellyfin user's own token opened Courierr's API, as an administrator's does. Only an administrator's, or a Jellyfin
+  API key, does now.
+- The first start's setup token isn't in the page's log any more, where a visitor from a local address could read it. It's
+  in the container's log only.
+
+### Changed
+- An episode deleted from a season that's still airing: only that episode is unmonitored in Sonarr, even when the season
+  went with it, and the message says that the next ones will still come.
+- No audio track in the original language: all the audio stays.
+- A deletion checked just after the whole server restarted waits up to 10 minutes for the apps still starting, instead of
+  saying that it couldn't check.
+- With **Disabled for Local Addresses** too, the page offers the first start's setup while Seerr isn't set up.
+
+### Fixed
+- "is now available" could come as soon as something was requested: a new season of a show whose other seasons are there,
+  or a 4K copy of a movie you have in 1080p. Nothing came when it really arrived. A season told too early is told again
+  when it's there.
+- Original audio tagged with another code of its language (`fil` for Tagalog, for example) could be removed.
+- A download could be removed with a video that was never imported, when its name has a word like "Interview" or "Extras".
+  Only those in a folder of extras, or much smaller than the main video, count as extras.
+- A movie or show that came back to Jellyfin in the same place, while its deletion was still being checked, could be
+  removed from Radarr or Sonarr.
+- A download whose own file is the library's (imported where it lies) is never removed, even if it's linked elsewhere too.
+- An upgrade or a deletion in the last moment of a language cleanup could be undone by the copy of the old file.
+- A file with two episodes deleted: both are unmonitored, not only the first (the second was downloaded again).
+- Missing episodes that a plugin lists in Jellyfin aren't told as new, nor taken for deleted when they go, nor counted
+  as there: a requested season's next episodes are told when they come.
+- Foreign subtitles that stayed for want of yours go once Bazarr's file arrives. They used to stay for good.
+- `.en.hi.srt` is English for the hearing impaired, not Hindi.
+- A show or movie Janitorr removed from a folder not named "Name (Year)" has its Seerr request cleared too.
+- A second burst of deletions is asked about, even if the first one's were left waiting in Activity.
+- Files whose group Courierr can't give are skipped, instead of copied again at every run.
+- Playback and failed logins are followed again after Jellyfin was reinstalled or restored from an older backup.
+- Jellyfin not answering doesn't count as a wrong password any more.
+
 ## [3.12.2] - 2026-12-29
 
 ### Security

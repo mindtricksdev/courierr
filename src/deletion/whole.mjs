@@ -1,9 +1,14 @@
 // A movie or a whole show gone from Jellyfin: removed from each Radarr or Sonarr instance that no longer has a file of
 // it, kept in each that still has one; its Seerr entry goes only when no instance still has it.
 import { listed, person, size } from '../text.mjs';
+import { NotYet } from './errors.mjs';
 import { GREEN, GREY, UNWATCHED, rehearsal } from './words.mjs';
 
-const folderName = ({ name, year }) => (year ? `${name} (${year})` : name);
+/** The name of its folder on the disk, from its path in Jellyfin (a movie's is its file's); else "Name (Year)". */
+function folderName({ type, name, year, path }) {
+  const own = path?.split(/[/\\]/).at(type === 'Movie' ? -2 : -1);
+  return own || (year ? `${name} (${year})` : name);
+}
 
 /**
  * { arr (arr.mjs), seerr (api.mjs), limits (limits.mjs), dryRun(), changed(), told(item, outcome, extra, test), log }.
@@ -28,10 +33,11 @@ export function wholeRemover({ arr, seerr, limits, dryRun, changed, told, log })
       return null;
     }
 
+    const tmdb = item.tmdb || found.find((f) => f.record.tmdbId)?.record.tmdbId;
+    if (entry.triesLeft) await seerrAnswers(kind, tmdb);
     const result = found.length
       ? await removeFromEach({ kind, found, janitorr, test, entry })
       : await alreadyGone({ kind, item, apps, janitorr });
-    const tmdb = item.tmdb || found.find((f) => f.record.tmdbId)?.record.tmdbId;
     const request = result.stillThere
       ? { state: 'kept', why: result.stillThere }
       : await forgetInSeerr(kind, tmdb, test);
@@ -117,6 +123,24 @@ export function wholeRemover({ arr, seerr, limits, dryRun, changed, told, log })
     return result;
   }
 
+  /** What Seerr knows of it (throws when it doesn't answer; 404: nothing). */
+  function mediaIn(kind, tmdb) {
+    return seerr.get(`/api/v1/${kind.seerr}/${encodeURIComponent(tmdb)}`);
+  }
+
+  /**
+   * Throws NotYet when Seerr doesn't answer (it may still be starting). Asked before anything is removed: were it asked
+   * after, another stop while it waits would leave its entry there for good.
+   */
+  async function seerrAnswers(kind, tmdb) {
+    if (!tmdb) return;
+    try {
+      await mediaIn(kind, tmdb);
+    } catch (error) {
+      if (error.status !== 404) throw new NotYet(`Seerr: ${error.message}`);
+    }
+  }
+
   /**
    * Seerr's entry goes, so it can be requested again: { state: 'cleared' | 'would' (a test, a rehearsal) | 'none' (it
    * has none) | 'failed', requester (who had asked for it), error }.
@@ -125,7 +149,7 @@ export function wholeRemover({ arr, seerr, limits, dryRun, changed, told, log })
     if (!tmdb) return { state: 'none' };
     let info;
     try {
-      info = (await seerr.get(`/api/v1/${kind.seerr}/${encodeURIComponent(tmdb)}`))?.mediaInfo;
+      info = (await mediaIn(kind, tmdb))?.mediaInfo;
     } catch (error) {
       if (error.status !== 404) return { state: 'failed', error: error.message };
     }

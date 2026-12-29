@@ -35,9 +35,13 @@ export function externalLanguages(videoPath, { code, list = readdirSync }) {
   for (const name of names) {
     const ext = extname(name);
     if (!name.startsWith(`${stem}.`) || !SUBTITLE_FILES.has(ext.toLowerCase())) continue;
+    let isNamed = false;
     for (const part of name.slice(stem.length + 1, -ext.length).split('.')) {
       const language = code(part);
-      if (language) found.add(language);
+      // After a language "hi" is "hearing impaired", not Hindi ("<name>.en.hi.srt")
+      if (!language || (isNamed && part.toLowerCase() === 'hi')) continue;
+      found.add(language);
+      isNamed = true;
     }
   }
   return found;
@@ -47,8 +51,10 @@ export function externalLanguages(videoPath, { code, list = readdirSync }) {
  * Which streams a file keeps. `probe`: ffprobe's JSON (-show_streams -show_format); `wanted`: the profile's languages
  * (639-2/T); `original`: the original language (639-2/T) or null (unknown: all audio stays); `code`: languages().code;
  * `externalWanted`: a subtitle file next to it (Bazarr's) is in a profile language. Until the file has a subtitle in a
- * profile language (in it, or next to it), every subtitle in it stays.
- * Returns { keep: [stream index], drop: [{ index, type, language }] }.
+ * profile language (in it, or next to it), every subtitle in it stays. No audio track in the original language, nor an
+ * untagged one that may be it: all audio stays (it may be there under a code this doesn't know).
+ * Returns { keep: [stream index], drop: [{ index, type, language }], waits (whether subtitles would go too once there's
+ * a subtitle file in a profile language next to it) }.
  */
 export function chooseStreams(probe, { wanted, original, code, externalWanted = false }) {
   const streams = probe.streams ?? [];
@@ -60,9 +66,10 @@ export function chooseStreams(probe, { wanted, original, code, externalWanted = 
   const inProfile = ofType('subtitle').some((s) => profile.has(languageOf(s)));
   const allSubtitles = !profile.size || (!inProfile && !externalWanted);
   const keepSubtitle = (s) => profile.has(languageOf(s)) || (languageOf(s) === '' && !inProfile);
-  const keepAudio = (s) => !original || ['', original].includes(languageOf(s)) || profile.has(languageOf(s));
-  // Never a file without audio
-  const allAudio = !profile.size || !ofType('audio').some(keepAudio);
+  const mayBeOriginal = (s) => ['', original].includes(languageOf(s));
+  const keepAudio = (s) => mayBeOriginal(s) || profile.has(languageOf(s));
+  // Never a file without audio, nor without its original one
+  const allAudio = !profile.size || !original || !ofType('audio').some(mayBeOriginal);
 
   const keeps = (s) => {
     if (s.codec_type === 'subtitle') return allSubtitles || keepSubtitle(s);
@@ -74,6 +81,7 @@ export function chooseStreams(probe, { wanted, original, code, externalWanted = 
     drop: streams
       .filter((s) => !keeps(s))
       .map((s) => ({ index: s.index, type: s.codec_type, language: languageOf(s) || 'untagged' })),
+    waits: profile.size > 0 && allSubtitles && ofType('subtitle').some((s) => !keepSubtitle(s)),
   };
 }
 

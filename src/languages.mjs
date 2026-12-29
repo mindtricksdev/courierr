@@ -29,10 +29,29 @@ const B_TO_T = {
   tib: 'bod',
   wel: 'cym',
 };
-// One language, several codes: counted as the one Radarr and Sonarr mean
-const SAME = { nob: 'nor', nno: 'nor', cmn: 'zho', yue: 'zho', pob: 'por', zht: 'zho', zhs: 'zho' };
-// Bazarr's own 639-1-like codes for variants
-const BAZARR_CODE2 = { pb: 'por', zt: 'zho', ze: 'zho' };
+// One language, several codes (a variant's own, one withdrawn): counted as the one Radarr and Sonarr mean
+const SAME = {
+  nob: 'nor',
+  nno: 'nor',
+  cmn: 'zho',
+  yue: 'zho',
+  nan: 'zho',
+  zht: 'zho',
+  zhs: 'zho',
+  pob: 'por',
+  fil: 'tgl',
+  scr: 'hrv',
+  scc: 'srp',
+  mol: 'ron',
+  pes: 'fas',
+  prs: 'fas',
+  arb: 'ara',
+  zsm: 'msa',
+  ekk: 'est',
+  lvs: 'lav',
+};
+// Bazarr's own 639-1-like codes for variants, and the ones ISO replaced (old files have them)
+const CODE2 = { pb: 'por', zt: 'zho', ze: 'zho', iw: 'heb', in: 'ind', ji: 'yid', mo: 'ron' };
 // Untagged: no language at all, or a code that says so
 const NONE = new Set(['', 'und', 'unk', 'mis', 'mul', 'zxx', 'qaa', 'none', 'unknown']);
 // Radarr's and Sonarr's names that Bazarr spells differently
@@ -41,6 +60,7 @@ const FALLBACK_NAMES = {
   norwegian: 'nor',
   persian: 'fas',
   chinese: 'zho',
+  filipino: 'tgl',
   flemish: 'nld',
   'portuguese brazil': 'por',
   'spanish latino': 'spa',
@@ -66,7 +86,7 @@ const oneCode = (code3) => B_TO_T[code3] ?? SAME[code3] ?? code3;
  * language code), byName(name) → 639-2/T or null }.
  */
 export function languages(list = []) {
-  const two = new Map(Object.entries(BAZARR_CODE2));
+  const two = new Map(Object.entries(CODE2));
   const names = new Map();
   for (const { name, code2, code3 } of list) {
     const t = oneCode(code3);

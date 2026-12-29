@@ -188,6 +188,85 @@ test('the poller: the first poll tells nothing from before; then each event once
   }
 });
 
+test('available is what that request asked for: not the seasons there before, nor the copy in the other quality', async () => {
+  const s = seerrState();
+  const t = await setup({ seerr: s.route });
+  const show = { mediaType: 'tv', tmdbId: 800201, tvdbId: 900201, status: 5, status4k: 1 };
+  const ask = (id, more) =>
+    s.requests.push({
+      id,
+      status: 2,
+      createdAt: ago(0),
+      updatedAt: ago(0),
+      requestedBy: ANA,
+      modifiedBy: null,
+      ...more,
+    });
+  const told = async () => {
+    await t.app.poller.poll();
+    await t.app.idle();
+    return seerrEvents(t).filter((e) => e.startsWith('available'));
+  };
+  try {
+    // A new season of a show that's there in full: Seerr has the whole show as available
+    ask(2, { type: 'tv', seasons: [{ seasonNumber: 4, status: 2 }], media: show });
+    // A movie that's there in 1080p, asked for in 4K
+    ask(3, { type: 'movie', is4k: true, media: { mediaType: 'movie', tmdbId: 700101, status: 5, status4k: 3 } });
+    // One that waits for an approval
+    ask(4, { type: 'movie', status: 1, media: { mediaType: 'movie', tmdbId: 11, status: 5, status4k: 1 } });
+    assert.deepEqual(await told(), []);
+    assert.deepEqual(await told(), []);
+    // The season arrives: Seerr completes its request
+    Object.assign(s.requests[1], { status: 5, updatedAt: ago(-1) });
+    assert.deepEqual(await told(), ['available Copper Lane (2026)']);
+    // The 4K copy arrives
+    s.requests[2].media.status4k = 5;
+    assert.deepEqual(await told(), ['available Copper Lane (2026)', 'available Ember Tide (2021)']);
+    assert.equal((await told()).length, 2, 'once');
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a season told as available too early (before 3.13: the show's others were there) is told when it's there", async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-'));
+  const s = seerrState();
+  const media = { mediaType: 'tv', tmdbId: 800201, tvdbId: 900201, status: 5, status4k: 1 };
+  const more = { type: 'tv', requestedBy: ANA, modifiedBy: null, createdAt: ago(600), updatedAt: ago(600) };
+  s.requests.push({ id: 2, status: 2, media, seasons: [{ seasonNumber: 4, status: 2 }], ...more });
+  s.requests.push({ id: 3, status: 5, media, seasons: [{ seasonNumber: 1, status: 5 }], ...more });
+  // Newer ones, a page of them: it's in no list that's read
+  for (let id = 100; id < 120; id++)
+    s.requests.push({ id, status: 5, media, seasons: [], ...more, updatedAt: ago(10) });
+  // As 3.12 kept them: the first told while it was only approved, the second once it was there
+  const kept = (status) => ({ status, available: true, at: Date.now() - 60000 });
+  const requests = { 2: kept(2), 3: kept(5) };
+  const at = Date.now() - 60000;
+  writeFileSync(join(dir, 'seerr.json'), JSON.stringify({ since: at, cursor: at, issue: 0, requests }));
+  let clock = Date.now();
+  const t = await setup({ seerr: s.route, dataDir: dir, now: () => clock });
+  const told = async () => {
+    await t.app.poller.poll();
+    await t.app.idle();
+    return seerrEvents(t);
+  };
+  try {
+    assert.deepEqual(await told(), []);
+    // However long it takes
+    clock += 40 * 86400000;
+    assert.deepEqual(await told(), []);
+    Object.assign(
+      s.requests.find((r) => r.id === 2),
+      { status: 5, updatedAt: new Date(clock).toISOString() },
+    );
+    assert.deepEqual(await told(), ['available Copper Lane (2026)']);
+    assert.equal((await told()).length, 1, 'once');
+  } finally {
+    await t.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the poller's payloads are Seerr's own webhook payloads (its default template)", async () => {
   const s = seerrState();
   const t = await setup({ seerr: s.route });

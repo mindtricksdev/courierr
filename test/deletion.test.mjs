@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { CAP } from '../src/deletion.mjs';
 import { removedByJanitorr } from '../src/janitorr.mjs';
+import { record } from '../src/library/item.mjs';
 import { setup, jf, command, until } from './fakes.mjs';
 
 // What Courierr asked beyond the sensors' own reads (counts, queues)
@@ -531,6 +532,116 @@ test('a season deleted (the show stays) → unmonitored in Sonarr so it is not d
   }
 });
 
+/** What Sonarr is told to unmonitor, and what's said, after `gone` (ids) go from Jellyfin. */
+async function afterPartsGo(items, gone, episodes, series = SHOW) {
+  const t = await setup({ sonarr: sonarrWith(series, { episodes }), jellyfin: { items: [...OTHER, ...items] } });
+  try {
+    t.jellyfin.items = [...OTHER, ...items.filter((i) => !gone.includes(i.Id))];
+    await t.rescan();
+    const changes = t.sonarr.changes();
+    const seasons = changes.find((c) => c.path === `/api/v3/series/${series.id}`)?.body.seasons ?? [];
+    return {
+      seasons: seasons.filter((s) => !s.monitored).map((s) => s.seasonNumber),
+      episodes: changes.filter((c) => c.path === '/api/v3/episode/monitor').flatMap((c) => c.body.episodeIds),
+      notes: t.notes().map((n) => `${n.title}: ${n.message}`),
+    };
+  } finally {
+    await t.stop();
+  }
+}
+
+test('a season still airing: only the episodes that went are unmonitored, the next ones still come', async () => {
+  const past = '2026-01-05T20:00:00Z';
+  const episodes = [
+    { ...EPISODES[0], monitored: true, airDateUtc: past },
+    { ...EPISODES[1], monitored: true, airDateUtc: '2099-01-08T20:00:00Z' },
+    { id: 103, seasonNumber: 1, episodeNumber: 3, monitored: true, hasFile: false },
+  ];
+  // The season goes with the only episode it had
+  const items = COPPER.slice(0, 3);
+  assert.deepEqual(await afterPartsGo(items, ['s-copper-1', 'e-copper-1'], episodes), {
+    seasons: [],
+    episodes: [101],
+    notes: ["Copper Lane S01E01 was deleted: Sonarr won't download it again. The next episodes will still come."],
+  });
+  // Nobody follows the show any more: nothing more is promised
+  const unfollowed = await afterPartsGo(items, ['s-copper-1', 'e-copper-1'], episodes, { ...SHOW, monitored: false });
+  assert.deepEqual(unfollowed.notes, ["Copper Lane S01E01 was deleted: Sonarr won't download it again."]);
+  // All aired by now, one never downloaded: the whole season
+  const aired = episodes.map((e) => ({ ...e, airDateUtc: past }));
+  assert.deepEqual((await afterPartsGo(items, ['s-copper-1', 'e-copper-1'], aired)).seasons, [1]);
+});
+
+test('a file with two episodes deleted → both unmonitored; its size counted once', async () => {
+  const airDateUtc = '2026-01-05T20:00:00Z';
+  const inFile = (name, last) => ({
+    ...jf.episode('e-both', copper, 1, 1, 'One and Two', {
+      size: 1073741824,
+      path: `/media/episodes/Copper Lane (2026)/Season 02/${name}`,
+    }),
+    IndexNumberEnd: last,
+  });
+  const both = inFile('Copper Lane S01E01-E02.mkv', 2);
+  const third = jf.episode('e-3', copper, 1, 3, 'Three');
+  const episodes = [
+    ...EPISODES.map((e) => ({ ...e, airDateUtc })),
+    { id: 103, seasonNumber: 1, episodeNumber: 3, hasFile: true },
+  ];
+  const { seasons, episodes: ids, notes } = await afterPartsGo([copper, COPPER[1], both, third], ['e-both'], episodes);
+  assert.deepEqual([seasons, ids], [[], [101, 102]]);
+  assert.match(notes[0], /, 1 GB freed\.$/);
+  // Its name misread as holding several: the one it starts with
+  for (const misread of [
+    inFile('Copper Lane S01E01-1080p.mkv', 1080),
+    inFile('Copper Lane S01E01-2ch.mkv', 2),
+    inFile('Copper Lane S01E01-02bit.mkv', 2),
+    inFile('Copper Lane S01E01.mkv', 2),
+    inFile('Copper Lane S01E01-2 Days Later.mkv', 2),
+    inFile('Copper Lane S01E01-2ch.DD.2.0.mkv', 2),
+  ])
+    assert.deepEqual(
+      (await afterPartsGo([copper, COPPER[1], misread, third], ['e-both'], episodes)).episodes,
+      [101],
+      misread.Path,
+    );
+  // Written the usual ways
+  for (const name of ['S01E01E02', '1x01x02', 'S01E01-02', 's01e01-e02'])
+    assert.deepEqual(
+      (await afterPartsGo([copper, COPPER[1], inFile(`Copper Lane ${name}.mkv`, 2), third], ['e-both'], episodes))
+        .episodes,
+      [101, 102],
+      name,
+    );
+  // The second isn't out yet, so it can't have been there; nor is the season over
+  const toCome = [episodes[0], { ...episodes[1], monitored: true, airDateUtc: '2099-01-08T20:00:00Z' }];
+  const cities = inFile('Copper Lane S01E01-02 Cities.mkv', 2);
+  for (const gone of [['e-both'], ['e-both', 's-copper-1']]) {
+    const after = await afterPartsGo([copper, COPPER[1], cities], gone, toCome);
+    assert.deepEqual([after.seasons, after.episodes], [[], [101]]);
+  }
+});
+
+test('missing episodes a plugin lists in Jellyfin (no file) come and go: not a deletion, nor what went "again"', async () => {
+  const missing = (n) => ({ ...jf.episode(`missing-${n}`, copper, 1, n, `Part ${n}`), Path: undefined });
+  const listed = [...COPPER, missing(3), missing(4)];
+  const nothing = { seasons: [], episodes: [], notes: [] };
+  assert.deepEqual(await afterPartsGo(listed, ['missing-3'], EPISODES), nothing);
+  // A season of nothing else
+  const next = { ...missing(1), Id: 'missing-2-1', ParentIndexNumber: 2 };
+  const withNext = [...COPPER, jf.season('s-copper-2', copper, 2), next];
+  assert.deepEqual(await afterPartsGo(withNext, ['s-copper-2', 'missing-2-1'], EPISODES), nothing);
+  // Episode 2 deleted, and listed as missing at once
+  const t = await setup({ sonarr: sonarrWith(SHOW), jellyfin: { items: [...OTHER, ...COPPER] } });
+  try {
+    t.jellyfin.items = [...OTHER, ...COPPER.slice(0, 3), missing(2)];
+    await t.rescan();
+    const told = t.sonarr.changes().find((c) => c.path === '/api/v3/episode/monitor');
+    assert.deepEqual(told?.body.episodeIds, [102]);
+  } finally {
+    await t.stop();
+  }
+});
+
 test('two Sonarr instances: a season unmonitored in the one that lost it, left in the one that still has its files; a whole show removed from both', async () => {
   const withFiles = EPISODES.map((e) => ({ ...e, hasFile: true }));
   let t = await setup({
@@ -730,7 +841,8 @@ test("Janitorr only for that very item: one season in Leaving Soon, the whole sh
 });
 
 test('the folder in Sonarr\'s log is that very folder: "/data/episodes/Far Meridian" is not "/data/episodes/Far Meridian Girls (2010)"', async () => {
-  const meridian = jf.series('s-meridian', 'Far Meridian', undefined, { tvdb: 900301, tmdb: 800301 });
+  const path = '/media/episodes/Far Meridian';
+  const meridian = jf.series('s-meridian', 'Far Meridian', undefined, { tvdb: 900301, tmdb: 800301, path });
   const seerr = seerrWith('tv', 800301, { id: 77, requests: [] });
   const t = await setup({
     sonarr: goneFromSonarr(['Deleting folder /data/episodes/Far Meridian Girls (2010)']),
@@ -761,6 +873,33 @@ test('the folder in Sonarr\'s log is that very folder: "/data/episodes/Far Merid
       );
     } finally {
       await t2.stop();
+    }
+  }
+});
+
+test("not in Sonarr any more: its log names the show's own folder, whatever that's called → the Seerr entry goes", async () => {
+  for (const folder of ['Copper Lane', 'Copper Lane (2026) {tvdb-900201}', 'Copper - Lane (2026)']) {
+    const show = { ...copper, Path: `/media/episodes/${folder}` };
+    const log = [{ time: new Date().toISOString(), message: `Deleting folder /data/episodes/${folder}` }];
+    const t = await setup({
+      sonarr: (method, path) => {
+        if (path.startsWith('/api/v3/series?tvdbId=')) return [200, []];
+        if (path === '/api/v3/rootfolder') return [200, ROOTS];
+        if (path.startsWith('/api/v3/log?')) return [200, { records: log }];
+      },
+      seerr: seerrWith('tv', 800201, { id: 66, requests: [] }),
+      jellyfin: { items: [...OTHER, show, jf.season('s-copper-1', show, 1)] },
+    });
+    try {
+      t.jellyfin.items = OTHER;
+      await t.rescan();
+      assert.deepEqual(
+        t.seerr.changes().map((c) => c.path),
+        ['/api/v1/media/66'],
+        folder,
+      );
+    } finally {
+      await t.stop();
     }
   }
 });
@@ -905,7 +1044,7 @@ test('a stop right after the library saw it go (before its check began) → kept
       const left = JSON.parse(readFileSync(join(crashed, 'deletions.json'), 'utf8'));
       assert.deepEqual(
         { ...left, removals: undefined },
-        { pending: [], queued: [], held: [], removals: undefined },
+        { pending: [], queued: [], held: [], removals: undefined, heldToldAt: 0 },
         'done: out of the file',
       );
       assert.equal(left.removals.length, 1, 'the removal counted for the cap');
@@ -915,6 +1054,180 @@ test('a stop right after the library saw it go (before its check began) → kept
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(crashed, { recursive: true, force: true });
+  }
+});
+
+test('the whole server restarted: a check waits for an app still starting, 10 minutes at most', async () => {
+  const folders = [{ name: 'Movies', locations: ['/media/movies'] }];
+  const item = record(REAL, folders);
+  const pending = [{ id: 'movie:m-comet', kind: 'movie', key: 'm-comet', items: [item], at: Date.now() - 60000 }];
+  const cutShort = { 'deletions.json': { pending } };
+  // Deleted just before the restart: the first read of the library sees it
+  const unseen = { 'library.json': { items: [...OTHER.map((i) => record(i, folders)), item], waiting: [] } };
+  const seerr = seerrWith('movie', 1001, { id: 55, requests: [] });
+  const starting = () => [503, {}];
+  /**
+   * Courierr started with that check in hand; `slow` ('radarr' or 'seerr') answers after `tries` waits. `before`: what
+   * was removed until then.
+   */
+  const startWith = async (slow, tries, { kept = cutShort, startingMs = 600000 } = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), 'courierr-'));
+    for (const [file, content] of Object.entries(kept)) writeFileSync(join(dir, file), JSON.stringify(content));
+    let waits = 0;
+    let before = 0;
+    const t = await setup({
+      radarr: radarrWith(COMET),
+      seerr,
+      jellyfin: { items: OTHER },
+      dataDir: dir,
+      start: false,
+      cfg: { startingMs },
+      sleep: async (ms) => {
+        if (ms !== 30000 || ++waits !== tries) return;
+        before = t.radarr.changes().length + t.seerr.changes().length;
+        t[slow].route = answers;
+      },
+    });
+    const answers = t[slow].route;
+    t[slow].route = (method, path, ...more) =>
+      path.startsWith('/api/v1/settings') ? answers(method, path, ...more) : starting();
+    try {
+      await t.app.start();
+      await t.app.idle();
+      return {
+        waits,
+        before,
+        removed: [...t.radarr.changes(), ...t.seerr.changes()].map((c) => `${c.method} ${c.path.split('?')[0]}`),
+        notes: t.notes().map((n) => n.message),
+      };
+    } finally {
+      await t.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const everywhere = ['DELETE /api/v3/movie/7', 'DELETE /api/v1/media/55'];
+  const radarr = await startWith('radarr', 3);
+  assert.deepEqual([radarr.waits, radarr.removed], [3, everywhere]);
+  assert.deepEqual(radarr.notes, ['Removed from Radarr, 2 GB freed. You can request it again.'], 'one message');
+  const late = await startWith('seerr', 2);
+  assert.deepEqual([late.waits, late.removed], [2, everywhere]);
+  assert.equal(late.before, 0, 'nothing goes from Radarr before Seerr answers: another stop would leave its entry');
+  assert.deepEqual(late.notes, radarr.notes);
+  const first = await startWith('radarr', 3, { kept: unseen });
+  assert.deepEqual([first.waits, first.removed, first.notes], [3, everywhere, radarr.notes]);
+  const settled = await startWith('radarr', 3, { startingMs: 0 });
+  assert.deepEqual([settled.waits, settled.removed], [0, []], 'long after a start: told at once');
+  const never = await startWith('radarr', Infinity);
+  assert.deepEqual([never.waits, never.removed], [20, []]);
+  assert.equal(never.notes.length, 1);
+  assert.match(never.notes[0], /^Nothing was removed: Courierr couldn't check Radarr/);
+});
+
+test('back in Jellyfin before the check is over, in the same place (with the same id): nothing removed', async () => {
+  for (const [item, more] of [
+    [REAL, { radarr: radarrWith(COMET) }],
+    [copper, { sonarr: sonarrWith({ ...SHOW, statistics: {} }) }],
+  ]) {
+    const t = await setup({
+      ...more,
+      jellyfin: { items: [...OTHER, item] },
+      cfg: { settleMs: 30000 },
+      sleep: async () => (t.jellyfin.items = [...OTHER, item]),
+    });
+    try {
+      t.jellyfin.items = [...OTHER];
+      await t.rescan();
+      await t.app.idle();
+      assert.match(t.logs.join('\n'), /Jellyfin has it again/, item.Name);
+      assert.deepEqual([...t.radarr.changes(), ...t.sonarr.changes(), ...t.seerr.changes()], [], item.Name);
+    } finally {
+      await t.stop();
+    }
+  }
+});
+
+test('held ones just after a start: told at once, also after a kill; a confirmed one stays so, and is answered at once', async () => {
+  const folders = [{ name: 'Movies', locations: ['/media/movies'] }];
+  const film = record(REAL, folders);
+  const entry = { id: 'movie:m-comet', kind: 'movie', key: 'm-comet', items: [film], at: Date.now() - 60000 };
+  const isAsked = (t) => t.notes().filter((n) => n.tag === 'jellyfin_deleted_held').length;
+  const lately = Array.from({ length: CAP }, () => Date.now() - 60000);
+  /** Courierr started with `saved` as its deletions.json; `fn(t, waits())` looks at it, then it's stopped. */
+  const startWith = async (saved, more, fn) => {
+    const dir = mkdtempSync(join(tmpdir(), 'courierr-'));
+    writeFileSync(join(dir, 'deletions.json'), JSON.stringify(saved));
+    let waits = 0;
+    const opts = {
+      radarr: radarrWith(COMET),
+      seerr: () => [404, {}],
+      jellyfin: { items: OTHER },
+      dataDir: dir,
+      cfg: { startingMs: 600000 },
+      sleep: async (ms) => void (waits += ms === 30000),
+      ...more,
+    };
+    try {
+      for (const run of [1, 2]) {
+        const t = await setup(opts);
+        try {
+          await t.app.idle();
+          await fn(t, { run, waits: () => waits });
+        } finally {
+          await t.stop({ keep: true });
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  // Killed before it could ask: asked now, once
+  const held = [{ ...entry, heldAt: Date.now() - 60000 }];
+  await startWith({ held, removals: lately, heldToldAt: 0 }, {}, async (t, { run }) => {
+    assert.deepEqual([t.app.deletions.heldList().length, isAsked(t)], [1, run === 1 ? 1 : 0]);
+  });
+  // From before 3.13 (it isn't said whether it was asked): not asked again
+  await startWith({ held, removals: lately }, {}, async (t) => assert.equal(isAsked(t), 0));
+  // Confirmed, then a stop: removed past the cap, not asked again
+  await startWith({ pending: [{ ...entry, confirmed: true }], removals: lately }, {}, async (t, { run }) => {
+    const gone = t.radarr.changes().filter((c) => c.method === 'DELETE').length;
+    assert.deepEqual([gone, t.app.deletions.heldList().length, isAsked(t)], [run === 1 ? 1 : 0, 0, 0]);
+  });
+  // Confirmed on the page while Radarr is still starting: the page isn't kept waiting
+  await startWith({ held }, { radarr: () => [503, {}] }, async (t, { run, waits }) => {
+    if (run === 2) return;
+    await t.app.deletions.confirm();
+    assert.equal(waits(), 0);
+    assert.match(t.notes().at(-1).message, /^Nothing was removed: Courierr couldn't check Radarr/);
+  });
+});
+
+test('one check waiting for an app still starting keeps none of the held ones from being told', async () => {
+  const films = Array.from({ length: CAP + 2 }, (_, i) => jf.movie(`f${i}`, `Film ${i}`, 2020, 5000 + i));
+  const asked = [];
+  const t = await setup({
+    radarr: (method, path, body) => {
+      const n = Number(/tmdbId=5(\d+)/.exec(path)?.[1] ?? /movie(?:\/|\?movieId=)(\d+)/.exec(path)?.[1]);
+      const movie = { id: n, title: `Film ${n}`, year: 2020, tmdbId: 5000 + n, path: `/data/movies/Film ${n} (2020)` };
+      return radarrWith({ ...movie, hasFile: true })(method, path, body);
+    },
+    sonarr: () => [503, {}],
+    seerr: () => [404, {}],
+    jellyfin: { items: [...OTHER, ...films, copper] },
+    cfg: { startingMs: 600000 },
+    sleep: async (ms) => {
+      if (ms !== 30000) return;
+      // (time for the others to finish)
+      await new Promise((resolve) => setTimeout(resolve, asked.length ? 0 : 100));
+      asked.push(t.notes().filter((n) => n.tag === 'jellyfin_deleted_held').length);
+    },
+  });
+  try {
+    t.jellyfin.items = [...OTHER];
+    await t.rescan();
+    await t.app.idle();
+    assert.deepEqual(asked, [0, ...Array(19).fill(1)]);
+  } finally {
+    await t.stop();
   }
 });
 
@@ -993,6 +1306,38 @@ test(`never many at once: past ${CAP} removals in an hour the rest is held, one 
     t.app.deletions.dismiss();
     assert.equal(t.app.deletions.heldList().length, 0);
     assert.equal(deleted.length, CAP + 1, 'dismissed: nothing removed');
+  } finally {
+    await t.stop();
+  }
+});
+
+test('held ones left there: a later burst is asked about again, one within the hour is not', async () => {
+  const films = Array.from({ length: 24 }, (_, i) => jf.movie(`f${i}`, `Film ${i}`, 2020, 5000 + i));
+  let clock = Date.now();
+  const t = await setup({
+    radarr: (method, path, body) => {
+      const n = Number(/tmdbId=5(\d+)/.exec(path)?.[1] ?? /movie(?:\/|\?movieId=)(\d+)/.exec(path)?.[1]);
+      const movie = { id: n, title: `Film ${n}`, year: 2020, tmdbId: 5000 + n, path: `/data/movies/Film ${n} (2020)` };
+      return radarrWith({ ...movie, hasFile: true })(method, path, body);
+    },
+    jellyfin: { items: [...OTHER, ...films] },
+    sleep: async () => {},
+    now: () => clock,
+  });
+  const asked = () => t.notes().filter((n) => n.tag === 'jellyfin_deleted_held').length;
+  /** The first `n` films that are still there go. */
+  const goes = async (n) => {
+    films.splice(0, n);
+    t.jellyfin.items = [...OTHER, ...films];
+    await t.rescan();
+    return [t.app.deletions.heldList().length, asked()];
+  };
+  try {
+    assert.deepEqual(await goes(CAP + 2), [2, 1]);
+    clock += 30 * 60000;
+    assert.deepEqual(await goes(2), [4, 1], 'the same burst');
+    clock += 21 * 86400000;
+    assert.deepEqual(await goes(CAP + 1), [5, 2], 'weeks later, the old ones still there');
   } finally {
     await t.stop();
   }

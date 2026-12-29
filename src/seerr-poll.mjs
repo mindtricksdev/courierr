@@ -6,7 +6,7 @@
 //   a new request waiting for approval                   MEDIA_PENDING
 //   pending → approved                                   MEDIA_APPROVED
 //   → declined, → failed                                 MEDIA_DECLINED, MEDIA_FAILED
-//   its media available (or the request completed)       MEDIA_AVAILABLE
+//   completed (what was asked for is all there)          MEDIA_AVAILABLE
 //   a new issue                                          ISSUE_CREATED
 // Each is told once: what was seen is saved after every event, so a restart picks up where it was (and tells what
 // happened while it was stopped). The very first poll only notes what's there: no history is told.
@@ -47,8 +47,19 @@ const CHANGED = {
   [REQUEST.FAILED]: 'MEDIA_FAILED',
 };
 
-const isAvailable = (r) => r.status === REQUEST.COMPLETED || r.media?.status === AVAILABLE;
-const isDone = (seen) => seen.available || [REQUEST.DECLINED, REQUEST.FAILED].includes(seen.status);
+/**
+ * Whether what this very request asked for is there. Seerr completes it then. Its media's status is the whole show's
+ * (available with its old seasons, while the one just asked for isn't) and has one for 4K apart: it only says enough
+ * for an approved movie, of the same kind.
+ */
+function isAvailable({ status, type, is4k, media }) {
+  if (status === REQUEST.COMPLETED) return true;
+  if (status !== REQUEST.APPROVED || (type ?? media?.mediaType) !== 'movie') return false;
+  return media?.[is4k ? 'status4k' : 'status'] === AVAILABLE;
+}
+/** Nothing more comes of it. (Available, but still only approved: Seerr completes it soon, or it was told too early.) */
+const isDone = ({ available, status }) =>
+  (available && status !== REQUEST.APPROVED) || [REQUEST.DECLINED, REQUEST.FAILED].includes(status);
 const changedAt = (r) => Date.parse(r.updatedAt ?? r.createdAt) || 0;
 const byIdAscending = (a, b) => a.id - b.id;
 
@@ -178,7 +189,18 @@ export function seerrPoller({ seerr, handle, log, file = null, now = () => Date.
     save();
   }
 
+  /**
+   * A season's request seen available while it was only approved: before 3.13 the show's older seasons were taken for
+   * it. Followed again, and told when it's really there.
+   */
+  function forgetEarly(r) {
+    const seen = state.requests[r.id];
+    const isShow = (r.type ?? r.media?.mediaType) === 'tv';
+    if (isShow && seen?.available && seen.status === REQUEST.APPROVED) noteRequest(r.id, { available: false });
+  }
+
   async function tellRequest(r, since) {
+    forgetEarly(r);
     const seen = state.requests[r.id];
     if (!seen) await tellNew(r, since);
     else if (seen.status !== r.status) await tellChanged(r, seen.status);

@@ -187,7 +187,7 @@ digits, and no other \*arr app uses it. It looks and works like the \*arr apps: 
 </details>
 
 **Signing in.** Only a Jellyfin administrator can sign in. Jellyfin checks the password, so Courierr keeps no accounts
-of its own. Five wrong passwords make that address wait 15 minutes.
+of its own. Five passwords that Jellyfin refuses make that address wait 15 minutes.
 
 **The first start.** Courierr looks for the apps on their usual container names (`seerr`, `jellyseerr`, `overseerr`,
 `bazarr`, `transmission`, `qbittorrent`, `mosquitto`, `mqtt`, `emqx`), and only where a name points to a private address.
@@ -196,7 +196,10 @@ the download client with Radarr's. An app that starts later is picked up within 
 
 Without that folder it sends no key or password to anything it found. Nobody can sign in yet (Jellyfin is found through
 Seerr), so the page offers the setup with the token instead. It closes for good once Seerr answers with a Jellyfin
-server.
+server. The token is only in the container's log, not in the one on the page.
+
+**Seerr moved to another address** and nobody can sign in any more? Set `COURIERR__SEERR__URL` in the environment (and
+`COURIERR__SEERR__APIKEY`, if Seerr's folder isn't mounted) and restart Courierr.
 
 Like the \*arr apps, Settings → General → **Authentication Required** can be set to **Disabled for Local Addresses**.
 Be careful with it:
@@ -206,12 +209,16 @@ Be careful with it:
 - Neither does one by a public name, like `courierr.example.com` (that's how a "DNS rebinding" web page would try it). An
   address, a bare name (`http://nas:8484`) and local endings like `nas.local` or `nas.lan` are fine. So there's no list
   of allowed hosts to fill in.
-- A visitor let in that way never sees the API key.
+- A visitor let in that way sees everything but the API key, and can change what the jobs do. To change the
+  connections, the notifications or who may sign in, they have to sign in (the button at the top right).
 
 Leave it on **Enabled** unless you're sure.
 
 **In a dashboard.** Organizr, Homarr and the like can show Courierr in a frame when they run on the same host. For one
 on another host, add its address in Settings → General → **Allowed to embed**. Any other site is refused.
+
+Signing in inside a frame works when the dashboard and Courierr share a host or a domain (`dash.example.com` and
+`courierr.example.com`). Otherwise the browser doesn't keep the sign-in, on purpose: open Courierr in its own tab.
 
 **The API.** The page only uses Courierr's own API, so you can script anything it does. Use the **API key** from
 Settings → General in the `X-Api-Key` header, just like with the \*arr apps:
@@ -269,14 +276,15 @@ How it stays safe:
   If anything is off, the copy is deleted and your file stays as it was.
 - **A clean swap.** The new file takes the old one's place in one step, with the same owner and permissions. Then
   Radarr or Sonarr rescan it and Jellyfin refreshes it.
-- **Never a file without sound.** If the rule would remove every audio track, it keeps them all. Same if the original
-  language is unknown.
+- **Never a file without its original audio.** If no track is in the original language, or that language is unknown, it
+  keeps all the audio.
 - **Files being watched wait.** A file someone is playing (or has paused) in Jellyfin isn't replaced until a later run.
 - **Seeding files wait.** A file your torrent client is still seeding is left alone for now.
 - **Leaving soon? Left alone.** A file [Janitorr](https://github.com/Schaka/janitorr) is about to delete isn't worth
   the work.
 - **Gentle on your disks.** One file at a time, at the lowest CPU and disk priority. New imports go first. The whole
-  library is checked at start and every 6 hours, and each file is only looked at once (until it changes).
+  library is checked at start and every 6 hours, and each file is only looked at once (until it changes). One that kept
+  foreign subtitles for want of yours is looked at again when Bazarr's file arrives next to it.
 - **Every Radarr and Sonarr.** A 4K instance's files too: the original language comes from the instance that has the
   file, and Bazarr's profile from the same movie or show (Bazarr follows one Radarr and one Sonarr, so another
   instance's title is matched by its IMDb or TVDB id).
@@ -313,8 +321,9 @@ Every 10 minutes, Courierr looks at your download client's torrents:
 
 - A torrent is **removed with its data** when it's stopped or finished, complete, in Radarr's or Sonarr's download
   folder, and every video in it (samples, trailers and extras aside) is already in your library. Your library keeps
-  its own copy (a hardlink), so nothing you watch goes. A torrent that shares a file with another torrent (a
-  cross-seed) is never removed.
+  its own copy (a hardlink), so nothing you watch goes. An extra is one in a folder of them, or a video named as one
+  and much smaller than the main one: a full-size "The Interview" is a movie. A torrent that shares a file with another
+  torrent (a cross-seed) is never removed, nor one whose own file is your library's (imported where it lies).
 - For a torrent that finished **2 days ago but was never imported**, Courierr asks Radarr or Sonarr why:
   - **You already have it, in the same or better quality** (a 720p that came out before the 1080p): it's removed too,
     once it's stopped, without a message (it's in Activity). Radarr or Sonarr is asked again right before that, and your
@@ -345,7 +354,7 @@ When you delete something in Jellyfin, Courierr removes it from the rest of your
 - **It has to stay gone** for 30 seconds. An upgrade swaps the file, and Jellyfin briefly drops the old item.
 - **Radarr or Sonarr check first.** They rescan that movie or show. If they still have a file, nothing is removed.
 - **When in doubt, nothing happens.** If an app doesn't answer, a rescan fails, or a disk isn't mounted, nothing is
-  removed, and the message says why.
+  removed, and the message says why. After a restart of the whole server, an app that's still starting gets 10 minutes.
 - **Not right after an import.** Imported, upgraded or renamed in the last 10 minutes? Nothing is removed.
 - **Only an exact match.** A movie is matched by its TMDB id, a show by its TVDB id. Only when Jellyfin has no id for
   it, by title and year, and only if exactly one matches.
@@ -357,7 +366,8 @@ When you delete something in Jellyfin, Courierr removes it from the rest of your
   **Confirm** button (it's checked again from the start before anything is removed). Removals are also spaced a few
   seconds apart. And if a root folder looks empty to Courierr (a disk that isn't mounted), nothing is removed.
 - **Then:** the movie or show is removed from Radarr or Sonarr (with no import exclusion, so it can come back), a
-  season or episode is unmonitored, and the Seerr request is cleared so it can be requested again.
+  season or episode is unmonitored, and the Seerr request is cleared so it can be requested again. In a season that's
+  still airing only the episodes you deleted are unmonitored: the next ones still come.
 - **A restart loses nothing.** A deletion being checked is kept in `/config` and checked again at the next start.
 
 Courierr never deletes media itself for this. Radarr and Sonarr do, for something you already deleted in Jellyfin.
@@ -454,9 +464,9 @@ Courierr also adds an **arr** device to Home Assistant, with no YAML:
 
 ## File owners
 
-Courierr replaces a file it cleaned up with one that has the same owner, group and permissions. Running as `PUID`, it
-can only do that for files that user owns. So run it as the same user as Radarr and Sonarr (usually 1000:1000), the
-user that owns your media. Files owned by someone else are skipped, not changed, and tried again later.
+Courierr replaces a file it cleaned up with one that has the same owner, group and permissions. Running as `PUID` and
+`PGID`, it can only do that for files of that user and group. So run it as the same user and group as Radarr and Sonarr
+(usually 1000:1000), the ones that own your media. Files of someone else are skipped, not changed, and tried again later.
 
 ## What it keeps
 
@@ -486,7 +496,8 @@ docker exec courierr node src/check.mjs tracks <file>           # which language
 Courierr leaves each app its own job:
 
 - **[Seerr](https://github.com/seerr-team/seerr)** (the successor of Jellyseerr and Overseerr): Courierr reads its
-  requests and its settings.
+  requests and its settings. Use Seerr 3 or Jellyseerr 2.6 or newer: older ones don't say when a requested season is all
+  there.
 - **[Janitorr](https://github.com/Schaka/janitorr)** deletes what nobody watches. Courierr understands its Leaving Soon
   copies, tells you what's leaving soon, reminds whoever requested it to play it (WhatsApp), and says when Janitorr
   removed something.

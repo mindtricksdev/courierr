@@ -208,6 +208,28 @@ test('an episode that never comes: told with what is there after a while, or onc
   }
 });
 
+test('episodes a plugin lists as missing (no file) are not there yet: each is told when it comes', async () => {
+  const clock = { at: Date.now() };
+  const next = clock.at + 48 * HOUR;
+  const missing = (n) => ({ ...ep(n), Id: `missing-${n}`, Path: undefined });
+  const w = await world({ clock });
+  w.sonarr[1] = { 1: { has: true, at: clock.at - 100 * HOUR }, 2: { at: next }, 3: { at: next + 168 * HOUR } };
+  try {
+    await w.come(copper, jf.season('s1', copper, 1), ep(1), missing(2), missing(3));
+    assert.equal(w.told().length, 1, 'what is released is there');
+    clock.at = next + HOUR;
+    w.sonarr[1][2].has = true;
+    w.t.jellyfin.items = w.t.jellyfin.items.filter((i) => i.Id !== 'missing-2');
+    await w.come(ep(2, day(next)));
+    const [, second, ...more] = w.told();
+    assert.match(second[0], /Copper Lane/);
+    assert.match(second[1], /S1E2/);
+    assert.deepEqual(more, []);
+  } finally {
+    await w.t.stop();
+  }
+});
+
 test('a season followed since before: only its new episodes; several at once in one message; known again after a restart', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'courierr-req-'));
   const clock = { at: Date.now() };
