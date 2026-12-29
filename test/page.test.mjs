@@ -6,16 +6,25 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setup } from './fakes.mjs';
-import { settingsStore, MASK } from '../src/settings.mjs';
+import { settingsStore } from '../src/settings.mjs';
+import { MASK } from '../src/settings/clean.mjs';
 import { journal } from '../src/journal.mjs';
 import { outbox } from '../src/outbox.mjs';
-import { newer } from '../src/page.mjs';
+import { newer } from '../src/page/latest.mjs';
 
 async function withPage(opts = {}) {
   const t = await setup({ port: 0, ...opts });
   const base = `http://127.0.0.1:${t.app.page.port()}`;
   const call = (path, { method = 'GET', body, cookie, headers = {} } = {}) =>
-    fetch(base + path, { method, headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie } : {}), ...headers }, body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body) });
+    fetch(base + path, {
+      method,
+      headers: {
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(cookie ? { Cookie: cookie } : {}),
+        ...headers,
+      },
+      body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+    });
   const signIn = async (username = 'admin', password = 'right') => {
     const r = await call('/api/v1/login', { method: 'POST', body: { username, password } });
     return { r, cookie: (r.headers.get('set-cookie') ?? '').split(';')[0] };
@@ -28,7 +37,11 @@ test('the page: open files and /ping; the API needs a Jellyfin administrator; th
   try {
     assert.equal(await (await call('/ping')).text(), 'OK');
     assert.match(await (await call('/')).text(), /<title>Courierr<\/title>/);
-    assert.match(await (await call('/settings/features')).text(), /<title>Courierr<\/title>/, 'a page route is the page');
+    assert.match(
+      await (await call('/settings/features')).text(),
+      /<title>Courierr<\/title>/,
+      'a page route is the page',
+    );
     assert.equal((await call('/api/v1/status')).status, 401);
     assert.deepEqual(await (await call('/api/v1/auth')).json(), { signedIn: false, user: null, setup: false });
     assert.equal((await signIn('admin', 'wrong')).r.status, 401);
@@ -63,7 +76,10 @@ test('the page: five wrong passwords and that address waits; a script gets in wi
   }
   const again = await withPage();
   try {
-    assert.equal((await again.call('/api/v1/status', { headers: { 'X-Api-Key': 'not-a-jellyfin-key-at-all' } })).status, 401);
+    assert.equal(
+      (await again.call('/api/v1/status', { headers: { 'X-Api-Key': 'not-a-jellyfin-key-at-all' } })).status,
+      401,
+    );
     assert.equal((await again.call('/api/v1/status', { headers: { 'X-Api-Key': again.t.jellyfin.key } })).status, 200);
   } finally {
     await again.t.app.page.close();
@@ -75,12 +91,27 @@ test('the page: a change must be JSON from the page itself (no form from another
   const { t, call, signIn, base } = await withPage();
   try {
     const { cookie } = await signIn();
-    const form = await call('/api/v1/settings', { method: 'PUT', cookie, body: 'features=x', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+    const form = await call('/api/v1/settings', {
+      method: 'PUT',
+      cookie,
+      body: 'features=x',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    });
     assert.equal(form.status, 403);
-    const elsewhere = await call('/api/v1/settings', { method: 'PUT', cookie, body: { features: { notifications: false } }, headers: { Origin: 'http://evil.example' } });
+    const elsewhere = await call('/api/v1/settings', {
+      method: 'PUT',
+      cookie,
+      body: { features: { notifications: false } },
+      headers: { Origin: 'http://evil.example' },
+    });
     assert.equal(elsewhere.status, 403);
     assert.equal(t.store.feature('notifications'), true);
-    const here = await call('/api/v1/settings', { method: 'PUT', cookie, body: { features: { notifications: false } }, headers: { Origin: base } });
+    const here = await call('/api/v1/settings', {
+      method: 'PUT',
+      cookie,
+      body: { features: { notifications: false } },
+      headers: { Origin: base },
+    });
     assert.equal(here.status, 200);
     assert.equal(t.store.feature('notifications'), false, 'applied at once');
   } finally {
@@ -93,8 +124,19 @@ test('settings: kept in settings.json, defaults for a new install, secrets maske
   const dir = mkdtempSync(join(tmpdir(), 'courierr-settings-'));
   const file = join(dir, 'settings.json');
   const s = settingsStore({ file });
-  assert.deepEqual(s.get().features, { notifications: true, haSensors: true, cleanupOnDelete: false, cleanupDryRun: false, trimTracks: false, setSubtitles: false, cleanupDownloads: false });
-  s.save({ features: { trimTracks: true, nope: true }, notifications: [{ type: 'telegram', name: 'Family', fields: { token: '123:secret', chat: '-100' } }] });
+  assert.deepEqual(s.get().features, {
+    notifications: true,
+    haSensors: true,
+    cleanupOnDelete: false,
+    cleanupDryRun: false,
+    trimTracks: false,
+    setSubtitles: false,
+    cleanupDownloads: false,
+  });
+  s.save({
+    features: { trimTracks: true, nope: true },
+    notifications: [{ type: 'telegram', name: 'Family', fields: { token: '123:secret', chat: '-100' } }],
+  });
   const view = s.view();
   assert.equal(view.notifications[0].fields.token, MASK);
   assert.equal(view.notifications[0].fields.chat, '-100');
@@ -105,8 +147,14 @@ test('settings: kept in settings.json, defaults for a new install, secrets maske
   assert.equal(again.get().features.nope, undefined);
   assert.equal(again.get().notifications[0].fields.token, '123:secret');
   assert.equal(again.get().notifications[0].name, 'Family chat');
-  assert.throws(() => again.save({ notifications: [{ type: 'discord', fields: { url: 'not a url' } }] }), /Webhook URL must be an http\(s\) address/);
-  assert.throws(() => again.save({ notifications: [{ type: 'carrier-pigeon', fields: {} }] }), /unknown connection type/);
+  assert.throws(
+    () => again.save({ notifications: [{ type: 'discord', fields: { url: 'not a url' } }] }),
+    /Webhook URL must be an http\(s\) address/,
+  );
+  assert.throws(
+    () => again.save({ notifications: [{ type: 'carrier-pigeon', fields: {} }] }),
+    /unknown connection type/,
+  );
   assert.match(readFileSync(file, 'utf8'), /"trimTracks": true/);
   rmSync(dir, { recursive: true, force: true });
 });
@@ -116,9 +164,23 @@ test('notifications: each message goes to MQTT and every enabled connection, and
   const published = [];
   const j = journal();
   let on = true;
-  const conns = [{ id: 'a', type: 'ntfy', name: 'ntfy', enabled: true, fields: { topic: 't' } }, { id: 'b', type: 'gotify', name: 'Gotify', enabled: false, fields: {} }];
-  const box = outbox({ publish: (topic, p) => published.push(topic), log: () => {}, notify: () => on, connections: () => conns, send: async (c, call) => sent.push([c.name, call.title]), journal: j });
-  await box.notify({ title: 'The Glass Orchard was deleted', message: 'Removed from Radarr.', group: 'jellyfin_deleted' });
+  const conns = [
+    { id: 'a', type: 'ntfy', name: 'ntfy', enabled: true, fields: { topic: 't' } },
+    { id: 'b', type: 'gotify', name: 'Gotify', enabled: false, fields: {} },
+  ];
+  const box = outbox({
+    publish: (topic, p) => published.push(topic),
+    log: () => {},
+    notify: () => on,
+    connections: () => conns,
+    send: async (c, call) => sent.push([c.name, call.title]),
+    journal: j,
+  });
+  await box.notify({
+    title: 'The Glass Orchard was deleted',
+    message: 'Removed from Radarr.',
+    group: 'jellyfin_deleted',
+  });
   await new Promise((d) => setImmediate(d));
   assert.deepEqual(published, ['arr/notify']);
   assert.deepEqual(sent, [['ntfy', 'The Glass Orchard was deleted']]);
@@ -156,13 +218,31 @@ test("the page: Courierr's own API key (X-Api-Key), regenerated from Settings �
     const { cookie } = await signIn();
     const view = await (await call('/api/v1/settings', { cookie })).json();
     assert.equal(view.general.apiKey, key, 'shown to a signed-in administrator, like the *arr apps');
-    const fresh = await (await call('/api/v1/settings/apikey', { method: 'POST', cookie, body: {}, headers: { Origin: base } })).json();
+    const fresh = await (
+      await call('/api/v1/settings/apikey', { method: 'POST', cookie, body: {}, headers: { Origin: base } })
+    ).json();
     assert.notEqual(fresh.general.apiKey, key);
-    assert.equal((await call('/api/v1/status', { headers: { 'X-Api-Key': key } })).status, 401, 'the old key stops working');
+    assert.equal(
+      (await call('/api/v1/status', { headers: { 'X-Api-Key': key } })).status,
+      401,
+      'the old key stops working',
+    );
     // The test's requests come from 127.0.0.1: local
     assert.equal((await call('/api/v1/status')).status, 401);
-    assert.equal((await call('/api/v1/settings', { method: 'PUT', cookie, body: { general: { authRequired: 'never' } } })).status, 400);
-    assert.equal((await call('/api/v1/settings', { method: 'PUT', cookie, body: { general: { authRequired: 'disabledForLocalAddresses' } } })).status, 200);
+    assert.equal(
+      (await call('/api/v1/settings', { method: 'PUT', cookie, body: { general: { authRequired: 'never' } } })).status,
+      400,
+    );
+    assert.equal(
+      (
+        await call('/api/v1/settings', {
+          method: 'PUT',
+          cookie,
+          body: { general: { authRequired: 'disabledForLocalAddresses' } },
+        })
+      ).status,
+      200,
+    );
     assert.equal((await call('/api/v1/status')).status, 200);
   } finally {
     await t.app.page.close();
@@ -172,21 +252,43 @@ test("the page: Courierr's own API key (X-Api-Key), regenerated from Settings �
 
 test('local addresses, and the log files rotated like the *arr apps', async () => {
   const { isLocal } = await import('../src/auth.mjs');
-  for (const a of ['127.0.0.1', '10.1.2.3', '172.18.0.1', '192.168.1.20', '::1', '::ffff:192.168.1.5', 'fd00::1', 'fe80::1']) assert.equal(isLocal(a), true, a);
+  for (const a of [
+    '127.0.0.1',
+    '10.1.2.3',
+    '172.18.0.1',
+    '192.168.1.20',
+    '::1',
+    '::ffff:192.168.1.5',
+    'fd00::1',
+    'fe80::1',
+  ])
+    assert.equal(isLocal(a), true, a);
   for (const a of ['8.8.8.8', '172.32.0.1', '2001:db8::1', '', '::ffff:1.1.1.1']) assert.equal(isLocal(a), false, a);
   const dir = mkdtempSync(join(tmpdir(), 'courierr-logs-'));
   const j = journal({ logDir: join(dir, 'logs'), logBytes: 2000 });
   for (let i = 0; i < 400; i++) j.log(`line ${i} ${'x'.repeat(40)}`);
   const { readdirSync } = await import('node:fs');
   const files = readdirSync(join(dir, 'logs')).sort();
-  assert.deepEqual(files, ['courierr.0.txt', 'courierr.1.txt', 'courierr.2.txt', 'courierr.3.txt', 'courierr.4.txt', 'courierr.txt']);
+  assert.deepEqual(files, [
+    'courierr.0.txt',
+    'courierr.1.txt',
+    'courierr.2.txt',
+    'courierr.3.txt',
+    'courierr.4.txt',
+    'courierr.txt',
+  ]);
   assert.match(readFileSync(join(dir, 'logs', 'courierr.txt'), 'utf8'), /\|Info\|line 399 /);
   rmSync(dir, { recursive: true, force: true });
 });
 
 test('settings: a saved secret is never sent to a new address (ntfy server, download client URL)', async () => {
   const s = settingsStore({});
-  s.save({ notifications: [{ type: 'ntfy', name: 'phones', fields: { server: 'https://ntfy.example', topic: 't', token: 'tok' } }], downloadClient: { type: 'qbittorrent', url: 'http://qb:8080', username: 'admin', password: 'pw' } });
+  s.save({
+    notifications: [
+      { type: 'ntfy', name: 'phones', fields: { server: 'https://ntfy.example', topic: 't', token: 'tok' } },
+    ],
+    downloadClient: { type: 'qbittorrent', url: 'http://qb:8080', username: 'admin', password: 'pw' },
+  });
   const [c] = s.view().notifications;
   s.save({ notifications: [{ ...c, fields: { ...c.fields, topic: 'other' } }] });
   assert.equal(s.get().notifications[0].fields.token, 'tok', 'same server: kept');
@@ -200,23 +302,60 @@ test('settings: a saved secret is never sent to a new address (ntfy server, down
 
 test('the page: framed only by this same host, or a site Settings → General names; a proxied or rebinding request is never "local"; a local visitor never sees the API key', async () => {
   const { hostIsLocal } = await import('../src/auth.mjs');
-  for (const host of ['192.168.1.102:8484', '[::1]:8484', 'localhost:8484', 'nas:8484', 'nas.local', 'media.home.arpa:8484']) assert.equal(hostIsLocal(host), true, host);
-  for (const host of ['evil.example:8484', 'nas.local.evil.example', '192.168.1.102.evil.example', '', undefined]) assert.equal(hostIsLocal(host), false, host);
+  for (const host of [
+    '192.168.1.102:8484',
+    '[::1]:8484',
+    'localhost:8484',
+    'nas:8484',
+    'nas.local',
+    'media.home.arpa:8484',
+  ])
+    assert.equal(hostIsLocal(host), true, host);
+  for (const host of ['evil.example:8484', 'nas.local.evil.example', '192.168.1.102.evil.example', '', undefined])
+    assert.equal(hostIsLocal(host), false, host);
   const { t, call, signIn, base } = await withPage();
   try {
     let r = await call('/');
-    assert.equal(r.headers.get('content-security-policy'), "frame-ancestors 'self' http://127.0.0.1:* https://127.0.0.1:*", 'this same host, any port');
+    assert.equal(
+      r.headers.get('content-security-policy'),
+      "frame-ancestors 'self' http://127.0.0.1:* https://127.0.0.1:*",
+      'this same host, any port',
+    );
     const { cookie } = await signIn();
-    await call('/api/v1/settings', { method: 'PUT', cookie, body: { general: { authRequired: 'disabledForLocalAddresses', frameFrom: ['http://192.168.1.102:8095'] } }, headers: { Origin: base } });
+    await call('/api/v1/settings', {
+      method: 'PUT',
+      cookie,
+      body: { general: { authRequired: 'disabledForLocalAddresses', frameFrom: ['http://192.168.1.102:8095'] } },
+      headers: { Origin: base },
+    });
     r = await call('/');
-    assert.equal(r.headers.get('content-security-policy'), "frame-ancestors 'self' http://127.0.0.1:* https://127.0.0.1:* http://192.168.1.102:8095");
+    assert.equal(
+      r.headers.get('content-security-policy'),
+      "frame-ancestors 'self' http://127.0.0.1:* https://127.0.0.1:* http://192.168.1.102:8095",
+    );
     assert.equal((await call('/api/v1/status')).status, 200, 'local, by address');
-    assert.equal((await call('/api/v1/status', { headers: { 'X-Forwarded-For': '203.0.113.9' } })).status, 401, 'through a proxy');
+    assert.equal(
+      (await call('/api/v1/status', { headers: { 'X-Forwarded-For': '203.0.113.9' } })).status,
+      401,
+      'through a proxy',
+    );
     const { request } = await import('node:http');
-    const rebound = await new Promise((done) => request(`${base}/api/v1/status`, { headers: { Host: 'evil.example:8484' } }, (res) => (res.resume(), done(res.statusCode))).end());
+    const rebound = await new Promise((done) =>
+      request(
+        `${base}/api/v1/status`,
+        { headers: { Host: 'evil.example:8484' } },
+        (res) => (res.resume(), done(res.statusCode)),
+      ).end(),
+    );
     assert.equal(rebound, 401, 'a rebound name');
-    assert.equal((await (await call('/api/v1/settings')).json()).general.apiKey, null, 'no API key for a local visitor');
+    assert.equal(
+      (await (await call('/api/v1/settings')).json()).general.apiKey,
+      null,
+      'no API key for a local visitor',
+    );
+    const key = t.store.apiKey();
     assert.equal((await call('/api/v1/settings/apikey', { method: 'POST', body: {} })).status, 403);
+    assert.equal(t.store.apiKey(), key, 'nor a new one in its place');
     assert.match((await (await call('/api/v1/settings', { cookie })).json()).general.apiKey, /^[0-9a-f]{32}$/);
   } finally {
     await t.app.page.close();
@@ -228,68 +367,136 @@ test('sign-in: attempts count before Jellyfin answers; too many at once wait', a
   const { authGate } = await import('../src/auth.mjs');
   let release;
   const slow = new Promise((d) => (release = d));
-  const gate = authGate({ jellyfin: () => ({ base: 'http://j' }), fetchImpl: async () => (await slow, new Response('', { status: 401 })) });
+  const gate = authGate({
+    jellyfin: () => ({ base: 'http://j' }),
+    fetchImpl: async () => (await slow, new Response('', { status: 401 })),
+  });
   const tries = [1, 2, 3].map(() => gate.signIn('admin', 'x', '10.0.0.9').catch((e) => e.status));
   release();
   assert.deepEqual((await Promise.all(tries)).sort(), [401, 401, 429]);
   for (let i = 0; i < 3; i++) await gate.signIn('admin', 'x', '10.0.0.9').catch(() => {});
-  assert.equal(await gate.signIn('admin', 'x', '10.0.0.9').catch((e) => e.status), 429, 'five counted, the sixth waits');
+  assert.equal(
+    await gate.signIn('admin', 'x', '10.0.0.9').catch((e) => e.status),
+    429,
+    'five counted, the sixth waits',
+  );
 });
 
 test('settings: the environment wins and is locked; its secrets never land in settings.json; Seerr, Bazarr and MQTT secrets masked and kept only for the same address', () => {
   const dir = mkdtempSync(join(tmpdir(), 'courierr-'));
   const file = join(dir, 'settings.json');
   try {
-    const s = settingsStore({ file, overrides: { seerr: { url: 'http://seerr:5055', apiKey: 'env-key' }, bazarr: { url: 'http://bazarr:6767' }, mqtt: { url: 'mqtt://broker:1883', username: 'u', password: 'env-pw' }, general: { seerrPublicUrl: 'https://requests.example' } } });
+    const s = settingsStore({
+      file,
+      overrides: {
+        seerr: { url: 'http://seerr:5055', apiKey: 'env-key' },
+        bazarr: { url: 'http://bazarr:6767' },
+        mqtt: { url: 'mqtt://broker:1883', username: 'u', password: 'env-pw' },
+        general: { seerrPublicUrl: 'https://requests.example' },
+      },
+    });
     assert.deepEqual(s.locked(), ['seerr.url', 'seerr.apiKey', 'bazarr.url', 'mqtt', 'general.seerrPublicUrl']);
     const v = s.view();
-    assert.deepEqual([v.seerr, v.mqtt, v.general.seerrPublicUrl], [{ url: 'http://seerr:5055', apiKey: MASK }, { url: 'mqtt://broker:1883', username: 'u', password: MASK }, 'https://requests.example']);
+    assert.deepEqual(
+      [v.seerr, v.mqtt, v.general.seerrPublicUrl],
+      [
+        { url: 'http://seerr:5055', apiKey: MASK },
+        { url: 'mqtt://broker:1883', username: 'u', password: MASK },
+        'https://requests.example',
+      ],
+    );
     assert.deepEqual(s.connections().seerr, { url: 'http://seerr:5055', key: 'env-key' });
     assert.deepEqual(s.connections().mqtt, { host: 'broker', port: 1883, username: 'u', password: 'env-pw' });
     // The page can't change what the environment sets; what it doesn't set is the page's
-    s.save({ seerr: { url: 'http://other:5055', apiKey: 'page-key' }, mqtt: { url: 'mqtt://elsewhere' }, bazarr: { url: 'http://nope:1', apiKey: 'bz' }, general: { seerrPublicUrl: 'https://x.example', jellyfinPublicUrl: 'https://watch.example' } });
+    s.save({
+      seerr: { url: 'http://other:5055', apiKey: 'page-key' },
+      mqtt: { url: 'mqtt://elsewhere' },
+      bazarr: { url: 'http://nope:1', apiKey: 'bz' },
+      general: { seerrPublicUrl: 'https://x.example', jellyfinPublicUrl: 'https://watch.example' },
+    });
     assert.deepEqual(s.connections().seerr, { url: 'http://seerr:5055', key: 'env-key' });
-    assert.deepEqual(s.connections().bazarr, { url: 'http://bazarr:6767', key: 'bz' }, "Bazarr's key from the page, its URL from the environment");
+    assert.deepEqual(
+      s.connections().bazarr,
+      { url: 'http://bazarr:6767', key: 'bz' },
+      "Bazarr's key from the page, its URL from the environment",
+    );
     assert.equal(s.connections().mqtt.host, 'broker');
-    assert.deepEqual([s.connections().seerrPublicUrl, s.connections().jellyfinPublicUrl], ['https://requests.example', 'https://watch.example']);
+    assert.deepEqual(
+      [s.connections().seerrPublicUrl, s.connections().jellyfinPublicUrl],
+      ['https://requests.example', 'https://watch.example'],
+    );
     const kept = readFileSync(file, 'utf8');
     for (const secret of ['env-key', 'env-pw']) assert.equal(kept.includes(secret), false, `${secret} isn't written`);
+    // Only the key from the environment, the address from the page: saved without it, and still used
+    const keyOnly = settingsStore({ file, overrides: { bazarr: { apiKey: 'env-bazarr' } } });
+    keyOnly.save({ bazarr: { url: 'http://bazarr:6767', apiKey: MASK } });
+    assert.deepEqual(keyOnly.connections().bazarr, { url: 'http://bazarr:6767', key: 'env-bazarr' });
+    assert.equal(readFileSync(file, 'utf8').includes('env-bazarr'), false, "a key set alone isn't written either");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 
   const s = settingsStore({});
-  s.save({ seerr: { url: 'http://seerr:5055', apiKey: 'k1' }, bazarr: { url: 'http://bazarr:6767', apiKey: 'b1' }, mqtt: { url: 'mqtt://user:p%40ss@broker:1884' } });
-  assert.deepEqual(s.get().mqtt, { url: 'mqtt://broker:1884', username: 'user', password: 'p@ss' }, 'a login in the URL is taken out');
+  s.save({
+    seerr: { url: 'http://seerr:5055', apiKey: 'k1' },
+    bazarr: { url: 'http://bazarr:6767', apiKey: 'b1' },
+    mqtt: { url: 'mqtt://user:p%40ss@broker:1884' },
+  });
+  assert.deepEqual(
+    s.get().mqtt,
+    { url: 'mqtt://broker:1884', username: 'user', password: 'p@ss' },
+    'a login in the URL is taken out',
+  );
   assert.deepEqual([s.view().seerr.apiKey, s.view().bazarr.apiKey, s.view().mqtt.password], [MASK, MASK, MASK]);
   assert.equal(JSON.stringify(s.view()).includes('k1'), false);
   s.save({ seerr: s.view().seerr, bazarr: s.view().bazarr, mqtt: s.view().mqtt });
-  assert.deepEqual([s.get().seerr.apiKey, s.get().bazarr.apiKey, s.get().mqtt.password], ['k1', 'b1', 'p@ss'], 'sent back masked: kept');
-  assert.throws(() => s.save({ seerr: { ...s.view().seerr, url: 'http://evil:5055' } }), /API key is needed \(the saved one is only sent to the address it was saved for\)/);
+  assert.deepEqual(
+    [s.get().seerr.apiKey, s.get().bazarr.apiKey, s.get().mqtt.password],
+    ['k1', 'b1', 'p@ss'],
+    'sent back masked: kept',
+  );
+  assert.throws(
+    () => s.save({ seerr: { ...s.view().seerr, url: 'http://evil:5055' } }),
+    /API key is needed \(the saved one is only sent to the address it was saved for\)/,
+  );
   s.save({ bazarr: { ...s.view().bazarr, url: 'http://evil:6767' }, mqtt: { ...s.view().mqtt, url: 'mqtt://evil' } });
   assert.deepEqual([s.get().bazarr.apiKey, s.get().mqtt.password], ['', ''], 'new address: dropped');
   assert.throws(() => s.save({ seerr: null }), /Seerr: its URL and API key are needed/);
-  assert.throws(() => s.save({ general: { jellyfinPublicUrl: 'watch.example' } }), /Jellyfin's public URL must be an http\(s\) address/);
+  assert.throws(
+    () => s.save({ general: { jellyfinPublicUrl: 'watch.example' } }),
+    /Jellyfin's public URL must be an http\(s\) address/,
+  );
 
   // An environment URL for Seerr with the page's key: the key only if it was saved for that very address
-  const e = settingsStore({ initial: { seerr: { url: 'http://old:5055', apiKey: 'old-key' } }, overrides: { seerr: { url: 'http://new:5055' } } });
+  const e = settingsStore({
+    initial: { seerr: { url: 'http://old:5055', apiKey: 'old-key' } },
+    overrides: { seerr: { url: 'http://new:5055' } },
+  });
   assert.equal(e.connections().seerr, null, "the old address's key isn't sent to the new one");
 });
 
 test('the first start: without Seerr nobody can sign in, so a setup opens with the token from the log, saves the connections once Seerr answers with a Jellyfin server, then closes', async () => {
   const { t, call, signIn, base } = await withPage({ settings: { seerr: null } });
-  const post = (path, body, headers = {}) => call(path, { method: 'POST', body, headers: { Origin: base, ...headers } });
+  const post = (path, body, headers = {}) =>
+    call(path, { method: 'POST', body, headers: { Origin: base, ...headers } });
   try {
     assert.deepEqual(await (await call('/api/v1/auth')).json(), { signedIn: false, user: null, setup: true });
     assert.equal((await signIn()).r.status, 503, "Jellyfin isn't known yet");
     const token = t.app.page.setupToken();
     assert.match(token, /^[0-9a-f]{32}$/);
-    assert.ok(t.logs.some((l) => l.includes(`setup token: ${token}`)), 'in the log');
+    assert.ok(
+      t.logs.some((l) => l.includes(`setup token: ${token}`)),
+      'in the log',
+    );
     assert.equal((await post('/api/v1/setup/check', { token: 'nope' })).status, 401);
     const view = await (await post('/api/v1/setup/check', { token })).json();
     assert.equal(view.seerr, null);
     assert.ok(view.clientTypes.qbittorrent);
-    assert.equal((await post('/api/v1/setup/check', { token }, { Origin: 'http://evil.example' })).status, 403, 'only from the page itself');
+    assert.equal(
+      (await post('/api/v1/setup/check', { token }, { Origin: 'http://evil.example' })).status,
+      403,
+      'only from the page itself',
+    );
     // A wrong key: refused, nothing saved
     let r = await post('/api/v1/setup/test', { token, kind: 'seerr', value: { url: t.seerr.url, apiKey: 'wrong' } });
     assert.deepEqual([r.status, (await r.json()).error], [400, 'Seerr refused the API key']);
@@ -297,7 +504,12 @@ test('the first start: without Seerr nobody can sign in, so a setup opens with t
     assert.match((await r.json()).message, /Jellyfin is at 127\.0\.0\.1:\d+/);
     assert.equal((await post('/api/v1/setup', { token, seerr: { url: t.seerr.url, apiKey: 'wrong' } })).status, 400);
     assert.equal(t.store.connections().seerr, null);
-    r = await post('/api/v1/setup', { token, seerr: { url: t.seerr.url, apiKey: 'seerr-key' }, bazarr: { url: 'http://bazarr:6767' }, general: { jellyfinPublicUrl: 'https://watch.example' } });
+    r = await post('/api/v1/setup', {
+      token,
+      seerr: { url: t.seerr.url, apiKey: 'seerr-key' },
+      bazarr: { url: 'http://bazarr:6767' },
+      general: { jellyfinPublicUrl: 'https://watch.example' },
+    });
     assert.equal(r.status, 200);
     assert.deepEqual(t.store.connections().seerr, { url: t.seerr.url, key: 'seerr-key' });
     assert.equal(t.store.connections().bazarr.url, 'http://bazarr:6767');
@@ -314,13 +526,30 @@ test('the first start: without Seerr nobody can sign in, so a setup opens with t
 test('the setup token: five wrong ones and that address waits; Seerr set by the environment means no setup at all', async () => {
   const { t, call, base } = await withPage({ settings: { seerr: null } });
   try {
-    for (let i = 0; i < 5; i++) assert.equal((await call('/api/v1/setup/check', { method: 'POST', body: { token: `x${i}` }, headers: { Origin: base } })).status, 401);
-    assert.equal((await call('/api/v1/setup/check', { method: 'POST', body: { token: t.app.page.setupToken() }, headers: { Origin: base } })).status, 429);
+    for (let i = 0; i < 5; i++)
+      assert.equal(
+        (await call('/api/v1/setup/check', { method: 'POST', body: { token: `x${i}` }, headers: { Origin: base } }))
+          .status,
+        401,
+      );
+    assert.equal(
+      (
+        await call('/api/v1/setup/check', {
+          method: 'POST',
+          body: { token: t.app.page.setupToken() },
+          headers: { Origin: base },
+        })
+      ).status,
+      429,
+    );
   } finally {
     await t.app.page.close();
     await t.stop();
   }
-  const e = await withPage({ settings: { seerr: null }, env: { COURIERR__SEERR__URL: 'http://127.0.0.1:1', COURIERR__SEERR__APIKEY: 'k' } });
+  const e = await withPage({
+    settings: { seerr: null },
+    env: { COURIERR__SEERR__URL: 'http://127.0.0.1:1', COURIERR__SEERR__APIKEY: 'k' },
+  });
   try {
     assert.equal((await (await e.call('/api/v1/auth')).json()).setup, false);
     assert.equal(e.t.app.page.setupToken(), null);
@@ -331,33 +560,51 @@ test('the setup token: five wrong ones and that address waits; Seerr set by the 
 });
 
 test('Settings → Connections: a new Seerr must answer before it is saved; locked fields shown; the broker followed live', async () => {
-  const { t, call, signIn, base } = await withPage({ env: { COURIERR__DOWNLOADCLIENT__URL: 'transmission://pi:pw@transmission:9091' } });
+  const { t, call, signIn, base } = await withPage({
+    env: { COURIERR__DOWNLOADCLIENT__URL: 'transmission://pi:pw@transmission:9091' },
+  });
   try {
     const { cookie } = await signIn();
     const put = (body) => call('/api/v1/settings', { method: 'PUT', cookie, body, headers: { Origin: base } });
     const s = await (await call('/api/v1/settings', { cookie })).json();
     assert.deepEqual(s.locked, ['downloadClient']);
-    assert.deepEqual(s.downloadClient, { type: 'transmission', url: 'http://transmission:9091', username: 'pi', password: MASK });
+    assert.deepEqual(s.downloadClient, {
+      type: 'transmission',
+      url: 'http://transmission:9091',
+      username: 'pi',
+      password: MASK,
+    });
     let r = await put({ seerr: { url: t.seerr.url, apiKey: 'wrong' } });
     assert.deepEqual([r.status, (await r.json()).error], [400, 'Seerr refused the API key']);
     assert.equal(t.store.get().seerr.apiKey, 'seerr-key', 'unchanged');
     r = await put({ seerr: { url: 'http://127.0.0.1:1', apiKey: MASK } });
     assert.equal(r.status, 400, "a new address doesn't get the saved key");
-    r = await call('/api/v1/connections/test', { method: 'POST', cookie, body: { kind: 'downloadClient', value: null }, headers: { Origin: base } });
+    r = await call('/api/v1/connections/test', {
+      method: 'POST',
+      cookie,
+      body: { kind: 'downloadClient', value: null },
+      headers: { Origin: base },
+    });
     assert.equal(r.status, 400, 'the environment’s client is tested as it is (here: nobody answers)');
   } finally {
     await t.app.page.close();
     await t.stop();
   }
 
-  // The broker: a client made for it, made again when it changes (the old one told offline and closed), none when cleared
+  // The broker: a client made for it, made again when it changes (the old one told offline and closed), none when
+  // cleared
   const { mqttLink } = await import('../src/mqtt.mjs');
   const made = [];
   const link = mqttLink({
     make: (c) => {
       const m = { c, said: [], closed: false };
       made.push(m);
-      return { publish: (topic) => m.said.push(topic), close: async () => (m.closed = true), connected: () => true, downSince: () => null };
+      return {
+        publish: (topic) => m.said.push(topic),
+        close: async () => (m.closed = true),
+        connected: () => true,
+        downSince: () => null,
+      };
     },
     farewell: (old) => old.publish('arr/status/availability', 'offline'),
   });
@@ -367,7 +614,10 @@ test('Settings → Connections: a new Seerr must answer before it is saved; lock
   assert.equal(link.set({ host: 'a', port: 1883 }), false, 'the same broker: the same client');
   link.set({ host: 'b', port: 1883 });
   await new Promise((d) => setImmediate(d));
-  assert.deepEqual([made.length, made[0].closed, made[0].said, made[1].closed], [2, true, ['arr/status/availability'], false]);
+  assert.deepEqual(
+    [made.length, made[0].closed, made[0].said, made[1].closed],
+    [2, true, ['arr/status/availability'], false],
+  );
   link.set(null);
   await new Promise((d) => setImmediate(d));
   assert.deepEqual([link.configured(), made[1].closed, link.downSince()], [false, true, null]);

@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setup, jf } from './fakes.mjs';
-import { truncate } from '../src/seerr-poll.mjs';
+import { truncate } from '../src/seerr/payload.mjs';
 
 const ANA = { id: 2, email: 'ana@example.com', displayName: 'ana' };
 const ADMIN = { id: 1, email: 'admin@example.com', displayName: 'admin' };
@@ -15,39 +15,86 @@ const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
 /** A fake Seerr with requests and issues that tests change between polls. */
 function seerrState() {
   const s = {
-    requests: [{ id: 1, status: 5, type: 'movie', createdAt: ago(60 * 24 * 30), updatedAt: ago(60 * 24 * 20), media: { mediaType: 'movie', tmdbId: 11, status: 5, status4k: 1 }, requestedBy: ANA, modifiedBy: ADMIN }],
+    requests: [
+      {
+        id: 1,
+        status: 5,
+        type: 'movie',
+        createdAt: ago(60 * 24 * 30),
+        updatedAt: ago(60 * 24 * 20),
+        media: { mediaType: 'movie', tmdbId: 11, status: 5, status4k: 1 },
+        requestedBy: ANA,
+        modifiedBy: ADMIN,
+      },
+    ],
     issues: [],
-    movies: { 700101: { title: 'Ember Tide', releaseDate: '2021-09-15', overview: 'Sand.', posterPath: '/ember-tide.jpg' }, 11: { title: 'Older Hills', releaseDate: '1999-01-01', overview: '', posterPath: null } },
+    movies: {
+      700101: { title: 'Ember Tide', releaseDate: '2021-09-15', overview: 'Sand.', posterPath: '/ember-tide.jpg' },
+      11: { title: 'Older Hills', releaseDate: '1999-01-01', overview: '', posterPath: null },
+    },
     tv: { 800201: { name: 'Copper Lane', firstAirDate: '2026-01-01', overview: 'Bees.', posterPath: '/copper.jpg' } },
   };
   s.route = (method, path) => {
     if (method !== 'GET') return undefined;
     const u = new URL(path, 'http://x');
     const p = u.pathname;
-    if (p === '/api/v1/request' && u.searchParams.get('filter') === 'processing') return [200, { results: s.requests.filter((r) => r.status === 2 && r.media.status <= 3) }];
+    if (p === '/api/v1/request' && u.searchParams.get('filter') === 'processing')
+      return [200, { results: s.requests.filter((r) => r.status === 2 && r.media.status <= 3) }];
     if (p === '/api/v1/request') {
       const skip = Number(u.searchParams.get('skip'));
       const take = Number(u.searchParams.get('take'));
-      return [200, { results: [...s.requests].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(skip, skip + take) }];
+      return [
+        200,
+        {
+          results: [...s.requests]
+            .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+            .slice(skip, skip + take),
+        },
+      ];
     }
     let m;
     if ((m = /^\/api\/v1\/request\/(\d+)$/.exec(p))) {
       const r = s.requests.find((x) => x.id === Number(m[1]));
       return r ? [200, r] : [404, {}];
     }
-    if (p === '/api/v1/issue') return [200, { results: [...s.issues].reverse().slice(Number(u.searchParams.get('skip')), Number(u.searchParams.get('skip')) + Number(u.searchParams.get('take'))) }];
+    if (p === '/api/v1/issue')
+      return [
+        200,
+        {
+          results: [...s.issues]
+            .reverse()
+            .slice(
+              Number(u.searchParams.get('skip')),
+              Number(u.searchParams.get('skip')) + Number(u.searchParams.get('take')),
+            ),
+        },
+      ];
     if ((m = /^\/api\/v1\/issue\/(\d+)$/.exec(p))) return [200, s.issues.find((i) => i.id === Number(m[1]))];
     if ((m = /^\/api\/v1\/(movie|tv)\/(\d+)$/.exec(p))) {
       const d = (m[1] === 'movie' ? s.movies : s.tv)[m[2]];
       if (!d) return [404, {}];
-      return [200, { ...d, mediaInfo: { requests: s.requests.filter((r) => String(r.media.tmdbId) === m[2]).map((r) => ({ id: r.id, createdAt: r.createdAt, requestedBy: r.requestedBy })) } }];
+      return [
+        200,
+        {
+          ...d,
+          mediaInfo: {
+            requests: s.requests
+              .filter((r) => String(r.media.tmdbId) === m[2])
+              .map((r) => ({ id: r.id, createdAt: r.createdAt, requestedBy: r.requestedBy })),
+          },
+        },
+      ];
     }
     if (p === '/api/v1/request/count') return [200, { total: s.requests.length, processing: 0 }];
   };
   return s;
 }
 
-const seerrEvents = (t) => t.events().filter((e) => e.topic.startsWith('arr/event/seerr/')).map((e) => `${e.topic.slice(16)} ${e.payload.subject}`);
+const seerrEvents = (t) =>
+  t
+    .events()
+    .filter((e) => e.topic.startsWith('arr/event/seerr/'))
+    .map((e) => `${e.topic.slice(16)} ${e.payload.subject}`);
 
 test('the poller: the first poll tells nothing from before; then each event once (requested, available, failed, issue)', async () => {
   const s = seerrState();
@@ -56,13 +103,31 @@ test('the poller: the first poll tells nothing from before; then each event once
     assert.deepEqual(seerrEvents(t), [], 'nothing from before');
     assert.match(t.logs.join('\n'), /seerr: polling every minute from now on/);
     // Ana asks for Ember Tide: auto-approved
-    s.requests.push({ id: 2, status: 2, type: 'movie', createdAt: ago(0), updatedAt: ago(0), media: { mediaType: 'movie', tmdbId: 700101, status: 3, status4k: 1 }, requestedBy: ANA, modifiedBy: null });
+    s.requests.push({
+      id: 2,
+      status: 2,
+      type: 'movie',
+      createdAt: ago(0),
+      updatedAt: ago(0),
+      media: { mediaType: 'movie', tmdbId: 700101, status: 3, status4k: 1 },
+      requestedBy: ANA,
+      modifiedBy: null,
+    });
     await t.app.poller.poll();
     await t.app.poller.poll();
     await t.app.idle();
     assert.deepEqual(seerrEvents(t), ['requested Ember Tide (2021)']);
     // An admin asking for Ana: auto-approved too (modifiedBy is the admin, but at creation)
-    s.requests.push({ id: 4, status: 2, type: 'movie', createdAt: ago(0), updatedAt: ago(0), media: { mediaType: 'movie', tmdbId: 11, status: 3 }, requestedBy: ANA, modifiedBy: ADMIN });
+    s.requests.push({
+      id: 4,
+      status: 2,
+      type: 'movie',
+      createdAt: ago(0),
+      updatedAt: ago(0),
+      media: { mediaType: 'movie', tmdbId: 11, status: 3 },
+      requestedBy: ANA,
+      modifiedBy: ADMIN,
+    });
     await t.app.poller.poll();
     await t.app.idle();
     assert.deepEqual(seerrEvents(t), ['requested Ember Tide (2021)', 'requested Older Hills (1999)']);
@@ -72,20 +137,50 @@ test('the poller: the first poll tells nothing from before; then each event once
     await t.app.poller.poll();
     await t.app.poller.poll();
     await t.app.idle();
-    assert.deepEqual(seerrEvents(t), ['requested Ember Tide (2021)', 'requested Older Hills (1999)', 'available Ember Tide (2021)']);
+    assert.deepEqual(seerrEvents(t), [
+      'requested Ember Tide (2021)',
+      'requested Older Hills (1999)',
+      'available Ember Tide (2021)',
+    ]);
     const available = t.notes().find((n) => n.title === 'Ember Tide (2021) is now available');
     assert.equal(available.whatsapp_to, 'ana@example.com');
     assert.deepEqual(available.actions, [{ action: 'URI', title: 'View', uri: 'https://seerr.example/movie/700101' }]);
     // A show requested and failed; an issue reported
-    s.requests.push({ id: 3, status: 2, type: 'tv', createdAt: ago(0), updatedAt: ago(0), media: { mediaType: 'tv', tmdbId: 800201, tvdbId: 900201, status: 3 }, requestedBy: ANA, modifiedBy: ANA });
+    s.requests.push({
+      id: 3,
+      status: 2,
+      type: 'tv',
+      createdAt: ago(0),
+      updatedAt: ago(0),
+      media: { mediaType: 'tv', tmdbId: 800201, tvdbId: 900201, status: 3 },
+      requestedBy: ANA,
+      modifiedBy: ANA,
+    });
     await t.app.poller.poll();
     s.requests[2] = { ...s.requests[2], status: 4, updatedAt: ago(-1) };
-    s.issues.push({ id: 9, issueType: 1, status: 1, media: { mediaType: 'movie', tmdbId: 700101, status: 5 }, createdBy: ANA, comments: [{ message: 'No sound in the last scene' }] });
+    s.issues.push({
+      id: 9,
+      issueType: 1,
+      status: 1,
+      media: { mediaType: 'movie', tmdbId: 700101, status: 5 },
+      createdBy: ANA,
+      comments: [{ message: 'No sound in the last scene' }],
+    });
     await t.app.poller.poll();
     await t.app.poller.poll();
     await t.app.idle();
-    assert.deepEqual(seerrEvents(t), ['requested Ember Tide (2021)', 'requested Older Hills (1999)', 'available Ember Tide (2021)', 'requested Copper Lane (2026)', 'failed Copper Lane (2026)', 'issue Ember Tide (2021)']);
-    assert.deepEqual([t.notes().at(-1).title, t.notes().at(-1).message], ['ana reported a video problem with Ember Tide (2021)', '"No sound in the last scene"']);
+    assert.deepEqual(seerrEvents(t), [
+      'requested Ember Tide (2021)',
+      'requested Older Hills (1999)',
+      'available Ember Tide (2021)',
+      'requested Copper Lane (2026)',
+      'failed Copper Lane (2026)',
+      'issue Ember Tide (2021)',
+    ]);
+    assert.deepEqual(
+      [t.notes().at(-1).title, t.notes().at(-1).message],
+      ['ana reported a video problem with Ember Tide (2021)', '"No sound in the last scene"'],
+    );
     assert.equal(t.notes().at(-2).title, 'The request for Copper Lane (2026) failed');
     assert.equal(t.notes().at(-2).message, "Sonarr didn't take it. Request it again, or check Sonarr.");
   } finally {
@@ -100,7 +195,16 @@ test("the poller's payloads are Seerr's own webhook payloads (its default templa
     const seen = [];
     const handle = t.app.seerr.handle;
     t.app.seerr.handle = (p) => (seen.push(p), handle(p));
-    const r = { id: 2, status: 2, type: 'movie', createdAt: ago(0), updatedAt: ago(0), media: { mediaType: 'movie', tmdbId: 700101, tvdbId: null, status: 3, status4k: 1 }, requestedBy: ANA, modifiedBy: null };
+    const r = {
+      id: 2,
+      status: 2,
+      type: 'movie',
+      createdAt: ago(0),
+      updatedAt: ago(0),
+      media: { mediaType: 'movie', tmdbId: 700101, tvdbId: null, status: 3, status4k: 1 },
+      requestedBy: ANA,
+      modifiedBy: null,
+    };
     const payload = await t.app.poller.payloadFor('MEDIA_AUTO_APPROVED', r);
     assert.deepEqual(payload, {
       notification_type: 'MEDIA_AUTO_APPROVED',
@@ -109,7 +213,12 @@ test("the poller's payloads are Seerr's own webhook payloads (its default templa
       message: 'Sand.',
       image: 'https://image.tmdb.org/t/p/w600_and_h900_bestv2/ember-tide.jpg',
       media: { media_type: 'movie', tmdbId: '700101', tvdbId: '', status: 'PROCESSING', status4k: 'UNKNOWN' },
-      request: { request_id: '2', requestedBy_email: 'ana@example.com', requestedBy_username: 'ana', requestedBy_avatar: '' },
+      request: {
+        request_id: '2',
+        requestedBy_email: 'ana@example.com',
+        requestedBy_username: 'ana',
+        requestedBy_avatar: '',
+      },
       issue: null,
       comment: null,
       extra: [],
@@ -126,7 +235,16 @@ test('the poller survives a restart: nothing told twice, and what happened while
   const s = seerrState();
   try {
     let t = await setup({ seerr: s.route, dataDir: dir });
-    s.requests.push({ id: 2, status: 2, type: 'movie', createdAt: ago(0), updatedAt: ago(0), media: { mediaType: 'movie', tmdbId: 700101, status: 3 }, requestedBy: ANA, modifiedBy: null });
+    s.requests.push({
+      id: 2,
+      status: 2,
+      type: 'movie',
+      createdAt: ago(0),
+      updatedAt: ago(0),
+      media: { mediaType: 'movie', tmdbId: 700101, status: 3 },
+      requestedBy: ANA,
+      modifiedBy: null,
+    });
     await t.app.poller.poll();
     await t.app.idle();
     assert.deepEqual(seerrEvents(t), ['requested Ember Tide (2021)']);
@@ -135,16 +253,33 @@ test('the poller survives a restart: nothing told twice, and what happened while
     s.requests[1].media.status = 5;
     s.requests[1].status = 5;
     s.requests[1].updatedAt = ago(0);
-    s.requests.push({ id: 3, status: 1, type: 'tv', createdAt: ago(0), updatedAt: ago(0), media: { mediaType: 'tv', tmdbId: 800201, status: 2 }, requestedBy: ANA, modifiedBy: null });
+    s.requests.push({
+      id: 3,
+      status: 1,
+      type: 'tv',
+      createdAt: ago(0),
+      updatedAt: ago(0),
+      media: { mediaType: 'tv', tmdbId: 800201, status: 2 },
+      requestedBy: ANA,
+      modifiedBy: null,
+    });
     t = await setup({ seerr: s.route, dataDir: dir });
     try {
       await t.app.poller.poll();
       await t.app.idle();
-      assert.deepEqual(seerrEvents(t), ['available Ember Tide (2021)'], 'Ember Tide not requested again; Copper Lane pending is nothing to tell');
+      assert.deepEqual(
+        seerrEvents(t),
+        ['available Ember Tide (2021)'],
+        'Ember Tide not requested again; Copper Lane pending is nothing to tell',
+      );
       s.requests[2] = { ...s.requests[2], status: 2, modifiedBy: ADMIN, updatedAt: ago(-1) };
       await t.app.poller.poll();
       await t.app.idle();
-      assert.deepEqual(seerrEvents(t), ['available Ember Tide (2021)'], 'approved by an admin: MEDIA_APPROVED, which is not told (as with the webhook)');
+      assert.deepEqual(
+        seerrEvents(t),
+        ['available Ember Tide (2021)'],
+        'approved by an admin: MEDIA_APPROVED, which is not told (as with the webhook)',
+      );
       assert.match(t.logs.join('\n'), /seerr MEDIA_APPROVED "Copper Lane \(2026\)": nothing to tell/);
     } finally {
       await t.stop();
@@ -154,12 +289,35 @@ test('the poller survives a restart: nothing told twice, and what happened while
   }
 });
 
-/** 30 shows partly available (approved, in neither list once they're old), Ember Tide processing (older than all of them). */
+/**
+ * 30 shows partly available (approved, in neither list once they're old), Ember Tide processing (older than all of
+ * them).
+ */
 function manyRequests(s) {
-  for (let id = 10; id < 40; id++) s.requests.push({ id, status: 2, type: 'tv', createdAt: ago(60 * 24 * 10), updatedAt: ago(60 * 24 * 10 - id), media: { mediaType: 'tv', tmdbId: 800201, status: 4 }, requestedBy: ANA, modifiedBy: null });
-  s.requests.push({ id: 2, status: 2, type: 'movie', createdAt: ago(60 * 24 * 20), updatedAt: ago(60 * 24 * 20), media: { mediaType: 'movie', tmdbId: 700101, status: 3 }, requestedBy: ANA, modifiedBy: null });
+  for (let id = 10; id < 40; id++)
+    s.requests.push({
+      id,
+      status: 2,
+      type: 'tv',
+      createdAt: ago(60 * 24 * 10),
+      updatedAt: ago(60 * 24 * 10 - id),
+      media: { mediaType: 'tv', tmdbId: 800201, status: 4 },
+      requestedBy: ANA,
+      modifiedBy: null,
+    });
+  s.requests.push({
+    id: 2,
+    status: 2,
+    type: 'movie',
+    createdAt: ago(60 * 24 * 20),
+    updatedAt: ago(60 * 24 * 20),
+    media: { mediaType: 'movie', tmdbId: 700101, status: 3 },
+    requestedBy: ANA,
+    modifiedBy: null,
+  });
 }
-const seerrCalls = (t, from) => t.seerr.calls.slice(from).filter((c) => c.path.startsWith('/api/v1/request') || c.path.startsWith('/api/v1/issue'));
+const seerrCalls = (t, from) =>
+  t.seerr.calls.slice(from).filter((c) => c.path.startsWith('/api/v1/request') || c.path.startsWith('/api/v1/issue'));
 
 test('a quiet minute costs a few calls (not one per followed request); one leaving the processing list is asked at once', async () => {
   const s = seerrState();
@@ -191,7 +349,15 @@ test('more than 20 new issues between two polls: all told (paged back to the las
   const s = seerrState();
   const t = await setup({ seerr: s.route });
   try {
-    for (let id = 1; id <= 25; id++) s.issues.push({ id, issueType: 4, status: 1, media: { mediaType: 'movie', tmdbId: 700101, status: 5 }, createdBy: ANA, comments: [{ message: `Problem ${id}` }] });
+    for (let id = 1; id <= 25; id++)
+      s.issues.push({
+        id,
+        issueType: 4,
+        status: 1,
+        media: { mediaType: 'movie', tmdbId: 700101, status: 5 },
+        createdBy: ANA,
+        comments: [{ message: `Problem ${id}` }],
+      });
     await t.app.poller.poll();
     await t.app.idle();
     assert.equal(seerrEvents(t).length, 25);
@@ -213,7 +379,16 @@ test('seerr.json keeps a bounded window: done with for 30 days, open for 180, fr
     53: { status: 5, available: true },
   };
   // 51: still in Seerr (asked in turn: nothing changed, its window not renewed)
-  s.requests.push({ id: 51, status: 2, type: 'tv', createdAt: ago(60 * 24 * 200), updatedAt: ago(60 * 24 * 100), media: { mediaType: 'tv', tmdbId: 800201, status: 4 }, requestedBy: ANA, modifiedBy: null });
+  s.requests.push({
+    id: 51,
+    status: 2,
+    type: 'tv',
+    createdAt: ago(60 * 24 * 200),
+    updatedAt: ago(60 * 24 * 100),
+    media: { mediaType: 'tv', tmdbId: 800201, status: 4 },
+    requestedBy: ANA,
+    modifiedBy: null,
+  });
   const file = join(dir, 'seerr.json');
   writeFileSync(file, JSON.stringify({ since: Date.now(), cursor: Date.now(), requests, issue: 0 }));
   try {
@@ -227,7 +402,8 @@ test('seerr.json keeps a bounded window: done with for 30 days, open for 180, fr
     }
     // At most 1000: the oldest go first
     const many = {};
-    for (let id = 1000; id < 2100; id++) many[id] = { status: 3, available: false, at: Date.now() - (id - 1000) * 60000 };
+    for (let id = 1000; id < 2100; id++)
+      many[id] = { status: 3, available: false, at: Date.now() - (id - 1000) * 60000 };
     writeFileSync(file, JSON.stringify({ since: Date.now(), cursor: Date.now(), requests: many, issue: 0 }));
     t = await setup({ seerr: s.route, dataDir: dir });
     try {
@@ -258,17 +434,43 @@ test('MEDIA_AVAILABLE → how long it took (request → Radarr import), who aske
   const twoHoursAgo = new Date(Date.now() - 2 * 3600 * 1000 - 5000).toISOString();
   const t = await setup({
     jellyfin: { items: [jf.movie('m1', 'Ember Tide', 2021, 700101)] },
-    seerr: (method, path) => (method === 'GET' && path === '/api/v1/movie/700101' ? [200, { mediaInfo: { requests: [{ id: 11, createdAt: '2020-01-01T00:00:00Z', requestedBy: { email: 'other@example.com' } }, { id: 12, createdAt: twoHoursAgo, requestedBy: { email: 'ana@example.com', displayName: 'Ana' } }] } }] : undefined),
-    radarr: (method, path) => (path.startsWith('/api/v3/movie?tmdbId=700101') ? [200, [{ movieFile: { dateAdded: new Date(Date.parse(twoHoursAgo) + 85 * 60000).toISOString() } }]] : undefined),
+    seerr: (method, path) =>
+      method === 'GET' && path === '/api/v1/movie/700101'
+        ? [
+            200,
+            {
+              mediaInfo: {
+                requests: [
+                  { id: 11, createdAt: '2020-01-01T00:00:00Z', requestedBy: { email: 'other@example.com' } },
+                  { id: 12, createdAt: twoHoursAgo, requestedBy: { email: 'ana@example.com', displayName: 'Ana' } },
+                ],
+              },
+            },
+          ]
+        : undefined,
+    radarr: (method, path) =>
+      path.startsWith('/api/v3/movie?tmdbId=700101')
+        ? [200, [{ movieFile: { dateAdded: new Date(Date.parse(twoHoursAgo) + 85 * 60000).toISOString() } }]]
+        : undefined,
   });
   try {
     await t.app.seerr.handle(event('MEDIA_AVAILABLE'));
     const [note] = t.notes();
     assert.equal(note.title, 'Ember Tide (2021) is now available');
     assert.equal(note.message, 'Requested by Ana. It took 1 hour 25 minutes.');
-    assert.deepEqual([note.whatsapp_to, note.whatsapp_message], ['ana@example.com', '"Ember Tide (2021)" is ready to watch\nhttps://watch.example/web/#/details?id=m1']);
-    assert.deepEqual([note.icon, note.color, note.tag, note.group, note.image], ['mdi:check-circle', '#2196F3', 'jellyseerr_available', 'jellyseerr', 'https://image.tmdb.org/ember-tide.jpg']);
-    assert.deepEqual(note.logbook, { name: 'Seerr', message: "Movie 'Ember Tide (2021)' is now available. Requested by Ana. It took 1 hour 25 minutes.", entity_id: 'sensor.arr_status' });
+    assert.deepEqual(
+      [note.whatsapp_to, note.whatsapp_message],
+      ['ana@example.com', '"Ember Tide (2021)" is ready to watch\nhttps://watch.example/web/#/details?id=m1'],
+    );
+    assert.deepEqual(
+      [note.icon, note.color, note.tag, note.group, note.image],
+      ['mdi:check-circle', '#2196F3', 'jellyseerr_available', 'jellyseerr', 'https://image.tmdb.org/ember-tide.jpg'],
+    );
+    assert.deepEqual(note.logbook, {
+      name: 'Seerr',
+      message: "Movie 'Ember Tide (2021)' is now available. Requested by Ana. It took 1 hour 25 minutes.",
+      entity_id: 'sensor.arr_status',
+    });
     // On arr/notify exactly a notify action's data: Home Assistant passes it on as it is
     assert.deepEqual(t.calls()[0], {
       title: 'Ember Tide (2021) is now available',
@@ -283,12 +485,22 @@ test('MEDIA_AVAILABLE → how long it took (request → Radarr import), who aske
         actions: [{ action: 'URI', title: 'View', uri: 'https://seerr.example/movie/700101' }],
         whatsapp_to: 'ana@example.com',
         whatsapp_message: '"Ember Tide (2021)" is ready to watch\nhttps://watch.example/web/#/details?id=m1',
-        logbook: { name: 'Seerr', message: "Movie 'Ember Tide (2021)' is now available. Requested by Ana. It took 1 hour 25 minutes.", entity_id: 'sensor.arr_status' },
+        logbook: {
+          name: 'Seerr',
+          message: "Movie 'Ember Tide (2021)' is now available. Requested by Ana. It took 1 hour 25 minutes.",
+          entity_id: 'sensor.arr_status',
+        },
       },
     });
-    assert.deepEqual(t.mqtt.published.filter((m) => m.topic === 'arr/state/status').map((m) => [m.payload, m.retain]), [[note.title, true]]);
+    assert.deepEqual(
+      t.mqtt.published.filter((m) => m.topic === 'arr/state/status').map((m) => [m.payload, m.retain]),
+      [[note.title, true]],
+    );
     const ev = t.events().find((e) => e.topic === 'arr/event/seerr/available');
-    assert.deepEqual([ev.payload.requester, ev.payload.took, ev.payload.took_seconds], ['ana@example.com', '1 hour 25 minutes', 5100]);
+    assert.deepEqual(
+      [ev.payload.requester, ev.payload.took, ev.payload.took_seconds],
+      ['ana@example.com', '1 hour 25 minutes', 5100],
+    );
   } finally {
     await t.stop();
   }
@@ -296,27 +508,70 @@ test('MEDIA_AVAILABLE → how long it took (request → Radarr import), who aske
 
 test('MEDIA_AVAILABLE, asked for before its release: from the release; a show only says how long before', async () => {
   const at = (days, hours = 0) => new Date(Date.now() + (days * 24 + hours) * 3600000).toISOString();
-  const requests = [{ id: 12, createdAt: at(-70), requestedBy: { displayName: 'Ana' }, seasons: [{ seasonNumber: 2 }] }];
+  const requests = [
+    { id: 12, createdAt: at(-70), requestedBy: { displayName: 'Ana' }, seasons: [{ seasonNumber: 2 }] },
+  ];
   let episodes = true;
   const t = await setup({
-    seerr: (method, path) => (/^\/api\/v1\/(movie\/700101|tv\/800201)$/.test(path) ? [200, { mediaInfo: { requests } }] : undefined),
-    radarr: (method, path) => (path.startsWith('/api/v3/movie?tmdbId=700101') ? [200, [{ digitalRelease: at(-10), physicalRelease: at(20), movieFile: { dateAdded: at(-8) } }]] : undefined),
+    seerr: (method, path) =>
+      /^\/api\/v1\/(movie\/700101|tv\/800201)$/.test(path) ? [200, { mediaInfo: { requests } }] : undefined,
+    radarr: (method, path) =>
+      path.startsWith('/api/v3/movie?tmdbId=700101')
+        ? [200, [{ digitalRelease: at(-10), physicalRelease: at(20), movieFile: { dateAdded: at(-8) } }]]
+        : undefined,
     sonarr: (method, path) => {
       if (path.startsWith('/api/v3/series?tvdbId=900201')) return [200, [{ id: 5 }]];
       if (path.startsWith('/api/v3/episodefile')) return [200, [{ dateAdded: at(0, -1) }]];
-      if (path.startsWith('/api/v3/episode?')) return episodes ? [200, [{ seasonNumber: 1, airDateUtc: at(-400) }, { seasonNumber: 2, airDateUtc: at(-49) }, { seasonNumber: 2, airDateUtc: at(0, -3) }]] : [500, {}];
+      if (path.startsWith('/api/v3/episode?'))
+        return episodes
+          ? [
+              200,
+              [
+                { seasonNumber: 1, airDateUtc: at(-400) },
+                { seasonNumber: 2, airDateUtc: at(-49) },
+                { seasonNumber: 2, airDateUtc: at(0, -3) },
+              ],
+            ]
+          : [500, {}];
     },
   });
-  const show = () => t.app.seerr.handle(event('MEDIA_AVAILABLE', { subject: 'Copper Lane (2026)', media: { media_type: 'tv', tmdbId: '800201', tvdbId: '900201' } }));
+  const show = () =>
+    t.app.seerr.handle(
+      event('MEDIA_AVAILABLE', {
+        subject: 'Copper Lane (2026)',
+        media: { media_type: 'tv', tmdbId: '800201', tvdbId: '900201' },
+      }),
+    );
   try {
     await t.app.seerr.handle(event('MEDIA_AVAILABLE'));
     await show();
     episodes = false;
     await show();
-    assert.deepEqual(t.notes().map((n) => n.message), ['Requested by Ana 2 months before its home release. Ready 2 days after it came out.', 'Requested by Ana 3 weeks before release.', 'Requested by Ana. It took 2 months.']);
-    assert.deepEqual(t.notes().map((n) => n.whatsapp_message), ['"Ember Tide (2021)" is ready to watch. Its home release was 10 days ago. You requested it 2 months ago.', '"Copper Lane (2026)" is ready to watch. You requested it 2 months ago, before it was released.', '"Copper Lane (2026)" is ready to watch']);
-    assert.equal(t.notes()[1].logbook.message, "Tv 'Copper Lane (2026)' is now available. Requested by Ana 3 weeks before release.");
-    assert.equal(t.events().find((e) => e.topic === 'arr/event/seerr/available').payload.took, '2 months', "the event's: from the request, as ever");
+    assert.deepEqual(
+      t.notes().map((n) => n.message),
+      [
+        'Requested by Ana 2 months before its home release. Ready 2 days after it came out.',
+        'Requested by Ana 3 weeks before release.',
+        'Requested by Ana. It took 2 months.',
+      ],
+    );
+    assert.deepEqual(
+      t.notes().map((n) => n.whatsapp_message),
+      [
+        '"Ember Tide (2021)" is ready to watch. Its home release was 10 days ago. You requested it 2 months ago.',
+        '"Copper Lane (2026)" is ready to watch. You requested it 2 months ago, before it was released.',
+        '"Copper Lane (2026)" is ready to watch',
+      ],
+    );
+    assert.equal(
+      t.notes()[1].logbook.message,
+      "Tv 'Copper Lane (2026)' is now available. Requested by Ana 3 weeks before release.",
+    );
+    assert.equal(
+      t.events().find((e) => e.topic === 'arr/event/seerr/available').payload.took,
+      '2 months',
+      "the event's: from the request, as ever",
+    );
   } finally {
     await t.stop();
   }
@@ -325,12 +580,21 @@ test('MEDIA_AVAILABLE, asked for before its release: from the release; a show on
 test("approved, failed, issue: titles, icons, colours, tags; anything else isn't told; a custom payload (tmdb_id) reads the same", async () => {
   const t = await setup({});
   try {
-    for (const type of ['MEDIA_AUTO_APPROVED', 'MEDIA_FAILED', 'ISSUE_CREATED', 'MEDIA_PENDING']) await t.app.seerr.handle(event(type));
-    await t.app.seerr.handle({ notification_type: 'MEDIA_AUTO_APPROVED', subject: 'X', media: { media_type: 'tv', tmdb_id: '5' }, request: { requested_by_username: 'bob' } });
+    for (const type of ['MEDIA_AUTO_APPROVED', 'MEDIA_FAILED', 'ISSUE_CREATED', 'MEDIA_PENDING'])
+      await t.app.seerr.handle(event(type));
+    await t.app.seerr.handle({
+      notification_type: 'MEDIA_AUTO_APPROVED',
+      subject: 'X',
+      media: { media_type: 'tv', tmdb_id: '5' },
+      request: { requested_by_username: 'bob' },
+    });
     const [approved, failed, issue, custom, more] = t.notes();
     assert.equal(approved.title, 'Ember Tide (2021) was requested');
     assert.equal(approved.message, 'Requested by ana, approved automatically.');
-    assert.deepEqual([approved.icon, approved.color, approved.tag], ['mdi:download-circle', '#4CAF50', 'jellyseerr_approved']);
+    assert.deepEqual(
+      [approved.icon, approved.color, approved.tag],
+      ['mdi:download-circle', '#4CAF50', 'jellyseerr_approved'],
+    );
     assert.equal(failed.title, 'The request for Ember Tide (2021) failed');
     assert.deepEqual([failed.icon, failed.color, failed.tag], ['mdi:alert-circle', '#F44336', 'jellyseerr_failed']);
     assert.deepEqual([issue.title, issue.message], ['Someone reported a problem with Ember Tide (2021)', '"Sand."']);

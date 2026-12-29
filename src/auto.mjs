@@ -1,17 +1,17 @@
 // Setup by itself: with Seerr's config folder mounted, its key is known, so all that's missing is where it is. Looked
 // for on the usual container names (discover.mjs: private addresses only) and saved once it answers with a Jellyfin
 // server, together with whatever else needs nothing typed: Bazarr when its folder is mounted too, the download client
-// when Radarr's is (its login is in there), a client and a broker without a login. Mounting the folder is the permission
-// to send its key there. One mounted later, or slower to start, is connected the same way. Every 30 s until all are
-// there; without a mounted folder nothing is sent, and the page's setup asks (page.mjs).
+// when Radarr's is (its login is in there), a client and a broker without a login. Mounting the folder is the
+// permission to send its key there. One mounted later, or slower to start, is connected the same way. Every 30 s until
+// all are there; without a mounted folder nothing is sent, and the page's setup asks (page.mjs).
 import { trouble } from './trouble.mjs';
 
 const EVERY = 30000;
 const NAMES = { seerr: 'Seerr', bazarr: 'Bazarr', downloadClient: 'the download client' };
 
 /**
- * { store (settings.mjs), find() (what answers: discover.mjs), test(kind, connection) (throws when it doesn't work), log,
- * now }. Returns { start() (resolves after the first look), look(), stop() }.
+ * { store (settings.mjs), find() (what answers: discover.mjs), test(kind, connection) (throws when it doesn't work),
+ * log, now }. Returns { start() (resolves after the first look), look(), stop() }.
  */
 export function autoConnect({ store, find, test, log, now, everyMs = EVERY }) {
   const wrong = Object.fromEntries(Object.keys(NAMES).map((k) => [k, trouble({ name: 'setup', log, now })]));
@@ -21,8 +21,13 @@ export function autoConnect({ store, find, test, log, now, everyMs = EVERY }) {
   const hasKey = (k) => store.view().keyFiles[k] || store.locked().includes(`${k}.apiKey`);
 
   async function connect(k, found) {
-    if (!found[k]) throw Object.assign(new Error(`${NAMES[k]}'s key is there, but nothing answers as "${NAMES[k].toLowerCase()}" on this network: set its address on the page`), { status: 0 });
-    const next = { [k]: k === 'downloadClient' ? { type: found[k].type, url: found[k].url, username: found[k].username } : { url: found[k].url, apiKey: '' } };
+    if (!found[k]) {
+      const who = `"${NAMES[k].toLowerCase()}" on this network`;
+      const message = `${NAMES[k]}'s key is there, but nothing answers as ${who}: set its address on the page`;
+      throw Object.assign(new Error(message), { status: 0 });
+    }
+    const { type, url, username } = found[k];
+    const next = { [k]: k === 'downloadClient' ? { type, url, username } : { url, apiKey: '' } };
     await test(k, store.candidate(k, next[k]));
     if (k === 'seerr') {
       const set = store.view();
@@ -34,7 +39,8 @@ export function autoConnect({ store, find, test, log, now, everyMs = EVERY }) {
     // Set on the page meanwhile: that one stays
     if (store.connections()[k]) return;
     store.save(next);
-    log(`setup: connected by itself: ${Object.entries(next).map(([name, c]) => `${NAMES[name] ?? name} at ${c.url}`).join(', ')}`);
+    const where = Object.entries(next).map(([name, c]) => `${NAMES[name] ?? name} at ${c.url}`);
+    log(`setup: connected by itself: ${where.join(', ')}`);
   }
 
   async function look() {

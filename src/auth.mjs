@@ -18,16 +18,26 @@ const KEY_MS = 5 * 60000;
 // Sign-ins waiting on Jellyfin at once: per address, and in all
 const INFLIGHT_PER_IP = 2;
 const INFLIGHT_ALL = 10;
+// How often what's old is dropped
+const PRUNE_EVERY = 60000;
 
 /** A request that came through a proxy says so in one of these: never "local" then. */
 const PROXIED = ['x-forwarded-for', 'forwarded', 'x-real-ip', 'x-forwarded-host', 'cf-connecting-ip'];
+
+const HOST_ADDRESS = /^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:.]+\])(:\d+)?$/i;
+const HOST_LOCAL_NAME = /^([a-z0-9_-]+|[a-z0-9_.-]+\.(local|lan|home|home\.arpa|internal|localdomain))(:\d+)?$/i;
 /**
  * A Host no outside site can own: an address (192.168.1.5:8484, [::1]:8484), a bare name (courierr, nas) or one under a
- * local-only ending (nas.local). A DNS-rebinding page sends its own name, so there's no list of allowed hosts to fill in.
+ * local-only ending (nas.local). A DNS-rebinding page sends its own name, so there's no list of allowed hosts to fill
+ * in.
  */
-export const hostIsLocal = (host = '') => /^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:.]+\]|[a-z0-9_-]+|[a-z0-9_.-]+\.(local|lan|home|home\.arpa|internal|localdomain))(:\d+)?$/i.test(String(host));
+export const hostIsLocal = (host = '') => HOST_ADDRESS.test(host) || HOST_LOCAL_NAME.test(host);
+
 /** A user name as a log line can hold it. */
-const plain = (s) => String(s).replace(/[\r\n\t]+/g, ' ').slice(0, 100);
+const plain = (s) =>
+  String(s)
+    .replace(/[\r\n\t]+/g, ' ')
+    .slice(0, 100);
 
 /** Who a visitor let in for being on the local network is. */
 export const LOCAL = 'local network';
@@ -39,7 +49,8 @@ export class AuthError extends Error {
   }
 }
 
-const header = (token) => `MediaBrowser Client="Courierr", Device="Courierr page", DeviceId="courierr-page", Version="1"${token ? `, Token="${token}"` : ''}`;
+const CLIENT = 'MediaBrowser Client="Courierr", Device="Courierr page", DeviceId="courierr-page", Version="1"';
+const header = (token) => (token ? `${CLIENT}, Token="${token}"` : CLIENT);
 
 /** Whether an address is on the local network (or this machine). */
 export function isLocal(address = '') {
@@ -50,28 +61,54 @@ export function isLocal(address = '') {
   return a === '::1' || /^f[cd][0-9a-f]{2}:/i.test(a) || /^fe[89ab][0-9a-f]:/i.test(a);
 }
 
-const same = (a, b) => {
+/** Compared in a time that says nothing about where they differ. */
+function same(a, b) {
   const x = Buffer.from(String(a));
   const y = Buffer.from(String(b));
   return x.length === y.length && timingSafeEqual(x, y);
-};
+}
+
+/** A request's cookies, by name. */
+const cookiesOf = (req) =>
+  Object.fromEntries(
+    (req.headers.cookie ?? '')
+      .split(';')
+      .map((c) => c.trim().split('='))
+      .filter((pair) => pair.length === 2),
+  );
+
+const keyId = (key) => createHash('sha256').update(key).digest('hex');
+
+/**
+ * Whether a request comes from the local network: its address is private, nothing says it came through a proxy, and the
+ * Host is a local one (a page on some other site, rebinding its name to this address, sends its own name as Host).
+ */
+const cameFromHere = (req) =>
+  isLocal(req.socket?.remoteAddress) && !PROXIED.some((h) => req.headers[h]) && hostIsLocal(req.headers.host);
 
 /**
  * `jellyfin()` → { base } (where Jellyfin is, from Seerr's settings); `apiKey()`: Courierr's own key; `localOk()`:
  * whether local addresses may skip the sign-in.
  */
-export function authGate({ jellyfin, apiKey = () => null, localOk = () => false, log = () => {}, now = () => Date.now(), fetchImpl = fetch }) {
+export function authGate({
+  jellyfin,
+  apiKey = () => null,
+  localOk = () => false,
+  log = () => {},
+  now = () => Date.now(),
+  fetchImpl = fetch,
+}) {
   const sessions = new Map();
   const failures = new Map();
   const keys = new Map();
   const inflight = new Map();
   let inflightAll = 0;
+  let pruned = 0;
 
   /** Old sessions, failures and keys go (called on each request: the maps never grow without bound). */
-  let pruned = 0;
   function prune() {
     const t = now();
-    if (t - pruned < 60000) return;
+    if (t - pruned < PRUNE_EVERY) return;
     pruned = t;
     for (const [k, s] of sessions) if (s.expires <= t) sessions.delete(k);
     for (const [k, list] of failures) if (!list.some((x) => t - x < FAIL_WINDOW)) failures.delete(k);
@@ -84,6 +121,7 @@ export function authGate({ jellyfin, apiKey = () => null, localOk = () => false,
     return b;
   };
 
+  /** Whether this address has to wait: too many wrong passwords or keys lately. */
   function limited(ip) {
     const t = now();
     const list = (failures.get(ip) ?? []).filter((x) => t - x < FAIL_WINDOW);
@@ -94,8 +132,10 @@ export function authGate({ jellyfin, apiKey = () => null, localOk = () => false,
   async function signIn(username, password, ip = '') {
     prune();
     if (limited(ip)) throw new AuthError(429, 'Too many failed sign-ins: try again in 15 minutes');
-    if (!username || typeof username !== 'string' || typeof (password ?? '') !== 'string') throw new AuthError(400, 'Username and password, please');
-    if ((inflight.get(ip) ?? 0) >= INFLIGHT_PER_IP || inflightAll >= INFLIGHT_ALL) throw new AuthError(429, 'Too many sign-ins at once: try again in a moment');
+    if (!username || typeof username !== 'string' || typeof (password ?? '') !== 'string')
+      throw new AuthError(400, 'Username and password, please');
+    if ((inflight.get(ip) ?? 0) >= INFLIGHT_PER_IP || inflightAll >= INFLIGHT_ALL)
+      throw new AuthError(429, 'Too many sign-ins at once: try again in a moment');
     // Counted before Jellyfin is asked: a burst of guesses all count, whatever Jellyfin answers
     failures.get(ip).push(now());
     inflight.set(ip, (inflight.get(ip) ?? 0) + 1);
@@ -112,7 +152,12 @@ export function authGate({ jellyfin, apiKey = () => null, localOk = () => false,
   async function ask(username, password, ip) {
     let r;
     try {
-      r = await fetchImpl(`${base()}/Users/AuthenticateByName`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: header() }, body: JSON.stringify({ Username: username, Pw: password ?? '' }), signal: AbortSignal.timeout(15000) });
+      r = await fetchImpl(`${base()}/Users/AuthenticateByName`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: header() },
+        body: JSON.stringify({ Username: username, Pw: password ?? '' }),
+        signal: AbortSignal.timeout(15000),
+      });
     } catch {
       throw new AuthError(503, "Jellyfin doesn't answer");
     }
@@ -123,7 +168,12 @@ export function authGate({ jellyfin, apiKey = () => null, localOk = () => false,
     if (!r.ok) throw new AuthError(503, `Jellyfin answered ${r.status}`);
     const body = await r.json();
     // Jellyfin's session for it isn't needed: closed now
-    if (body.AccessToken) await fetchImpl(`${base()}/Sessions/Logout`, { method: 'POST', headers: { Authorization: header(body.AccessToken) }, signal: AbortSignal.timeout(10000) }).catch(() => {});
+    if (body.AccessToken)
+      await fetchImpl(`${base()}/Sessions/Logout`, {
+        method: 'POST',
+        headers: { Authorization: header(body.AccessToken) },
+        signal: AbortSignal.timeout(10000),
+      }).catch(() => {});
     if (!body.User?.Policy?.IsAdministrator) {
       log(`page: ${plain(username)} signed in, but isn't a Jellyfin administrator: refused`);
       throw new AuthError(403, 'Only a Jellyfin administrator can use Courierr');
@@ -142,31 +192,43 @@ export function authGate({ jellyfin, apiKey = () => null, localOk = () => false,
    */
   async function who(req) {
     prune();
-    const cookie = Object.fromEntries((req.headers.cookie ?? '').split(';').map((c) => c.trim().split('=')).filter((p) => p.length === 2));
-    const s = cookie[COOKIE] && sessions.get(cookie[COOKIE]);
-    if (s) {
-      if (s.expires > now()) return s.user;
-      sessions.delete(cookie[COOKIE]);
-    }
+    const user = signedIn(req);
+    if (user) return user;
     const key = req.headers['x-api-key'] ?? new URL(req.url ?? '/', 'http://x').searchParams.get('apikey');
-    if (typeof key === 'string' && apiKey() && same(key, apiKey())) return 'API key';
-    if (typeof key === 'string' && key.length >= 8 && key.length <= 256) {
-      const id = createHash('sha256').update(key).digest('hex');
-      const known = keys.get(id);
-      if (known && known > now()) return 'API key';
-      const ip = req.socket?.remoteAddress ?? '';
-      if (limited(ip)) return null;
-      const ok = await fetchImpl(`${base()}/Users`, { headers: { Authorization: header(key) }, signal: AbortSignal.timeout(10000) }).then((r) => r.ok, () => false);
-      if (ok) {
-        keys.set(id, now() + KEY_MS);
-        return 'API key';
+    if (typeof key === 'string') {
+      if (apiKey() && same(key, apiKey())) return 'API key';
+      if (key.length >= 8 && key.length <= 256) {
+        const ip = req.socket?.remoteAddress ?? '';
+        const isKnown = keys.get(keyId(key)) > now();
+        if (!isKnown && limited(ip)) return null;
+        if (isKnown || (await opensJellyfin(key, ip))) return 'API key';
       }
-      failures.get(ip)?.push(now());
     }
-    // Local: the address is private, nothing says the request came through a proxy, and the Host is a local one (a
-    // page on some other site, rebinding its name to this address, sends its own name as Host)
-    if (localOk() && isLocal(req.socket?.remoteAddress) && !PROXIED.some((h) => req.headers[h]) && hostIsLocal(req.headers.host)) return LOCAL;
+    return localOk() && cameFromHere(req) ? LOCAL : null;
+  }
+
+  /** The user of the request's session, or null; one that's over is dropped. */
+  function signedIn(req) {
+    const token = cookiesOf(req)[COOKIE];
+    const session = token && sessions.get(token);
+    if (!session) return null;
+    if (session.expires > now()) return session.user;
+    sessions.delete(token);
     return null;
+  }
+
+  /** Whether it's a Jellyfin API key, asked of Jellyfin; a good one is remembered, a wrong one counts as a failure. */
+  async function opensJellyfin(key, ip) {
+    const isGood = await fetchImpl(`${base()}/Users`, {
+      headers: { Authorization: header(key) },
+      signal: AbortSignal.timeout(10000),
+    }).then(
+      (r) => r.ok,
+      () => false,
+    );
+    if (isGood) keys.set(keyId(key), now() + KEY_MS);
+    else failures.get(ip)?.push(now());
+    return isGood;
   }
 
   return {

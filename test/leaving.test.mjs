@@ -1,4 +1,5 @@
-// What's in Janitorr's Leaving Soon: told once, by day, together; whoever asked for it is reminded on WhatsApp to play it.
+// What's in Janitorr's Leaving Soon: told once, by day, together; whoever asked for it is reminded on WhatsApp to play
+// it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -9,15 +10,28 @@ import { setup, jf } from './fakes.mjs';
 const MIN = 60000;
 const at = (id) => `\nhttps://watch.example/web/#/details?id=${id}`;
 const noon = () => new Date().setHours(12, 0, 0, 0);
-const PEOPLE = { 1: { email: 'ana@example.com', displayName: 'Ana', jellyfinUserId: 'u-ana' }, 2: { displayName: 'sam', jellyfinUserId: 'u-sam' } };
+const PEOPLE = {
+  1: { email: 'ana@example.com', displayName: 'Ana', jellyfinUserId: 'u-ana' },
+  2: { displayName: 'sam', jellyfinUserId: 'u-sam' },
+};
 
 const comet = jf.movie('m-comet', 'Glass Comet', 2024, 700301);
-const cometLeaving = jf.movie('ls-comet', 'Glass Comet', 2024, 700301, { path: '/data/leaving_soon/movies/media/Glass Comet (2024)/x.mkv' });
+const cometLeaving = jf.movie('ls-comet', 'Glass Comet', 2024, 700301, {
+  path: '/data/leaving_soon/movies/media/Glass Comet (2024)/x.mkv',
+});
 const copper = jf.series('s-copper', 'Copper Lane', 2026, { tvdb: 900201, tmdb: 800201 });
-const show = [copper, jf.season('s1', copper, 1), ...[1, 2, 3, 4].map((n) => jf.episode(`e${n}`, copper, 1, n, `Part ${n}`))];
+const show = [
+  copper,
+  jf.season('s1', copper, 1),
+  ...[1, 2, 3, 4].map((n) => jf.episode(`e${n}`, copper, 1, n, `Part ${n}`)),
+];
 const LS = '/data/leaving_soon/tv/media/Copper Lane (2026)';
 const copperLs = jf.series('ls-copper', 'Copper Lane', 2026, { tvdb: 900201, tmdb: 800201, path: LS });
-const showLeaving = [copperLs, jf.season('ls-s1', copperLs, 1), jf.episode('ls-e1', copperLs, 1, 1, 'Part 1', { path: `${LS}/Season 01/x.mkv` })];
+const showLeaving = [
+  copperLs,
+  jf.season('ls-s1', copperLs, 1),
+  jf.episode('ls-e1', copperLs, 1, 1, 'Part 1', { path: `${LS}/Season 01/x.mkv` }),
+];
 
 /** movie, tv: who asked for the movie and for season 1 (their number in PEOPLE). */
 async function world({ movie = 1, tv = 1, clock = { at: noon() }, dataDir, items = [comet, ...show] } = {}) {
@@ -65,9 +79,18 @@ run('a movie: told once, and whoever asked for it is reminded', {}, async (w) =>
   await w.check(60);
   const [n, ...more] = w.told();
   assert.deepEqual(more, []);
-  assert.deepEqual([n.title, n.message], ['Glass Comet is leaving soon', 'Deleted in about 2 weeks unless someone watches it. Requested by Ana, who gets a WhatsApp reminder.']);
+  assert.deepEqual(
+    [n.title, n.message],
+    [
+      'Glass Comet is leaving soon',
+      'Deleted in about 2 weeks unless someone watches it. Requested by Ana, who gets a WhatsApp reminder.',
+    ],
+  );
   assert.equal(n.whatsapp_to, 'ana@example.com');
-  assert.equal(n.whatsapp_message, `Glass Comet will be removed in about 2 weeks because nobody has watched it lately. Play it before then to keep it, or request it again later.${at('m-comet')}`);
+  assert.equal(
+    n.whatsapp_message,
+    `Glass Comet will be removed in about 2 weeks because nobody has watched it lately. Play it before then to keep it, or request it again later.${at('m-comet')}`,
+  );
 });
 
 run('several of one person: one message, with how far they are', {}, async (w) => {
@@ -88,17 +111,36 @@ run('several of one person: one message, with how far they are', {}, async (w) =
 run('two people: each only what they asked for', { tv: 2 }, async (w) => {
   await w.leave(cometLeaving, ...showLeaving);
   await w.check(6);
-  assert.deepEqual(w.told().map((n) => [n.title, n.whatsapp_to]).sort(), [['Copper Lane season 1 is leaving soon', 'sam'], ['Glass Comet is leaving soon', 'ana@example.com']]);
+  assert.deepEqual(
+    w
+      .told()
+      .map((n) => [n.title, n.whatsapp_to])
+      .sort(),
+    [
+      ['Copper Lane season 1 is leaving soon', 'sam'],
+      ['Glass Comet is leaving soon', 'ana@example.com'],
+    ],
+  );
 });
 
 run('who watched it all, and what nobody asked for: the phones only', { movie: null }, async (w) => {
   w.t.jellyfin.watched['u-ana'] = Object.fromEntries([1, 2, 3, 4].map((n) => [`e${n}`, { Played: true }]));
   await w.leave(cometLeaving, ...showLeaving);
   await w.check(6);
-  assert.deepEqual(w.told().map((n) => [n.title, n.message, n.whatsapp_to]).sort(), [
-    ['Copper Lane season 1 is leaving soon', 'Deleted in about 2 weeks unless someone watches it. Requested by Ana, who has watched it.', undefined],
-    ['Glass Comet is leaving soon', 'Deleted in about 2 weeks unless someone watches it.', undefined],
-  ]);
+  assert.deepEqual(
+    w
+      .told()
+      .map((n) => [n.title, n.message, n.whatsapp_to])
+      .sort(),
+    [
+      [
+        'Copper Lane season 1 is leaving soon',
+        'Deleted in about 2 weeks unless someone watches it. Requested by Ana, who has watched it.',
+        undefined,
+      ],
+      ['Glass Comet is leaving soon', 'Deleted in about 2 weeks unless someone watches it.', undefined],
+    ],
+  );
 });
 
 run('stopped mid-episode: that one', {}, async (w) => {
@@ -122,27 +164,37 @@ run("Seerr doesn't answer: tried again, a day later told without it", {}, async 
   await assert.rejects(w.check(6));
   assert.deepEqual(w.told(), []);
   await w.check(24 * 60);
-  assert.deepEqual(w.told().map((n) => [n.title, n.whatsapp_to]), [['Glass Comet is leaving soon', undefined]]);
+  assert.deepEqual(
+    w.told().map((n) => [n.title, n.whatsapp_to]),
+    [['Glass Comet is leaving soon', undefined]],
+  );
 });
 
-run('gone for a moment (Janitorr rebuilds its folder): not told again; back after a week: told again', {}, async (w) => {
-  await w.leave(cometLeaving);
-  await w.check(6);
-  const without = async () => {
-    w.t.jellyfin.items.splice(w.t.jellyfin.items.findIndex((i) => i.Id === 'ls-comet'), 1);
-    await w.t.rescan();
-  };
-  await without();
-  await w.check(60);
-  await w.leave(cometLeaving);
-  await w.check(6);
-  assert.equal(w.told().length, 1);
-  await without();
-  await w.check(7 * 24 * 60);
-  await w.leave(cometLeaving);
-  await w.check(6);
-  assert.equal(w.told().length, 2);
-});
+run(
+  'gone for a moment (Janitorr rebuilds its folder): not told again; back after a week: told again',
+  {},
+  async (w) => {
+    await w.leave(cometLeaving);
+    await w.check(6);
+    const without = async () => {
+      w.t.jellyfin.items.splice(
+        w.t.jellyfin.items.findIndex((i) => i.Id === 'ls-comet'),
+        1,
+      );
+      await w.t.rescan();
+    };
+    await without();
+    await w.check(60);
+    await w.leave(cometLeaving);
+    await w.check(6);
+    assert.equal(w.told().length, 1);
+    await without();
+    await w.check(7 * 24 * 60);
+    await w.leave(cometLeaving);
+    await w.check(6);
+    assert.equal(w.told().length, 2);
+  },
+);
 
 test('there at the very first start: not told; told ones stay told after a restart', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'courierr-leaving-'));
@@ -153,7 +205,10 @@ test('there at the very first start: not told; told ones stay told after a resta
     assert.deepEqual(w.told(), []);
     await w.leave(...showLeaving);
     await w.check(6);
-    assert.deepEqual(w.told().map((n) => n.title), ['Copper Lane season 1 is leaving soon']);
+    assert.deepEqual(
+      w.told().map((n) => n.title),
+      ['Copper Lane season 1 is leaving soon'],
+    );
     await w.t.stop();
     w = await world({ dataDir, items: [...items, ...showLeaving], clock: w.clock });
     await w.check(6);

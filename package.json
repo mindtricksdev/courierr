@@ -1,11 +1,13 @@
 {
   "name": "courierr",
-  "version": "3.12.1",
+  "version": "3.12.2",
   "description": "Your *arr stack, in agreement: the glue between Sonarr, Radarr, Seerr, Bazarr, Jellyfin and your download client. It carries what one app wants to the others, keeps your library tidy, and tells you what happened.",
   "type": "module",
   "license": "MIT",
   "repository": "github:mindtricksdev/courierr",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "main": "src/main.mjs",
   "scripts": {
     "start": "node src/main.mjs",

@@ -11,6 +11,7 @@ import { clock, watching, person, poster, eventItem, pad } from './text.mjs';
 const RESUME_WINDOW = 6 * 3600 * 1000;
 const SAME_START = 60 * 1000;
 
+/** { now } → { start(key, info), started(key), stop(key, finished) }; key: the user and the item. */
 export function playbackTracker({ now = () => Date.now() } = {}) {
   // `${user}|${item}` → when it stopped; and when it last started (with what was known then)
   const stops = new Map();
@@ -51,11 +52,11 @@ export function playbackEvent(play, kind, publicUrl) {
   const { user, item, device, client, positionTicks } = play;
   const who = person(user);
   const what = watching(item);
-  const where = onDevice(device);
+  const where = [what, onDevice(device)].filter(Boolean).join(' ');
   const at = positionTicks > 0 ? clock(positionTicks) : '';
   const text = {
-    started: `${who} started ${what}${where ? ` ${where}` : ''}`,
-    resumed: `${who} resumed ${what}${where ? ` ${where}` : ''}`,
+    started: `${who} started ${where}`,
+    resumed: `${who} resumed ${where}`,
     stopped: `${who} stopped ${what}${at ? ` at ${at}` : ''}`,
     finished: `${who} finished ${what}`,
   }[kind];
@@ -76,18 +77,24 @@ export function playbackNote(play, kind, publicUrl) {
   if (kind === 'stopped') return null;
   const { user, item, device } = play;
   const who = person(user);
-  const numbered = item.type === 'Episode' && item.season != null && item.episode != null;
+  const isNumbered = item.type === 'Episode' && item.season != null && item.episode != null;
+  const isFinished = kind === 'finished';
   // The title says who and what ("sam is watching Harbor Lights S02E03"), the message the episode's name and where
-  const what = numbered ? `${item.series} S${pad(item.season)}E${pad(item.episode)}` : watching(item);
-  const title = { started: `${who} is watching ${what}`, resumed: `${who} resumed ${what}`, finished: `${who} finished ${what}` }[kind];
-  const where = onDevice(device);
-  const named = numbered && item.name ? `"${item.name}"` : '';
-  const message = named ? `${named}${where ? ` ${where}` : ''}.` : where ? `${where[0].toUpperCase()}${where.slice(1)}.` : kind === 'finished' ? 'Watched to the end.' : 'Playing now.';
+  const what = isNumbered ? `${item.series} S${pad(item.season)}E${pad(item.episode)}` : watching(item);
+  const title = {
+    started: `${who} is watching ${what}`,
+    resumed: `${who} resumed ${what}`,
+    finished: `${who} finished ${what}`,
+  }[kind];
+  const name = isNumbered && item.name ? `"${item.name}"` : '';
+  const details = [name, onDevice(device)].filter(Boolean).join(' ');
   return {
     title,
-    message,
-    icon: kind === 'finished' ? 'mdi:check-circle-outline' : 'mdi:play-circle',
-    color: kind === 'finished' ? '#9E9E9E' : '#4CAF50',
+    message: details
+      ? `${details[0].toUpperCase()}${details.slice(1)}.`
+      : `${isFinished ? 'Watched to the end' : 'Playing now'}.`,
+    icon: isFinished ? 'mdi:check-circle-outline' : 'mdi:play-circle',
+    color: isFinished ? '#9E9E9E' : '#4CAF50',
     tag: `jellyfin_playback ${user}`,
     group: 'jellyfin_playback',
     channel: 'Media playback',

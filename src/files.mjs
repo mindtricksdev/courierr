@@ -5,7 +5,8 @@ import { writeFileSync, renameSync } from 'node:fs';
 /** Writes `data` as JSON to `file`, atomically. Throws when it can't (the caller says so in its own words). */
 export function saveJson(file, data, { pretty = false, mode } = {}) {
   const tmp = `${file}.tmp`;
-  writeFileSync(tmp, pretty ? `${JSON.stringify(data, undefined, 1)}\n` : JSON.stringify(data), mode ? { mode } : undefined);
+  const text = pretty ? `${JSON.stringify(data, undefined, 1)}\n` : JSON.stringify(data);
+  writeFileSync(tmp, text, mode ? { mode } : undefined);
   renameSync(tmp, file);
 }
 

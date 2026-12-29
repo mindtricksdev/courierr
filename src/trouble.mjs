@@ -1,6 +1,6 @@
 // What to say when another app isn't there. One that doesn't answer is usually starting or updating, and is back within
-// a minute or two: it's asked again every 30 s and said only once it has lasted 5 minutes. Anything else (a refused key,
-// a missing setting) is said at once. Each is said once, until it works again.
+// a minute or two: it's asked again every 30 s and said only once it has lasted 5 minutes. Anything else (a refused
+// key, a missing setting) is said at once. Each is said once, until it works again.
 
 const PATIENCE = 5 * 60000;
 const SOON = 30000;
@@ -10,9 +10,10 @@ const LATER = 10 * 60000;
 const away = (error) => error?.status === 0 || error?.status >= 500;
 
 /** Several apps' failures ([{ error (its message), status }]) as one error: `text`, or their messages. */
-export const together = (failed, text = failed.map((x) => x.error).join('; ')) => Object.assign(new Error(text), failed.every(away) ? { status: 0 } : {});
+export const together = (failed, text = failed.map((x) => x.error).join('; ')) =>
+  Object.assign(new Error(text), failed.every(away) ? { status: 0 } : {});
 
-/** { name (what the log lines start with), log, now }. */
+/** { name (what the log lines start with), log, now }: one app's trouble, or one job's. */
 export function trouble({ name, log, now }) {
   let since = null;
   let said = null;
@@ -59,7 +60,8 @@ export function rounds({ name, run, every, first = 0, log, now }) {
       lastOk = now();
       wrong.ok();
     } catch (e) {
-      wrong.failed((error = e));
+      error = e;
+      wrong.failed(error);
     }
     next(error ? wrong.retryIn() : every);
     return error;

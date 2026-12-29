@@ -24,9 +24,13 @@ const EVERY = 10 * 60000;
  */
 export function jellyfinCode(cultures, bazarrCode, code = (x) => x) {
   const list = cultures ?? [];
-  const two = String(bazarrCode ?? '').toLowerCase().split('-')[0];
+  const two = String(bazarrCode ?? '')
+    .toLowerCase()
+    .split('-')[0];
   const three = code(bazarrCode);
-  const c = list.find((x) => x.TwoLetterISOLanguageName === two) ?? list.find((x) => three && (x.ThreeLetterISOLanguageNames ?? [x.ThreeLetterISOLanguageName]).includes(three));
+  const c =
+    list.find((x) => x.TwoLetterISOLanguageName === two) ??
+    list.find((x) => three && (x.ThreeLetterISOLanguageNames ?? [x.ThreeLetterISOLanguageName]).includes(three));
   return c?.ThreeLetterISOLanguageName ?? null;
 }
 
@@ -43,7 +47,11 @@ export function preferenceChanges(users, code, done) {
     if (!u.Configuration) continue;
     const lang = fresh(u) ? code : u.Configuration.SubtitleLanguagePreference;
     if (lang === u.Configuration.SubtitleLanguagePreference && u.Configuration.SubtitleMode === MODE) continue;
-    out.push({ id: u.Id, name: u.Name, config: { ...u.Configuration, SubtitleLanguagePreference: lang, SubtitleMode: MODE } });
+    out.push({
+      id: u.Id,
+      name: u.Name,
+      config: { ...u.Configuration, SubtitleLanguagePreference: lang, SubtitleMode: MODE },
+    });
   }
   return out;
 }
@@ -62,15 +70,25 @@ export function subtitlePreference({ jellyfin, bazarr, log, journal = null, file
     const id = await bazarr.defaultProfile();
     const profile = (await bazarr.profiles()).find((p) => p.profileId === id);
     const first = profile?.items?.[0]?.language;
-    if (!first) throw new Error("Bazarr has no default language profile (Settings → Languages → Default profiles)");
-    const code = jellyfinCode(await jellyfin.get('/Localization/Cultures'), first, languages(await bazarr.languages()).code);
+    if (!first) throw new Error('Bazarr has no default language profile (Settings → Languages → Default profiles)');
+    const code = jellyfinCode(
+      await jellyfin.get('/Localization/Cultures'),
+      first,
+      languages(await bazarr.languages()).code,
+    );
     if (!code) throw new Error(`Jellyfin knows no language "${first}" (Bazarr's profile ${profile.name})`);
     const users = (await jellyfin.get('/Users')) ?? [];
     const changes = preferenceChanges(users, code, all ? null : done);
-    for (const c of changes) {
-      await jellyfin.post(`/Users/Configuration?userId=${c.id}`, c.config);
-      log(`subtitles: ${c.name}: ${c.config.SubtitleLanguagePreference || 'no'} subtitles, mode Smart (Bazarr's profile ${profile.name})`);
-      journal?.add({ kind: 'subtitles', subject: c.name, text: `${c.name}: ${c.config.SubtitleLanguagePreference ? `${languageName(c.config.SubtitleLanguagePreference)} subtitles` : 'no subtitles'} when the audio is in another language` });
+    for (const { id: userId, name, config } of changes) {
+      await jellyfin.post(`/Users/Configuration?userId=${userId}`, config);
+      const lang = config.SubtitleLanguagePreference;
+      log(`subtitles: ${name}: ${lang || 'no'} subtitles, mode Smart (Bazarr's profile ${profile.name})`);
+      const which = lang ? languageName(lang) : 'no';
+      journal?.add({
+        kind: 'subtitles',
+        subject: name,
+        text: `${name}: ${which} subtitles when the audio is in another language`,
+      });
     }
     done = { lang: code, profile: profile.name, users: users.map((u) => u.Id) };
     if (file) saveJson(file, done);
@@ -83,6 +101,11 @@ export function subtitlePreference({ jellyfin, bazarr, log, journal = null, file
     runNow: () => run({ all: true }),
     start: job.start,
     stop: job.stop,
-    status: () => ({ language: done?.lang ?? null, users: done?.users?.length ?? 0, lastOk: job.lastOk(), problem: job.problem() && `subtitles: ${job.problem()}` }),
+    status: () => ({
+      language: done?.lang ?? null,
+      users: done?.users?.length ?? 0,
+      lastOk: job.lastOk(),
+      problem: job.problem() && `subtitles: ${job.problem()}`,
+    }),
   };
 }

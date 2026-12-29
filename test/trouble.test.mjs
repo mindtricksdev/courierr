@@ -9,7 +9,7 @@ import { api } from '../src/api.mjs';
 const MINUTE = 60000;
 const refused = (name = 'Bazarr') => Object.assign(new Error(`${name} doesn't answer (ECONNREFUSED)`), { status: 0 });
 
-test("trouble: an app not answering is said once, after 5 minutes; back before that, nothing is said; a refused key at once", () => {
+test('trouble: an app not answering is said once, after 5 minutes; back before that, nothing is said; a refused key at once', () => {
   let t = 0;
   const logs = [];
   const w = trouble({ name: 'subtitles', log: (l) => logs.push(l), now: () => t });
@@ -36,18 +36,45 @@ test("trouble: an app not answering is said once, after 5 minutes; back before t
 
 test('trouble: several apps are away together only when every one of them is', () => {
   const w = () => trouble({ name: 'x', log: () => {}, now: () => 0 });
-  assert.equal(w().failed(together([{ error: 'a', status: 0 }, { error: 'b', status: 503 }])), true);
-  assert.equal(w().failed(together([{ error: 'a', status: 0 }, { error: 'b', status: 401 }])), false);
+  assert.equal(
+    w().failed(
+      together([
+        { error: 'a', status: 0 },
+        { error: 'b', status: 503 },
+      ]),
+    ),
+    true,
+  );
+  assert.equal(
+    w().failed(
+      together([
+        { error: 'a', status: 0 },
+        { error: 'b', status: 401 },
+      ]),
+    ),
+    false,
+  );
   assert.equal(together([{ error: 'a' }, { error: 'b' }]).message, 'a; b');
 });
 
 test('rounds: a failed round is tried again in 30 seconds, a good one after its usual wait; none after a stop', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
   let up = false;
   let runs = 0;
   const logs = [];
-  const job = rounds({ name: 'job', run: async () => { runs++; if (!up) throw refused(); }, every: 10 * MINUTE, log: (l) => logs.push(l), now: () => 0 });
+  const job = rounds({
+    name: 'job',
+    run: async () => {
+      runs++;
+      if (!up) throw refused();
+    },
+    every: 10 * MINUTE,
+    log: (l) => logs.push(l),
+    now: () => 0,
+  });
   job.start();
   await settle();
   up = true;
@@ -68,7 +95,10 @@ test('rounds: a failed round is tried again in 30 seconds, a good one after its 
 
 test('status: Seerr and Jellyfin have 5 minutes to answer after a start; not answering later than that is a problem', () => {
   let t = 1000 * MINUTE;
-  const s = statusFile({ now: () => t, parts: () => ({ seerrSetUp: true, seerrPolling: true, seerrOk: 0, libraryOk: 0, mqttDownSince: null }) });
+  const s = statusFile({
+    now: () => t,
+    parts: () => ({ seerrSetUp: true, seerrPolling: true, seerrOk: 0, libraryOk: 0, mqttDownSince: null }),
+  });
   assert.deepEqual(s.body().problems, []);
   t += 6 * MINUTE;
   assert.deepEqual(s.body().problems, ['Seerr not polled lately', "Jellyfin's library not read lately"]);
@@ -76,13 +106,21 @@ test('status: Seerr and Jellyfin have 5 minutes to answer after a start; not ans
 
 test('jobs: Bazarr not up yet (a real refused connection) is no problem yet, and nothing in the log', async () => {
   const http = api('Bazarr', { base: 'http://127.0.0.1:1', key: 'k' });
-  const bazarr = { defaultProfile: () => http.get('/x'), profiles: () => http.get('/x'), languages: () => http.get('/x'), assigned: () => http.get('/x') };
+  const bazarr = {
+    defaultProfile: () => http.get('/x'),
+    profiles: () => http.get('/x'),
+    languages: () => http.get('/x'),
+    assigned: () => http.get('/x'),
+  };
   const logs = [];
   const log = (l) => logs.push(l);
-  const jobs = [subtitlePreference({ jellyfin: {}, bazarr, log }), trimmer({ jellyfin: {}, bazarr, notify: async () => {}, log })];
+  const jobs = [
+    subtitlePreference({ jellyfin: {}, bazarr, log }),
+    trimmer({ jellyfin: {}, bazarr, notify: async () => {}, log }),
+  ];
   for (const j of jobs) j.start();
   await new Promise((r) => setTimeout(r, 200));
-  for (const j of jobs) assert.equal(j.status().problem, null), j.stop();
+  for (const j of jobs) (assert.equal(j.status().problem, null), j.stop());
   assert.deepEqual(logs, []);
 });
 
@@ -90,9 +128,26 @@ test("languages: an instance that may be back in a minute is waited for; one tha
   let t = 0;
   const logs = [];
   const radarr = { name: 'Radarr', get: async () => [] };
-  const sonarr = { name: 'Sonarr', get: async () => { throw refused('Sonarr'); } };
-  const bazarr = { profiles: async () => [], languages: async () => [], assigned: async () => ({ series: new Map(), movies: new Map(), byTvdb: new Map(), byImdb: new Map() }) };
-  const job = trimmer({ radarr, sonarr, jellyfin: {}, bazarr, notify: async () => {}, log: (l) => logs.push(l), now: () => t });
+  const sonarr = {
+    name: 'Sonarr',
+    get: async () => {
+      throw refused('Sonarr');
+    },
+  };
+  const bazarr = {
+    profiles: async () => [],
+    languages: async () => [],
+    assigned: async () => ({ series: new Map(), movies: new Map(), byTvdb: new Map(), byImdb: new Map() }),
+  };
+  const job = trimmer({
+    radarr,
+    sonarr,
+    jellyfin: {},
+    bazarr,
+    notify: async () => {},
+    log: (l) => logs.push(l),
+    now: () => t,
+  });
   await assert.rejects(job.pass(), /Sonarr doesn't answer/);
   assert.deepEqual([logs, job.status().problem], [[], null]);
   t = 5 * MINUTE;

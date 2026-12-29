@@ -1,14 +1,15 @@
-// What Janitorr put in Leaving Soon (library.mjs marks its copies `leaving`), told once per movie or show season, by day,
-// what came together in one message: that it goes in about two weeks unless someone watches it. Whoever asked for it in
-// Seerr gets it on WhatsApp too (the text rides along, outbox.mjs), unless they've watched it all: they're the one who
-// can keep it, by playing it.
+// What Janitorr put in Leaving Soon (library.mjs marks its copies `leaving`), told once per movie or show season, by
+// day, what came together in one message: that it goes in about two weeks unless someone watches it. Whoever asked for
+// it in Seerr gets it on WhatsApp too (the text rides along, outbox.mjs), unless they've watched it all: they're the
+// one who can keep it, by playing it.
 //
-// /config/leaving.json: { "<movie or season>": { since, seen, told } } (ms: when its copy was first and last there, when it
-// was told). One whose copy is gone for KEPT is forgotten: watched (it may leave again months later) or deleted. No file
-// yet: what's there already is taken as told.
+// /config/leaving.json: { "<movie or season>": { since, seen, told } } (ms: when its copy was first and last there,
+// when it was told). One whose copy is gone for KEPT is forgotten: watched (it may leave again months later) or
+// deleted. No file yet: what's there already is taken as told.
 import { readFileSync } from 'node:fs';
 import { saveJson } from './files.mjs';
-import { matchKeys } from './library.mjs';
+import { matchKeys } from './library/item.mjs';
+import { REQUEST } from './seerr/payload.mjs';
 import { duration, listed, person, withLink, poster } from './text.mjs';
 
 /** Janitorr's own default, 14 days ahead. */
@@ -19,11 +20,27 @@ const KEPT = 3 * 86400000;
 const GATHER = 5 * 60000;
 // An app that keeps failing for one: told without its WhatsApp text
 const GIVE_UP = 86400000;
+// How often "still there" is written down
+const SEEN_EVERY = 3600000;
 const DAY = { from: 10, to: 21 };
-const DECLINED = 3;
 
-/** { jellyfin, seerr, library, notify, log, jellyfinUrl(), file, now } → { check() }: every minute; throws when an app it needs doesn't answer (tried again). */
-export function leavingSoon({ jellyfin, seerr, library, notify, log, jellyfinUrl = () => '', file = null, now = () => Date.now() }) {
+const capital = (text) => text[0].toUpperCase() + text.slice(1);
+const canLeave = (record) => ['Movie', 'Season'].includes(record.type);
+
+/**
+ * { jellyfin, seerr, library, notify, log, jellyfinUrl(), file, now } → { check() }: every minute; throws when an app
+ * it needs doesn't answer (tried again).
+ */
+export function leavingSoon({
+  jellyfin,
+  seerr,
+  library,
+  notify,
+  log,
+  jellyfinUrl = () => '',
+  file = null,
+  now = () => Date.now(),
+}) {
   let state = null;
   try {
     if (file) state = JSON.parse(readFileSync(file, 'utf8'));
@@ -43,44 +60,67 @@ export function leavingSoon({ jellyfin, seerr, library, notify, log, jellyfinUrl
   function there() {
     const all = new Map(library.all().map((r) => [r.id, r]));
     const real = new Map();
-    for (const r of all.values()) if (!r.leaving && ['Movie', 'Season'].includes(r.type)) for (const k of matchKeys(r, all)) real.set(k, r);
+    for (const r of all.values()) if (!r.leaving && canLeave(r)) for (const k of matchKeys(r, all)) real.set(k, r);
     const out = new Map();
     for (const copy of all.values()) {
-      if (!copy.leaving || !['Movie', 'Season'].includes(copy.type)) continue;
-      const it = matchKeys(copy, all).map((k) => real.get(k)).find(Boolean) ?? copy;
+      if (!copy.leaving || !canLeave(copy)) continue;
+      const realKey = matchKeys(copy, all).find((k) => real.has(k));
+      const it = realKey ? real.get(realKey) : copy;
       const show = it.seriesId ? all.get(it.seriesId) : null;
-      const key = it.type === 'Movie' ? `movie:${it.tmdb || it.name}` : `show:${show.tvdb || show.tmdb || show.name}:${it.season}`;
+      const key =
+        it.type === 'Movie'
+          ? `movie:${it.tmdb || it.name}`
+          : `show:${show.tvdb || show.tmdb || show.name}:${it.season}`;
       out.set(key, { key, it, show, title: show ? `${show.name} season ${it.season}` : it.name });
     }
     return [...out.values()];
   }
 
-  /** Who asked for it: { to (their email or name in Seerr), name (as messages say it), user (their Jellyfin id) }, or null. */
+  /**
+   * Who asked for it: { to (their email or name in Seerr), name (as messages say it), user (their Jellyfin id) }, or
+   * null.
+   */
   async function asker({ it, show }) {
     const tmdb = (show ?? it).tmdb;
     if (!tmdb) return null;
-    const requests = (await seerr.get(`/api/v1/${show ? 'tv' : 'movie'}/${encodeURIComponent(tmdb)}`))?.mediaInfo?.requests ?? [];
-    const [request] = requests.filter((r) => r.status !== DECLINED && (!show || r.seasons?.some((s) => s.seasonNumber === it.season))).sort((a, b) => b.id - a.id);
+    const media = await seerr.get(`/api/v1/${show ? 'tv' : 'movie'}/${encodeURIComponent(tmdb)}`);
+    const isForThis = (r) => !show || r.seasons?.some((s) => s.seasonNumber === it.season);
+    const [request] = (media?.mediaInfo?.requests ?? [])
+      .filter((r) => r.status !== REQUEST.DECLINED && isForThis(r))
+      .sort((a, b) => b.id - a.id);
     if (!request) return null;
     const by = (await seerr.get(`/api/v1/request/${request.id}`))?.requestedBy ?? {};
     const to = by.email || by.displayName || by.username;
     return to ? { to, name: person(by.displayName || by.username || to), user: by.jellyfinUserId ?? null } : null;
   }
 
+  /** The season's episodes in the library, in order. */
+  const episodesOf = (show, season) =>
+    library
+      .all()
+      .filter((r) => r.type === 'Episode' && !r.leaving && r.seriesId === show.id && r.season === season)
+      .sort((a, b) => a.episode - b.episode);
+
   /** How far they are: { done, where: "you're on episode 4 of 10" or '' }. */
   async function progress({ it, show }, user) {
     if (!user) return { done: false, where: '' };
-    const list = show ? library.all().filter((r) => r.type === 'Episode' && !r.leaving && r.seriesId === show.id && r.season === it.season).sort((a, b) => a.episode - b.episode) : [it];
+    const list = show ? episodesOf(show, it.season) : [it];
     if (!list.length) return { done: false, where: '' };
-    const items = (await jellyfin.get(`/Items?userId=${encodeURIComponent(user)}&Ids=${list.map((r) => r.id).join(',')}&EnableUserData=true&EnableImages=false`))?.Items ?? [];
-    const data = new Map(items.map((i) => [i.Id, i.UserData ?? {}]));
+    const ids = list.map((r) => r.id).join(',');
+    const answer = await jellyfin.get(
+      `/Items?userId=${encodeURIComponent(user)}&Ids=${ids}&EnableUserData=true&EnableImages=false`,
+    );
+    const data = new Map((answer?.Items ?? []).map((i) => [i.Id, i.UserData ?? {}]));
     const played = (r) => !!data.get(r.id)?.Played;
     const begun = (r) => data.get(r.id)?.PlaybackPositionTicks > 0;
     if (list.every(played)) return { done: true, where: '' };
     if (!list.some((r) => played(r) || begun(r))) return { done: false, where: '' };
     if (!show) return { done: false, where: "you've started it" };
     // Where they stopped, else what comes after the last one they saw, else the first they skipped
-    const next = list.findLast((r) => begun(r) && !played(r)) ?? list.slice(list.findLastIndex(played) + 1)[0] ?? list.find((r) => !played(r));
+    const next =
+      list.findLast((r) => begun(r) && !played(r)) ??
+      list.slice(list.findLastIndex(played) + 1)[0] ??
+      list.find((r) => !played(r));
     return { done: false, where: `you're on episode ${next.episode} of ${list.at(-1).episode}` };
   }
 
@@ -88,14 +128,25 @@ export function leavingSoon({ jellyfin, seerr, library, notify, log, jellyfinUrl
   function reminder(list) {
     if (list.length === 1) {
       const [{ title, it, where }] = list;
-      return withLink(`${title} will be removed in about ${AHEAD} because nobody has watched it lately. ${where ? `${where[0].toUpperCase()}${where.slice(1)}. ` : ''}Play it before then to keep it, or request it again later.`, it, jellyfinUrl());
+      const text = [
+        `${title} will be removed in about ${AHEAD} because nobody has watched it lately.`,
+        where && `${capital(where)}.`,
+        'Play it before then to keep it, or request it again later.',
+      ];
+      return withLink(text.filter(Boolean).join(' '), it, jellyfinUrl());
     }
-    const lines = list.map(({ title, it, where }) => withLink(`• ${title}${where ? ` (${where})` : ''}`, it, jellyfinUrl()));
-    return [`These will be removed in about ${AHEAD} because nobody has watched them lately:`, ...lines, 'Play them before then to keep them, or request them again later.'].join('\n');
+    const lines = list.map(({ title, it, where }) =>
+      withLink(`• ${title}${where ? ` (${where})` : ''}`, it, jellyfinUrl()),
+    );
+    return [
+      `These will be removed in about ${AHEAD} because nobody has watched them lately:`,
+      ...lines,
+      'Play them before then to keep them, or request them again later.',
+    ].join('\n');
   }
 
-  async function tell(list) {
-    // One message per person, and per whether they still have it to watch
+  /** By whom to tell: one message per person, and per whether they still have it to watch ([{ who, done, mine }]). */
+  async function byPerson(list) {
     const groups = new Map();
     for (const x of list) {
       let who = null;
@@ -112,24 +163,56 @@ export function leavingSoon({ jellyfin, seerr, library, notify, log, jellyfinUrl
       if (!groups.has(key)) groups.set(key, { who, done: far.done, mine: [] });
       groups.get(key).mine.push({ ...x, where: far.where });
     }
+    return [...groups.values()];
+  }
+
+  /** The message about one person's titles (or nobody's). */
+  function leavingNote({ who, done, mine }) {
+    const one = mine.length === 1 ? mine[0] : null;
+    const them = one ? 'it' : 'them';
+    const message = [
+      !one && `${listed(mine.map((x) => x.title))}.`,
+      `Deleted in about ${AHEAD} unless someone watches ${them}.`,
+      who && `Requested by ${who.name}, who ${done ? `has watched ${them}` : 'gets a WhatsApp reminder'}.`,
+    ];
+    return {
+      title: one ? `${one.title} is leaving soon` : `${mine.length} titles are leaving soon`,
+      message: message.filter(Boolean).join(' '),
+      icon: 'mdi:clock-alert-outline',
+      color: '#FF9800',
+      tag: `jellyfin_leaving ${mine.map((x) => x.key).join(' ')}`,
+      group: 'jellyfin_leaving',
+      channel: 'Media library',
+      ...(one ? { image: poster(one.it, jellyfinUrl()) } : {}),
+      ...(who && !done ? { whatsapp_to: who.to, whatsapp_message: reminder(mine) } : {}),
+    };
+  }
+
+  async function tell(list) {
+    const groups = await byPerson(list);
     // Saved first: a crash mid-way never tells it twice
     for (const x of list) state[x.key].told = now();
     save();
-    for (const { who, done, mine } of groups.values()) {
-      const one = mine.length === 1 ? mine[0] : null;
-      const by = who ? ` Requested by ${who.name}, who ${done ? `has watched ${one ? 'it' : 'them'}` : 'gets a WhatsApp reminder'}.` : '';
-      await notify({
-        title: one ? `${one.title} is leaving soon` : `${mine.length} titles are leaving soon`,
-        message: `${one ? `Deleted in about ${AHEAD} unless someone watches it.` : `${listed(mine.map((x) => x.title))}. Deleted in about ${AHEAD} unless someone watches them.`}${by}`,
-        icon: 'mdi:clock-alert-outline',
-        color: '#FF9800',
-        tag: `jellyfin_leaving ${mine.map((x) => x.key).join(' ')}`,
-        group: 'jellyfin_leaving',
-        channel: 'Media library',
-        ...(one ? { image: poster(one.it, jellyfinUrl()) } : {}),
-        ...(who && !done ? { whatsapp_to: who.to, whatsapp_message: reminder(mine) } : {}),
-      });
+    for (const group of groups) await notify(leavingNote(group));
+  }
+
+  /** Writes down what's there now and forgets what's long gone. */
+  function track(list, t) {
+    const isFirst = !state;
+    state ??= {};
+    let changed = isFirst;
+    for (const { key } of list) {
+      if (!state[key]) state[key] = { since: t, seen: t, told: isFirst ? t : null };
+      else if (t - state[key].seen > SEEN_EVERY) state[key].seen = t;
+      else continue;
+      changed = true;
     }
+    for (const [key, r] of Object.entries(state)) {
+      if (t - r.seen <= KEPT) continue;
+      delete state[key];
+      changed = true;
+    }
+    if (changed) save();
   }
 
   let busy = false;
@@ -139,18 +222,12 @@ export function leavingSoon({ jellyfin, seerr, library, notify, log, jellyfinUrl
       if (busy || !library.loaded()) return;
       const list = there();
       const t = now();
-      const first = !state;
-      state ??= {};
-      let changed = first;
-      for (const { key } of list) {
-        if (!state[key]) (state[key] = { since: t, seen: t, told: first ? t : null }), (changed = true);
-        else if (t - state[key].seen > 3600000) (state[key].seen = t), (changed = true);
-      }
-      for (const [key, r] of Object.entries(state)) if (t - r.seen > KEPT) delete state[key], (changed = true);
-      if (changed) save();
+      track(list, t);
       const news = list.filter((x) => !state[x.key].told);
+      if (!news.length) return;
       const hour = new Date(t).getHours();
-      if (!news.length || hour < DAY.from || hour >= DAY.to || news.some((x) => t - state[x.key].since < GATHER)) return;
+      const isDay = hour >= DAY.from && hour < DAY.to;
+      if (!isDay || news.some((x) => t - state[x.key].since < GATHER)) return;
       busy = true;
       try {
         await tell(news);

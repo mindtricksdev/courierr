@@ -1,0 +1,309 @@
+// One video file: what it keeps, its copy without the rest, checked, then put in its place.
+import {
+  chmodSync,
+  chownSync,
+  closeSync,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  openSync,
+  renameSync,
+  statSync,
+  statfsSync,
+  unlinkSync,
+} from 'node:fs';
+import { basename, dirname, extname, join } from 'node:path';
+import { size } from '../format.mjs';
+import { lastLine } from './ffmpeg.mjs';
+import { chooseStreams, externalLanguages, isDurationChange, languageTag, verifyRemux } from './rules.mjs';
+import { dropped, nameOf, plainReason, removedSummary } from './words.mjs';
+
+/** The files it trims, and ffmpeg's name for each kind. */
+const FORMATS = { '.mkv': 'matroska', '.mp4': 'mp4', '.m4v': 'mp4' };
+// Errors of the machine, not of the file: tried again at the next pass, never remembered as the file's failure
+const PASSING =
+  /No space|ENOSPC|Input\/output|EIO|Permission denied|EACCES|Operation not permitted|EPERM|Killed|aborted|AbortError|Interrupted|signal/i;
+/** Free space to leave besides the copy's own. */
+const SPARE = 2 ** 30;
+
+const statKey = (st) => `${st.size}:${Math.round(st.mtimeMs)}`;
+/** The copy's name: one Radarr, Sonarr and Jellyfin ignore. */
+const partialName = (path) => join(dirname(path), `.${basename(path)}.courierr.partial~`);
+/** A file by its folder and name: Jellyfin has the folders mounted elsewhere (/media/movies vs /data/movies). */
+const tailOf = (path) => `/${basename(dirname(path))}/${basename(path)}`;
+
+export function removeIfThere(path) {
+  try {
+    unlinkSync(path);
+  } catch {
+    // Already gone
+  }
+}
+
+/**
+ * { state and save() (tracks.json: ../tracks.mjs), intent (intent.mjs), tools (ffmpeg.mjs), jellyfin, library,
+ * radarrs(),
+ *   sonarrs(), log, journal, now, uid, stopped() }.
+ * Returns { handle(file) → what happened to it, a word (for the run's counts), plan(file) }.
+ */
+export function fileTrimmer(parts) {
+  const { state, save, intent, tools, jellyfin, library, radarrs, sonarrs, log, journal, now, uid, stopped } = parts;
+
+  async function handle(f) {
+    const format = FORMATS[extname(f.path).toLowerCase()];
+    if (!format) return 'other';
+    let before;
+    try {
+      if (lstatSync(f.path).isSymbolicLink()) return 'other';
+      before = statSync(f.path);
+    } catch {
+      return 'missing';
+    }
+    const key = statKey(before);
+    const leave = whyLeave(f, before, key);
+    if (leave) return leave;
+
+    const { probe, keep, drop } = await plan(f);
+    if (stopped()) return 'stopped';
+    if (!drop.length) {
+      state.done[f.path] = key;
+      save();
+      return 'kept';
+    }
+    if (await isPlaying(f)) return 'playing';
+    if (!hasRoomFor(f.path, before.size)) {
+      log(`${nameOf(f)}: waits, not enough free space for its copy`);
+      return 'no space';
+    }
+
+    const copy = partialName(f.path);
+    state.current = copy;
+    save();
+    const result = await replace(f, { format, before, key, probe, keep, copy });
+    if (!result.replaced) removeIfThere(copy);
+    state.current = null;
+    if (result.failure) return failed(f, key, result);
+    if (!result.replaced) return result.leave;
+    remember(f, { before, probe, keep, drop });
+    await tellApps(f).catch((error) => log(`${nameOf(f)}: done, but ${error.message}`));
+    return 'trimmed';
+  }
+
+  /** Why a file isn't even probed, or null. */
+  function whyLeave(f, st, key) {
+    if (state.done[f.path] === key) return 'done';
+    if (state.failed[f.path]?.key === key) return 'failed';
+    // No profile (or Bazarr doesn't know it yet): no intent, nothing done; asked again next pass
+    if (!intent.profileOf(f).wanted.length) return 'no profile';
+    if (intent.isSeeding(st)) return 'seeding';
+    // Not running as root: only its own files can keep their owner (README.md, "PUID and PGID"); others are left
+    if (uid !== 0 && st.uid !== uid) return 'not ours';
+    // Janitorr is about to delete it (its Leaving Soon copy): not worth a remux
+    if (itemOf(f.path)?.soon) return 'leaving soon';
+    return null;
+  }
+
+  /** What a file keeps and drops, as a trim would decide it (check.mjs shows it too): probes it. */
+  async function plan(f) {
+    const { profile, wanted } = intent.profileOf(f);
+    const { code } = intent;
+    const probe = await tools.probe(f.path);
+    const external = externalLanguages(f.path, { code });
+    const original = intent.byName(f.original);
+    const externalWanted = wanted.some((language) => external.has(language));
+    return {
+      profile,
+      wanted,
+      original,
+      external: [...external],
+      probe,
+      ...chooseStreams(probe, { wanted, original, code, externalWanted }),
+    };
+  }
+
+  /**
+   * Makes the copy, checks it and puts it in the file's place: { replaced: true }; or { leave } (a word: not now) or
+   * { failure (why), permanent } and the file is as it was.
+   */
+  async function replace(f, { format, before, key, probe, keep, copy }) {
+    const failure = (why, permanent = false) => ({ failure: why, permanent });
+    const r = await tools.remux(f.path, copy, { keep, format });
+    if (stopped()) return { leave: 'stopped' };
+    // A signal (status null) is the machine's; anything else ffmpeg says is about this file
+    if (r.status !== 0) return failure(`ffmpeg failed (${lastLine(r.stderr)})`, r.status > 0);
+
+    let copied;
+    try {
+      copied = await tools.probe(copy);
+    } catch (error) {
+      return failure(`its copy can't be read (${error.message})`);
+    }
+    if (stopped()) return { leave: 'stopped' };
+    const wrong = await whatsWrong(f, { probe, copied, keep });
+    if (stopped()) return { leave: 'stopped' };
+    if (wrong) return failure(`the copy didn't check out: ${wrong}`, true);
+
+    const leave = await changedMeanwhile(f, before, key);
+    if (leave) return { leave };
+    try {
+      swap(copy, f.path, before);
+    } catch (error) {
+      return failure(`it couldn't be replaced (${error.code ?? error.message})`);
+    }
+    return { replaced: true };
+  }
+
+  /** What's wrong with the copy, or null. */
+  async function whatsWrong(f, { probe, copied, keep }) {
+    const { code } = intent;
+    const wrong = verifyRemux(probe, copied, keep, { code });
+    if (!isDurationChange(wrong)) return wrong;
+    // Shorter than the original: right only if a dropped track was the longest (the kept ones end where the copy does)
+    const keptEnd = await tools.keptEnd(f.path, probe, keep);
+    if (stopped()) return null;
+    const stillWrong = verifyRemux(probe, copied, keep, { code, keptEnd });
+    if (!stillWrong) {
+      const lengths = `the copy is ${copied.format?.duration} s, the original ${probe.format?.duration} s`;
+      log(`${nameOf(f)}: ${lengths}: its longest track was a dropped one (the kept ones end at ${keptEnd} s)`);
+    }
+    return stillWrong;
+  }
+
+  /** What happened to the file while it was copied, or null: the copy is of an old file, or someone started it. */
+  async function changedMeanwhile(f, before, key) {
+    let st;
+    try {
+      st = statSync(f.path);
+    } catch {
+      return 'missing';
+    }
+    if (statKey(st) !== key || st.ino !== before.ino) return 'changed';
+    if (await isPlaying(f)) return 'playing';
+    return stopped() ? 'stopped' : null;
+  }
+
+  /** The copy takes the file's place, with its owner, group and mode. */
+  function swap(copy, path, before) {
+    chmodSync(copy, before.mode & 0o7777);
+    if (before.uid !== uid || before.gid !== statSync(copy).gid) chownSync(copy, before.uid, before.gid);
+    // On the disk before it takes the original's place, and the rename on the disk after
+    syncToDisk(copy);
+    renameSync(copy, path);
+    syncToDisk(dirname(path));
+  }
+
+  /**
+   * A failure of the file itself is remembered (not tried again until it changes); one of the machine (no space, a disk
+   * error, a permission, a stop) is only tried again at the next pass.
+   */
+  function failed(f, key, { failure: why, permanent }) {
+    // Gone meanwhile (Janitorr, an upgrade), or Courierr stopping: nothing failed
+    if (!existsSync(f.path)) return 'missing';
+    if (stopped()) return 'stopped';
+    if (!permanent || PASSING.test(why)) {
+      log(`${nameOf(f)}: skipped for now (${why}), tried again at the next run`);
+      return 'retry';
+    }
+    const reason = plainReason(why);
+    state.failed[f.path] = { key, why, reason, ...about(f) };
+    save();
+    log(`${nameOf(f)}: skipped, left as it was (${why})`);
+    journal?.add({ kind: 'tracks', level: 'warn', subject: f.title, text: `${nameOf(f)}: skipped. ${reason}` });
+    return 'failed';
+  }
+
+  /** A trimmed file, in tracks.json, the page's activity and the log. */
+  function remember(f, { before, probe, keep, drop }) {
+    const after = statSync(f.path);
+    const freed = Math.max(0, before.size - after.size);
+    const kept = probe.streams.filter((s) => keep.includes(s.index));
+    const droppedIn = (type) => unique(drop.filter((d) => d.type === type).map((d) => d.language));
+    const keptIn = (type) =>
+      unique(kept.filter((s) => s.codec_type === type).map((s) => intent.code(languageTag(s)) || 'untagged'));
+    state.done[f.path] = statKey(after);
+    delete state.failed[f.path];
+    state.files[f.path] = {
+      ...about(f),
+      freed,
+      dropped: { audio: droppedIn('audio'), subtitle: droppedIn('subtitle'), count: drop.length },
+      kept: { audio: keptIn('audio'), subtitle: keptIn('subtitle') },
+    };
+    state.trimmed++;
+    state.freed += freed;
+    if (state.firstPass && !state.firstPass.done) {
+      state.firstPass.trimmed++;
+      state.firstPass.freed += freed;
+    }
+    const text = `${nameOf(f)}: removed ${removedSummary(drop)} (${size(freed)})`;
+    journal?.add({ kind: 'tracks', subject: f.title, text });
+    save();
+    log(`${text}: ${dropped(drop)}`);
+  }
+
+  /** How tracks.json names a file. */
+  const about = (f) => ({
+    title: f.title,
+    kind: f.kind,
+    ...(f.instance ? { instance: f.instance } : {}),
+    at: new Date(now()).toISOString(),
+  });
+
+  /** The instance that has it (Radarr/Sonarr) rescans it, Jellyfin re-reads the item (its streams). */
+  async function tellApps(f) {
+    const isMovie = f.kind === 'movie';
+    const app = f.app ?? (isMovie ? radarrs() : sonarrs())[0];
+    const command = isMovie ? { name: 'RescanMovie', movieIds: [f.id] } : { name: 'RescanSeries', seriesId: f.id };
+    await app.post('/api/v3/command', command);
+    const item = itemOf(f.path);
+    if (!item) {
+      log(`${nameOf(f)}: not in Jellyfin's library index, not refreshed there`);
+      return;
+    }
+    const only = 'MetadataRefreshMode=Default&ImageRefreshMode=None&ReplaceAllMetadata=false&ReplaceAllImages=false';
+    await jellyfin.post(`/Items/${item.id}/Refresh?${only}`);
+  }
+
+  /**
+   * Someone is watching the file (or has it paused): replaced now, a seek or a resume would open the new file with the
+   * old one's track numbers. It waits for the next pass; so does one Jellyfin can't tell about.
+   */
+  async function isPlaying(f) {
+    try {
+      const sessions = (await jellyfin.get('/Sessions')) ?? [];
+      if (!sessions.some((s) => s.NowPlayingItem?.Path?.endsWith(tailOf(f.path)))) return false;
+      log(`${nameOf(f)}: someone is watching it, left for the next run`);
+    } catch (error) {
+      log(`${nameOf(f)}: left for the next run, Jellyfin can't say if someone is watching it (${error.message})`);
+    }
+    return true;
+  }
+
+  /** Jellyfin's item for a file. */
+  function itemOf(path) {
+    const found = (library?.all() ?? []).filter((r) => r.path && !r.leaving && r.path.endsWith(tailOf(path)));
+    return found.length === 1 ? found[0] : null;
+  }
+
+  return { handle, plan };
+}
+
+const unique = (list) => [...new Set(list)];
+
+/** Whether the disk has room for a copy of `bytes`. Can't tell: yes, ffmpeg says so if it runs out. */
+function hasRoomFor(path, bytes) {
+  try {
+    const disk = statfsSync(dirname(path));
+    return disk.bavail * disk.bsize >= bytes + SPARE;
+  } catch {
+    return true;
+  }
+}
+
+function syncToDisk(path) {
+  const fd = openSync(path, 'r');
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}

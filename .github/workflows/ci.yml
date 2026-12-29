@@ -1,5 +1,5 @@
-# Tests on every push and pull request. On a version tag (v1.2.3, which must match package.json's version and have a
-# CHANGELOG.md section) the image is built for amd64 and arm64 with an SBOM and provenance, pushed to
+# Tests, and the code's format, on every push and pull request. On a version tag (v1.2.3, which must match package.json's
+# version and have a CHANGELOG.md section) the image is built for amd64 and arm64 with an SBOM and provenance, pushed to
 # ghcr.io/<owner>/courierr as 1.2.3, 1.2, 1 and latest, and a GitHub Release is made from the changelog.
 name: ci
 on:
@@ -17,6 +17,7 @@ jobs:
         with:
           node-version: 24
       - run: node --test
+      - run: npx --yes prettier@3.10.3 --check .
 
   image:
     if: startsWith(github.ref, 'refs/tags/v')

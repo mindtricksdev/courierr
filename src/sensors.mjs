@@ -1,7 +1,6 @@
 // The "arr" device in Home Assistant: a few numbers about the media apps and the last thing that happened, as MQTT
-// sensors (discovery: homeassistant/sensor/arr/<name>/config;
-// values: arr/state/<name>; all retained, so Home Assistant has them after its restarts). Read every 5 minutes, and
-// soon after an event that changes them.
+// sensors (discovery: homeassistant/sensor/arr/<name>/config; values: arr/state/<name>; all retained, so Home Assistant
+// has them after its restarts). Read every 5 minutes, and soon after an event that changes them.
 //   shows, movies          what Sonarr and Radarr have
 //   sonarr_queue, radarr_queue   what they're downloading (or waiting to import), whatever the download client
 //   requests, requests_processing   Seerr's requests: all, and approved but not available yet
@@ -13,7 +12,9 @@ import { together, trouble } from './trouble.mjs';
 
 export const AVAILABILITY = 'arr/status';
 
-// name → its sensor (HA's name is "arr <name>": the entity is sensor.arr_<name>)
+const RETAINED = { qos: 1, retain: true };
+
+/** name → its sensor (Home Assistant's name is "arr <name>": the entity is sensor.arr_<name>). */
 export const SENSORS = {
   shows: { name: 'Shows', icon: 'mdi:television-classic', unit: 'series' },
   movies: { name: 'Movies', icon: 'mdi:movie', unit: 'movies' },
@@ -42,10 +43,22 @@ export function discovery(key) {
 
 /**
  * { radarr, sonarr, seerr (api.mjs), publish, log, everyMs, stateFile, now,
- *   discoveryPrefix (null: no discovery configs; a function: read at each announce, so the page can turn it off) }
+ *   discoveryPrefix, isDiscovered() (whether Home Assistant gets the sensors: read at each announce) }
  * Returns { start(), stop(), refresh(), soon(), setStatus(text), announce(), values }.
  */
-export function arrSensors({ radarr, sonarr, seerr, publish, log, everyMs = 300000, soonMs = 15000, stateFile = null, discoveryPrefix = 'homeassistant', now = () => Date.now() }) {
+export function arrSensors({
+  radarr,
+  sonarr,
+  seerr,
+  publish,
+  log,
+  everyMs = 300000,
+  soonMs = 15000,
+  stateFile = null,
+  discoveryPrefix = 'homeassistant',
+  isDiscovered = () => true,
+  now = () => Date.now(),
+}) {
   const values = {};
   let saved = {};
   try {
@@ -59,51 +72,78 @@ export function arrSensors({ radarr, sonarr, seerr, publish, log, everyMs = 3000
   let running = null;
   const wrong = trouble({ name: 'sensors', log, now });
 
-  const put = (key, value) => {
+  const say = (key, value) => publish(`arr/state/${key}`, String(value), RETAINED);
+
+  function put(key, value) {
     values[key] = value;
-    publish(`arr/state/${key}`, String(value), { qos: 1, retain: true });
-  };
+    say(key, value);
+  }
 
   /** What a fresh broker (or Home Assistant) needs: every sensor's config, and every value known. */
   function announce() {
-    const prefix = typeof discoveryPrefix === 'function' ? discoveryPrefix() : discoveryPrefix;
     // Turned off: the configs are cleared (an empty config removes the entity from Home Assistant)
-    const off = typeof discoveryPrefix === 'function' && !prefix ? discoveryPrefix.base : null;
-    if (prefix) for (const key of Object.keys(SENSORS)) publish(`${prefix}/sensor/arr/${key}/config`, discovery(key), { qos: 1, retain: true });
-    if (off) for (const key of Object.keys(SENSORS)) publish(`${off}/sensor/arr/${key}/config`, '', { qos: 1, retain: true });
-    publish(AVAILABILITY, 'online', { qos: 1, retain: true });
-    for (const [key, value] of Object.entries(values)) publish(`arr/state/${key}`, String(value), { qos: 1, retain: true });
+    const isOn = isDiscovered();
+    for (const key of Object.keys(SENSORS))
+      publish(`${discoveryPrefix}/sensor/arr/${key}/config`, isOn ? discovery(key) : '', RETAINED);
+    publish(AVAILABILITY, 'online', RETAINED);
+    for (const [key, value] of Object.entries(values)) say(key, value);
   }
 
-  /** Reads them all again; one app not answering leaves its numbers as they were (said in the log, once per failure). */
-  async function refresh() {
-    if (running) return running;
-    running = (async () => {
-      const failed = [];
-      const ask = async (label, read) => {
-        try {
-          return await read();
-        } catch (error) {
-          failed.push({ error: `${label} (${error.message})`, status: error.status });
-          return undefined;
-        }
-      };
-      const [series, movies, sq, rq, counts] = await Promise.all([
-        ask('Sonarr', () => sonarr.get('/api/v3/series')),
-        ask('Radarr', () => radarr.get('/api/v3/movie')),
-        ask('Sonarr queue', () => sonarr.get('/api/v3/queue?pageSize=1')),
-        ask('Radarr queue', () => radarr.get('/api/v3/queue?pageSize=1')),
-        ask('Seerr', () => seerr.get('/api/v1/request/count')),
-      ]);
-      if (Array.isArray(series)) put('shows', series.length);
-      if (Array.isArray(movies)) put('movies', movies.length);
-      if (sq) put('sonarr_queue', sq.totalRecords ?? 0);
-      if (rq) put('radarr_queue', rq.totalRecords ?? 0);
-      if (counts) put('requests', counts.total ?? 0), put('requests_processing', counts.processing ?? 0);
-      if (failed.length) wrong.failed(together(failed, `couldn't read ${failed.map((x) => x.error).join(', ')}`));
-      else wrong.ok();
-    })().finally(() => (running = null));
+  async function readAll() {
+    const failed = [];
+    const ask = async (label, app, path) => {
+      try {
+        return await app.get(path);
+      } catch (error) {
+        failed.push({ error: `${label} (${error.message})`, status: error.status });
+        return undefined;
+      }
+    };
+    const [series, movies, sonarrQueue, radarrQueue, counts] = await Promise.all([
+      ask('Sonarr', sonarr, '/api/v3/series'),
+      ask('Radarr', radarr, '/api/v3/movie'),
+      ask('Sonarr queue', sonarr, '/api/v3/queue?pageSize=1'),
+      ask('Radarr queue', radarr, '/api/v3/queue?pageSize=1'),
+      ask('Seerr', seerr, '/api/v1/request/count'),
+    ]);
+    if (Array.isArray(series)) put('shows', series.length);
+    if (Array.isArray(movies)) put('movies', movies.length);
+    if (sonarrQueue) put('sonarr_queue', sonarrQueue.totalRecords ?? 0);
+    if (radarrQueue) put('radarr_queue', radarrQueue.totalRecords ?? 0);
+    if (counts) {
+      put('requests', counts.total ?? 0);
+      put('requests_processing', counts.processing ?? 0);
+    }
+    if (failed.length) wrong.failed(together(failed, `couldn't read ${failed.map((x) => x.error).join(', ')}`));
+    else wrong.ok();
+  }
+
+  /**
+   * Reads them all again; one app not answering leaves its numbers as they were (said in the log, once per failure).
+   */
+  function refresh() {
+    running ??= readAll().finally(() => {
+      running = null;
+    });
     return running;
+  }
+
+  const refreshQuietly = () => refresh().catch((error) => log(`sensors: ${error.message}`));
+
+  function saveStatus(text) {
+    if (!stateFile) return;
+    // What else the file holds stays (read again: something else may have written it since)
+    try {
+      saved = JSON.parse(readFileSync(stateFile, 'utf8'));
+    } catch {
+      // None yet
+    }
+    saved = { ...saved, status: text };
+    try {
+      saveJson(stateFile, saved, { pretty: true, mode: 0o600 });
+    } catch (error) {
+      log(`sensors: couldn't keep the status (${error.message})`);
+    }
   }
 
   return {
@@ -113,30 +153,17 @@ export function arrSensors({ radarr, sonarr, seerr, publish, log, everyMs = 3000
     /** A refresh shortly (events come in bursts: one refresh for them all). */
     soon() {
       clearTimeout(soonTimer);
-      soonTimer = setTimeout(() => refresh().catch((e) => log(`sensors: ${e.message}`)), soonMs);
+      soonTimer = setTimeout(refreshQuietly, soonMs);
       soonTimer.unref?.();
     },
     /** The status sensor's new text (kept in the state file, so a restart publishes it again). */
     setStatus(text) {
       put('status', text);
-      if (!stateFile) return;
-      try {
-        // What else the file holds stays (read again: something else may have written it since)
-        try {
-          saved = JSON.parse(readFileSync(stateFile, 'utf8'));
-        } catch {
-          // None yet
-        }
-        saved = { ...saved, status: text };
-        const tmp = `${stateFile}.tmp`;
-        saveJson(stateFile, saved, { pretty: true, mode: 0o600 });
-      } catch (error) {
-        log(`sensors: couldn't keep the status (${error.message})`);
-      }
+      saveStatus(text);
     },
     start() {
-      refresh().catch((e) => log(`sensors: ${e.message}`));
-      timer = setInterval(() => refresh().catch((e) => log(`sensors: ${e.message}`)), everyMs);
+      refreshQuietly();
+      timer = setInterval(refreshQuietly, everyMs);
       timer.unref?.();
     },
     stop() {

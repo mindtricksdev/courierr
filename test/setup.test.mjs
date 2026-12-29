@@ -14,7 +14,8 @@ import { fromArr } from '../src/downloadclient.mjs';
 import { setup, fakeApp } from './fakes.mjs';
 
 test('private addresses only: a Docker network and the LAN yes, the internet no', () => {
-  for (const ip of ['172.18.0.5', '10.0.0.2', '192.168.1.102', '127.0.0.1', '::1', 'fd00::5', '::ffff:172.20.0.3']) assert.ok(isPrivate(ip), ip);
+  for (const ip of ['172.18.0.5', '10.0.0.2', '192.168.1.102', '127.0.0.1', '::1', 'fd00::5', '::ffff:172.20.0.3'])
+    assert.ok(isPrivate(ip), ip);
   for (const ip of ['8.8.8.8', '172.32.0.1', '2001:db8::1', '1.1.1.1']) assert.ok(!isPrivate(ip), ip);
 });
 
@@ -24,18 +25,32 @@ test('discovery: what answers on the usual names, the first one preferred; a pub
     writeFileSync(join(dir, 'settings.json'), JSON.stringify({ main: { apiKey: 'from-file' } }));
     writeFileSync(join(dir, 'config.yaml'), 'auth:\n  apikey: bz\n');
     const asked = [];
-    const addresses = { seerr: '8.8.8.8', jellyseerr: '172.18.0.4', bazarr: '172.18.0.5', transmission: '172.18.0.6', mosquitto: '192.168.1.2' };
+    const addresses = {
+      seerr: '8.8.8.8',
+      jellyseerr: '172.18.0.4',
+      bazarr: '172.18.0.5',
+      transmission: '172.18.0.6',
+      mosquitto: '192.168.1.2',
+    };
     const resolve = async (h) => (addresses[h] ? [{ address: addresses[h] }] : Promise.reject(new Error('ENOTFOUND')));
     const fetchImpl = async (url, opts) => {
       asked.push({ url, headers: opts?.headers });
-      const r = (status, text = '', headers = {}) => ({ status, text: async () => text, headers: new Headers(headers) });
+      const r = (status, text = '', headers = {}) => ({
+        status,
+        text: async () => text,
+        headers: new Headers(headers),
+      });
       if (url === 'http://jellyseerr:5055/api/v1/status') return r(200, '{"version":"2.7.0"}');
       if (url === 'http://bazarr:6767/api/system/ping') return r(200, '{"status": "OK"}');
-      if (url === 'http://transmission:9091/transmission/rpc') return r(401, '', { 'www-authenticate': 'Basic realm="Transmission"' });
+      if (url === 'http://transmission:9091/transmission/rpc')
+        return r(401, '', { 'www-authenticate': 'Basic realm="Transmission"' });
       throw new Error('ECONNREFUSED');
     };
     const probe = async ({ host }) => (host === 'mosquitto' ? 5 : Promise.reject(new Error('no')));
-    const keys = mountedKeys({ seerr: [join(dir, 'settings.json')], bazarr: [join(dir, 'missing.yaml'), join(dir, 'config.yaml')] });
+    const keys = mountedKeys({
+      seerr: [join(dir, 'settings.json')],
+      bazarr: [join(dir, 'missing.yaml'), join(dir, 'config.yaml')],
+    });
     const found = await discover({ keys, resolve, fetchImpl, probe });
     assert.deepEqual(found, {
       seerr: { url: 'http://jellyseerr:5055', version: '2.7.0', keyFromFile: true },
@@ -44,7 +59,10 @@ test('discovery: what answers on the usual names, the first one preferred; a pub
       mqtt: { url: 'mqtt://mosquitto:1883', needsLogin: true },
     });
     assert.ok(!asked.some((a) => a.url.startsWith('http://seerr:')), 'seerr resolves to a public address: never asked');
-    assert.ok(asked.every((a) => !a.headers), 'nothing but a bare request');
+    assert.ok(
+      asked.every((a) => !a.headers),
+      'nothing but a bare request',
+    );
     assert.equal(keys.seerr(), 'from-file');
     assert.equal(keys.bazarr(), 'bz', 'the second place, when the first has none');
     writeFileSync(join(dir, 'settings.json'), JSON.stringify({ main: { apiKey: 'from-file-2' } }));
@@ -57,11 +75,26 @@ test('discovery: what answers on the usual names, the first one preferred; a pub
 });
 
 test("the setup offers what was found (never over what's set), and Seerr's key from its settings.json needs no typing", async () => {
-  const found = { seerr: null, bazarr: { url: 'http://bazarr:6767', keyFromFile: true }, downloadClient: null, mqtt: { url: 'mqtt://mosquitto:1883', needsLogin: false } };
+  const found = {
+    seerr: null,
+    bazarr: { url: 'http://bazarr:6767', keyFromFile: true },
+    downloadClient: null,
+    mqtt: { url: 'mqtt://mosquitto:1883', needsLogin: false },
+  };
   let key = null;
-  const t = await setup({ port: 0, settings: { seerr: null }, discover: async () => ({ ...found, seerr: { url: t.seerr.url, version: '3', keyFromFile: true } }), keys: { seerr: () => key } });
+  const t = await setup({
+    port: 0,
+    settings: { seerr: null },
+    discover: async () => ({ ...found, seerr: { url: t.seerr.url, version: '3', keyFromFile: true } }),
+    keys: { seerr: () => key },
+  });
   const base = `http://127.0.0.1:${t.app.page.port()}`;
-  const post = (path, body) => fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify(body) });
+  const post = (path, body) =>
+    fetch(base + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify(body),
+    });
   try {
     const token = t.app.page.setupToken();
     const view = await (await post('/api/v1/setup/check', { token })).json();
@@ -72,10 +105,19 @@ test("the setup offers what was found (never over what's set), and Seerr's key f
     assert.equal((await post('/api/v1/setup', { token, seerr: { url: t.seerr.url, apiKey: '' } })).status, 400);
     // Seerr's settings.json mounted: "Looks good" with no key typed
     key = 'seerr-key';
-    const r = await post('/api/v1/setup', { token, seerr: { url: t.seerr.url, apiKey: '' }, bazarr: { url: 'http://bazarr:6767', apiKey: '' }, mqtt: { url: 'mqtt://mosquitto:1883', username: '', password: '' } });
+    const r = await post('/api/v1/setup', {
+      token,
+      seerr: { url: t.seerr.url, apiKey: '' },
+      bazarr: { url: 'http://bazarr:6767', apiKey: '' },
+      mqtt: { url: 'mqtt://mosquitto:1883', username: '', password: '' },
+    });
     assert.equal(r.status, 200, await r.clone().text());
     assert.deepEqual(t.store.connections().seerr, { url: t.seerr.url, key: 'seerr-key' });
-    assert.equal(t.store.get().seerr.apiKey, '', 'the key is never copied into settings.json: read from the file at each use');
+    assert.equal(
+      t.store.get().seerr.apiKey,
+      '',
+      'the key is never copied into settings.json: read from the file at each use',
+    );
     key = 'rotated';
     assert.equal(t.store.connections().seerr.key, 'rotated', 'a new key in Seerr is followed');
   } finally {
@@ -85,9 +127,21 @@ test("the setup offers what was found (never over what's set), and Seerr's key f
 });
 
 test('with the config folders mounted it connects by itself: no token, no key kept, and what needs no login along with it', async () => {
-  const bazarr = await fakeApp((m, path) => (path === '/api/system/status' ? [200, { data: { bazarr_version: '1.5' } }] : undefined));
-  const found = { bazarr: { url: bazarr.url }, downloadClient: { type: 'transmission', url: 'http://transmission:9091', needsLogin: true }, mqtt: { url: 'mqtt://mosquitto:1883', needsLogin: false } };
-  const t = await setup({ port: 0, settings: { seerr: null }, start: false, discover: async () => ({ ...found, seerr: { url: t.seerr.url } }), keys: { seerr: () => 'seerr-key', bazarr: () => 'bz' } });
+  const bazarr = await fakeApp((m, path) =>
+    path === '/api/system/status' ? [200, { data: { bazarr_version: '1.5' } }] : undefined,
+  );
+  const found = {
+    bazarr: { url: bazarr.url },
+    downloadClient: { type: 'transmission', url: 'http://transmission:9091', needsLogin: true },
+    mqtt: { url: 'mqtt://mosquitto:1883', needsLogin: false },
+  };
+  const t = await setup({
+    port: 0,
+    settings: { seerr: null },
+    start: false,
+    discover: async () => ({ ...found, seerr: { url: t.seerr.url } }),
+    keys: { seerr: () => 'seerr-key', bazarr: () => 'bz' },
+  });
   try {
     await t.app.start();
     assert.equal(t.app.page.setupToken(), null, 'nothing to set up by hand');
@@ -115,7 +169,13 @@ test('connecting by itself: waits quietly for an app that starts later, never se
   let looked = 0;
   const tested = [];
   const store = settingsStore({ initial: {}, keys: { seerr: () => keys.seerr, bazarr: () => keys.bazarr } });
-  const auto = autoConnect({ store, find: async () => (looked++, found), test: async (k, c) => void tested.push([k, c]), log: (l) => logs.push(l), now: () => clock });
+  const auto = autoConnect({
+    store,
+    find: async () => (looked++, found),
+    test: async (k, c) => void tested.push([k, c]),
+    log: (l) => logs.push(l),
+    now: () => clock,
+  });
   await auto.look();
   assert.equal(looked, 0, 'no key mounted: nothing is even looked for');
   keys.seerr = 's';
@@ -124,9 +184,17 @@ test('connecting by itself: waits quietly for an app that starts later, never se
   clock = 6 * 60000;
   await auto.look();
   assert.match(logs[0], /nothing answers as "seerr"/);
-  found = { seerr: { url: 'http://seerr:5055' }, bazarr: { url: 'http://bazarr:6767' }, mqtt: { url: 'mqtt://mqtt:1883', needsLogin: true } };
+  found = {
+    seerr: { url: 'http://seerr:5055' },
+    bazarr: { url: 'http://bazarr:6767' },
+    mqtt: { url: 'mqtt://mqtt:1883', needsLogin: true },
+  };
   await auto.look();
-  assert.deepEqual(tested, [['seerr', { url: 'http://seerr:5055', key: 's' }]], "Bazarr's folder isn't mounted: not asked");
+  assert.deepEqual(
+    tested,
+    [['seerr', { url: 'http://seerr:5055', key: 's' }]],
+    "Bazarr's folder isn't mounted: not asked",
+  );
   assert.equal(store.connections().mqtt, null, 'the broker needs a login');
   store.save({ bazarr: { url: 'http://elsewhere:6767', apiKey: 'typed' } });
   keys.bazarr = 'b';
@@ -151,17 +219,64 @@ test("a Seerr that's still starting counts as away, one that refuses the key doe
 });
 
 test("the download client as Radarr and Sonarr have it: the preferred one that's enabled and ours, everything but the password", () => {
-  const c = (implementation, priority, fields, enable = true) => ({ implementation, priority, enable, fields: Object.entries(fields).map(([name, value]) => ({ name, value })) });
-  const tr = { host: 'transmission', port: 9091, useSsl: false, urlBase: '/transmission/', username: 'me', password: '********' };
-  assert.deepEqual(fromArr([c('Sabnzbd', 1, { host: 'sab', port: 8080 }), c('Transmission', 2, tr), c('QBittorrent', 1, { host: 'qb', port: 8080 }, false)]), { type: 'transmission', url: 'http://transmission:9091', username: 'me', needsLogin: true });
-  assert.deepEqual(fromArr([c('QBittorrent', 1, { host: 'qb', port: 443, useSsl: true, urlBase: '/qbt/' })]), { type: 'qbittorrent', url: 'https://qb:443/qbt', username: '', needsLogin: false });
-  assert.equal(fromArr([c('Transmission', 1, { ...tr, host: 'localhost' })]), null, "the arr's own localhost isn't ours");
+  const c = (implementation, priority, fields, enable = true) => ({
+    implementation,
+    priority,
+    enable,
+    fields: Object.entries(fields).map(([name, value]) => ({ name, value })),
+  });
+  const tr = {
+    host: 'transmission',
+    port: 9091,
+    useSsl: false,
+    urlBase: '/transmission/',
+    username: 'me',
+    password: '********',
+  };
+  assert.deepEqual(
+    fromArr([
+      c('Sabnzbd', 1, { host: 'sab', port: 8080 }),
+      c('Transmission', 2, tr),
+      c('QBittorrent', 1, { host: 'qb', port: 8080 }, false),
+    ]),
+    { type: 'transmission', url: 'http://transmission:9091', username: 'me', needsLogin: true },
+  );
+  assert.deepEqual(fromArr([c('QBittorrent', 1, { host: 'qb', port: 443, useSsl: true, urlBase: '/qbt/' })]), {
+    type: 'qbittorrent',
+    url: 'https://qb:443/qbt',
+    username: '',
+    needsLogin: false,
+  });
+  assert.equal(
+    fromArr([c('Transmission', 1, { ...tr, host: 'localhost' })]),
+    null,
+    "the arr's own localhost isn't ours",
+  );
   assert.equal(fromArr(null), null);
 });
 
 test('Settings → Connections is offered what is not set yet, the client from Radarr first', async () => {
-  const list = [{ implementation: 'QBittorrent', priority: 1, enable: true, fields: [{ name: 'host', value: 'qb' }, { name: 'port', value: 8080 }, { name: 'username', value: 'me' }] }];
-  const t = await setup({ radarr: (m, path) => (path === '/api/v3/downloadclient' ? [200, list] : undefined), settings: { mqtt: { url: 'mqtt://set:1883' } }, discover: async () => ({ bazarr: { url: 'http://bazarr:6767', keyFromFile: false }, downloadClient: { type: 'transmission', url: 'http://transmission:9091', needsLogin: true }, mqtt: { url: 'mqtt://other:1883' } }) });
+  const list = [
+    {
+      implementation: 'QBittorrent',
+      priority: 1,
+      enable: true,
+      fields: [
+        { name: 'host', value: 'qb' },
+        { name: 'port', value: 8080 },
+        { name: 'username', value: 'me' },
+      ],
+    },
+  ];
+  const t = await setup({
+    radarr: (m, path) => (path === '/api/v3/downloadclient' ? [200, list] : undefined),
+    settings: { mqtt: { url: 'mqtt://set:1883' } },
+    discover: async () => ({
+      bazarr: { url: 'http://bazarr:6767', keyFromFile: false },
+      downloadClient: { type: 'transmission', url: 'http://transmission:9091', needsLogin: true },
+      mqtt: { url: 'mqtt://other:1883' },
+    }),
+  });
   try {
     assert.deepEqual(await t.app.page.api['GET /api/v1/connections/found'](), {
       bazarr: { url: 'http://bazarr:6767', keyFromFile: false },
@@ -175,22 +290,41 @@ test('Settings → Connections is offered what is not set yet, the client from R
 /** A Radarr database with one Transmission in it; returns it open (as a running Radarr has it). */
 function arrDb(file, settings) {
   const db = new DatabaseSync(file);
-  db.exec('PRAGMA journal_mode = WAL; CREATE TABLE DownloadClients (Id INTEGER PRIMARY KEY, Enable INTEGER, Name TEXT, Implementation TEXT, Settings TEXT, ConfigContract TEXT, Priority INTEGER)');
-  db.prepare("INSERT INTO DownloadClients (Enable, Name, Implementation, Settings, Priority) VALUES (1, 'T', 'Transmission', ?, 1)").run(JSON.stringify(settings));
+  db.exec(
+    'PRAGMA journal_mode = WAL; CREATE TABLE DownloadClients (Id INTEGER PRIMARY KEY, Enable INTEGER, Name TEXT, Implementation TEXT, Settings TEXT, ConfigContract TEXT, Priority INTEGER)',
+  );
+  db.prepare(
+    "INSERT INTO DownloadClients (Enable, Name, Implementation, Settings, Priority) VALUES (1, 'T', 'Transmission', ?, 1)",
+  ).run(JSON.stringify(settings));
   return db;
 }
 
 test("the download client's login from Radarr's own database, while it runs and stopped: read at each use, kept nowhere, sent only to that client", () => {
   const dir = mkdtempSync(join(tmpdir(), 'courierr-'));
   const file = join(dir, 'radarr.db');
-  const settings = { host: 'transmission', port: 9091, useSsl: false, urlBase: '/transmission/', username: 'me', password: 'pw' };
+  const settings = {
+    host: 'transmission',
+    port: 9091,
+    useSsl: false,
+    urlBase: '/transmission/',
+    username: 'me',
+    password: 'pw',
+  };
   try {
     const logs = [];
-    const keys = mountedKeys({ seerr: [], bazarr: [], radarr: [file], sonarr: [join(dir, 'sonarr.db')] }, (l) => logs.push(l));
+    const keys = mountedKeys({ seerr: [], bazarr: [], radarr: [file], sonarr: [join(dir, 'sonarr.db')] }, (l) =>
+      logs.push(l),
+    );
     assert.equal(keys.downloadClient(), null, 'not mounted: not a word');
     assert.deepEqual(logs, []);
     const db = arrDb(file, settings);
-    const own = { type: 'transmission', url: 'http://transmission:9091', username: 'me', password: 'pw', from: 'Radarr' };
+    const own = {
+      type: 'transmission',
+      url: 'http://transmission:9091',
+      username: 'me',
+      password: 'pw',
+      from: 'Radarr',
+    };
     assert.deepEqual(keys.downloadClient(), own, 'Radarr running (the row still in its -wal)');
     const store = settingsStore({ initial: { downloadClient: { type: own.type, url: own.url } }, keys });
     const used = () => store.connections().downloadClient;
@@ -231,15 +365,35 @@ test("with Radarr's folder mounted the download client connects by itself, tried
   const logs = [];
   const tested = [];
   let refuse = true;
-  const find = () => discover({ keys: { bazarr: () => null, ...keys }, resolve: async () => Promise.reject(new Error('ENOTFOUND')) });
-  assert.deepEqual((await find()).downloadClient, { type: own.type, url: own.url, username: 'me', needsLogin: false, from: 'Radarr' }, 'the password never leaves with it');
-  const auto = autoConnect({ store, find, test: async (k, c) => (tested.push([k, c.password]), refuse && Promise.reject(new Error('Transmission refused the login'))), log: (l) => logs.push(l), now: () => 0 });
+  const find = () =>
+    discover({ keys: { bazarr: () => null, ...keys }, resolve: async () => Promise.reject(new Error('ENOTFOUND')) });
+  assert.deepEqual(
+    (await find()).downloadClient,
+    { type: own.type, url: own.url, username: 'me', needsLogin: false, from: 'Radarr' },
+    'the password never leaves with it',
+  );
+  const auto = autoConnect({
+    store,
+    find,
+    test: async (k, c) => (
+      tested.push([k, c.password]),
+      refuse && Promise.reject(new Error('Transmission refused the login'))
+    ),
+    log: (l) => logs.push(l),
+    now: () => 0,
+  });
   await auto.look();
   assert.equal(store.connections().downloadClient, null, "a login that doesn't work isn't kept");
   refuse = false;
   await auto.look();
-  assert.deepEqual(tested, [['downloadClient', 'pw'], ['downloadClient', 'pw']]);
+  assert.deepEqual(tested, [
+    ['downloadClient', 'pw'],
+    ['downloadClient', 'pw'],
+  ]);
   assert.equal(store.connections().downloadClient.password, 'pw');
   assert.equal(store.get().downloadClient.password, '');
-  assert.ok(logs.some((l) => /connected by itself: the download client at http:\/\/transmission:9091/.test(l)), logs.join('; '));
+  assert.ok(
+    logs.some((l) => /connected by itself: the download client at http:\/\/transmission:9091/.test(l)),
+    logs.join('; '),
+  );
 });

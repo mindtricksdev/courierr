@@ -16,12 +16,24 @@ const until = async (what, ms = 3000) => {
 
 test('logs in, publishes QoS 1 retained, and its last will is set', async () => {
   const broker = await fakeBroker();
-  const c = mqttClient({ host: '127.0.0.1', port: broker.port, username: 'courierr', password: 'secret', clientId: 'courierr', will: { topic: 'arr/status', payload: 'offline', qos: 1, retain: true } });
+  const c = mqttClient({
+    host: '127.0.0.1',
+    port: broker.port,
+    username: 'courierr',
+    password: 'secret',
+    clientId: 'courierr',
+    will: { topic: 'arr/status', payload: 'offline', qos: 1, retain: true },
+  });
   try {
     c.publish('arr/state/shows', '57', { qos: 1, retain: true });
     await until(() => broker.published.length === 1 && c.pending() === 0);
     assert.deepEqual(broker.published[0], { topic: 'arr/state/shows', payload: '57', qos: 1, retain: true });
-    assert.deepEqual(broker.logins[0], { clientId: 'courierr', will: { topic: 'arr/status', payload: 'offline' }, username: 'courierr', password: 'secret' });
+    assert.deepEqual(broker.logins[0], {
+      clientId: 'courierr',
+      will: { topic: 'arr/status', payload: 'offline' },
+      username: 'courierr',
+      password: 'secret',
+    });
     assert.equal(c.connected(), true);
     assert.equal(c.downSince(), null);
   } finally {
@@ -33,7 +45,14 @@ test('logs in, publishes QoS 1 retained, and its last will is set', async () => 
 test("a wrong password: refused, said once, nothing sent; mqttProbe says the broker's code", async () => {
   const broker = await fakeBroker();
   const logs = [];
-  const c = mqttClient({ host: '127.0.0.1', port: broker.port, username: 'courierr', password: 'wrong', log: (l) => logs.push(l), backoff: [0.01] });
+  const c = mqttClient({
+    host: '127.0.0.1',
+    port: broker.port,
+    username: 'courierr',
+    password: 'wrong',
+    log: (l) => logs.push(l),
+    backoff: [0.01],
+  });
   try {
     c.publish('arr/notify', { title: 'x' }, { qos: 1 });
     await until(() => broker.logins.length >= 3);
@@ -41,7 +60,10 @@ test("a wrong password: refused, said once, nothing sent; mqttProbe says the bro
     assert.equal(logs.filter((l) => l.includes('refused the login: not authorized')).length, 1);
     assert.equal(c.lastError(), 'not authorized');
     assert.equal(await mqttProbe({ host: '127.0.0.1', port: broker.port, username: 'courierr', password: 'wrong' }), 5);
-    assert.equal(await mqttProbe({ host: '127.0.0.1', port: broker.port, username: 'courierr', password: 'secret' }), 0);
+    assert.equal(
+      await mqttProbe({ host: '127.0.0.1', port: broker.port, username: 'courierr', password: 'secret' }),
+      0,
+    );
   } finally {
     await c.close();
     await broker.close();
@@ -62,7 +84,10 @@ test("published while the broker is down: sent once it's back, in order, a retai
     const broker = await fakeBroker({ port });
     try {
       await until(() => broker.published.length === 2 && c.pending() === 0);
-      assert.deepEqual(broker.published.map((m) => `${m.topic}=${m.payload}`), ['arr/notify={"title":"a"}', 'arr/state/queue=2']);
+      assert.deepEqual(
+        broker.published.map((m) => `${m.topic}=${m.payload}`),
+        ['arr/notify={"title":"a"}', 'arr/state/queue=2'],
+      );
       // A broker restart: reconnects by itself
       broker.kick();
       await until(() => !c.connected());

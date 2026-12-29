@@ -8,15 +8,16 @@
 // Each payload is matched to Courierr's library index (its path says whether it's a Leaving Soon copy, its show's
 // numbers); an item the index never had is described from the payload alone. The same item handed over twice within
 // an hour is handled once.
-import { plainId } from './library.mjs';
+import { plainId } from './library/item.mjs';
 
 export const BATCH_MS = 2000;
 const DEDUP_MS = 3600000;
 
 /** An index record from the plugin's payload alone (an item Courierr's index never had). */
 export function fromPayload(p) {
-  const n = (v) => (v === undefined || v === null || v === '' ? undefined : Number(v));
-  const s = (v) => (v === undefined || v === null || v === '' ? undefined : String(v));
+  const isSet = (v) => v !== undefined && v !== null && v !== '';
+  const n = (v) => (isSet(v) ? Number(v) : undefined);
+  const s = (v) => (isSet(v) ? String(v) : undefined);
   return {
     id: plainId(String(p.ItemId)),
     type: p.ItemType,
@@ -40,31 +41,37 @@ export function fromPayload(p) {
  */
 export function libraryEvents({ library, announce, deletions, log, batchMs = BATCH_MS, now = () => Date.now() }) {
   let batch = null;
-  // What was handed over lately (type and id → when): the same item twice (two sources, a source sending again) is told once
+  // What was handed over lately (type and id → when): the same item sent twice is told once
   const seen = new Map();
 
-  async function run({ added, deleted }) {
-    const records = async (list, lookup) => {
-      const out = new Map();
-      for (const p of list) {
-        const id = plainId(String(p.ItemId));
-        const known = await lookup(id);
-        // Jellyfin's overview, release date and runtime ride with the payload (the index doesn't keep them)
-        out.set(id, { ...(known ?? fromPayload(p)), overview: p.Overview || undefined, released: p.PremiereDate || undefined, runtimeTicks: (known?.runtimeTicks ?? Number(p.RunTimeTicks)) || undefined });
-      }
-      return [...out.values()];
-    };
-    const jobs = [];
-    if (deleted.length) jobs.push(records(deleted, (id) => library.gone(id) ?? library.get(id)).then((r) => deletions.handle(r)));
-    if (added.length) {
-      jobs.push(
-        records(added, async (id) => {
-          // A push source can be ahead of the index: read it again once
-          if (!library.get(id)) await library.refresh().catch(() => {});
-          return library.get(id);
-        }).then((r) => announce(r)),
-      );
+  /** The payloads as index records, each item once; `lookup(id)`: what the index knows of it. */
+  async function records(payloads, lookup) {
+    const out = new Map();
+    for (const p of payloads) {
+      const id = plainId(String(p.ItemId));
+      const known = await lookup(id);
+      // Jellyfin's overview, release date and runtime ride with the payload (the index doesn't keep them)
+      out.set(id, {
+        ...(known ?? fromPayload(p)),
+        overview: p.Overview || undefined,
+        released: p.PremiereDate || undefined,
+        runtimeTicks: (known?.runtimeTicks ?? Number(p.RunTimeTicks)) || undefined,
+      });
     }
+    return [...out.values()];
+  }
+
+  /** A push source can be ahead of the index: read again once. */
+  async function inLibrary(id) {
+    if (!library.get(id)) await library.refresh().catch(() => {});
+    return library.get(id);
+  }
+
+  async function run({ added, deleted }) {
+    const jobs = [];
+    if (deleted.length)
+      jobs.push(records(deleted, (id) => library.gone(id) ?? library.get(id)).then((r) => deletions.handle(r)));
+    if (added.length) jobs.push(records(added, inLibrary).then((r) => announce(r)));
     await Promise.all(jobs);
   }
 

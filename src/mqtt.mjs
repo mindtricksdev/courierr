@@ -1,21 +1,27 @@
 // A small MQTT 3.1.1 client, no packages (Courierr depends on nothing but Node). CONNECT with a username and password
 // (and a last will), PUBLISH at QoS 0 or 1 with retain, SUBSCRIBE (for scripts and tests), PINGREQ every keepalive, and
-// a reconnect with backoff. While the broker can't be reached, what's published waits in a queue (a retained topic keeps
-// only its newest value) and goes out, in order, once it's back; a QoS 1 message stays until the broker acknowledges it.
+// a reconnect with backoff. While the broker can't be reached, what's published waits in a queue (a retained topic
+// keeps only its newest value) and goes out, in order, once it's back; a QoS 1 message stays until the broker
+// acknowledges it.
 import { connect as tcp } from 'node:net';
 
+// The packets it sends or reads (SUBACK and PINGRESP only say that the broker is alive, as any packet does)
 const CONNECT = 1;
 const CONNACK = 2;
 const PUBLISH = 3;
 const PUBACK = 4;
 const SUBSCRIBE = 8;
-const SUBACK = 9;
 const PINGREQ = 12;
-const PINGRESP = 13;
 const DISCONNECT = 14;
 
 /** What a CONNACK's return code means (MQTT 3.1.1, 3.2.2.3). */
-export const REFUSED = { 1: 'protocol version refused', 2: 'client id refused', 3: 'broker unavailable', 4: 'bad username or password', 5: 'not authorized' };
+export const REFUSED = {
+  1: 'protocol version refused',
+  2: 'client id refused',
+  3: 'broker unavailable',
+  4: 'bad username or password',
+  5: 'not authorized',
+};
 
 // ---- packets
 
@@ -39,6 +45,7 @@ export function packet(first, ...parts) {
   return Buffer.concat([Buffer.from([first, ...len]), body]);
 }
 
+/** The login: a CONNECT with the last will, when there's one. */
 export function connectPacket({ clientId, username, password, keepalive, will, clean = true }) {
   let flags = clean ? 0x02 : 0;
   const payload = [str(clientId)];
@@ -46,11 +53,18 @@ export function connectPacket({ clientId, username, password, keepalive, will, c
     flags |= 0x04 | ((will.qos ?? 0) << 3) | (will.retain ? 0x20 : 0);
     payload.push(str(will.topic), str(will.payload));
   }
-  if (username !== undefined && username !== '') (flags |= 0x80), payload.push(str(username));
-  if (password !== undefined && password !== '') (flags |= 0x40), payload.push(str(password));
+  if (username !== undefined && username !== '') {
+    flags |= 0x80;
+    payload.push(str(username));
+  }
+  if (password !== undefined && password !== '') {
+    flags |= 0x40;
+    payload.push(str(password));
+  }
   return packet(CONNECT << 4, str('MQTT'), Buffer.from([4, flags]), u16(keepalive), ...payload);
 }
 
+/** A PUBLISH; `id` only counts at QoS 1, `dup`: sent before. */
 export function publishPacket({ topic, payload, qos = 0, retain = false, id = 0, dup = false }) {
   const first = (PUBLISH << 4) | (dup ? 0x08 : 0) | (qos << 1) | (retain ? 1 : 0);
   return packet(first, str(topic), qos > 0 ? u16(id) : Buffer.alloc(0), Buffer.from(payload));
@@ -94,13 +108,11 @@ export function packetReader() {
 
 /** A PUBLISH packet's parts: { topic, payload (Buffer), qos, retain, id }. */
 export function readPublish({ flags, body }) {
-  const tlen = body.readUInt16BE(0);
-  const topic = body.subarray(2, 2 + tlen).toString('utf8');
+  const end = 2 + body.readUInt16BE(0);
+  const topic = body.subarray(2, end).toString('utf8');
   const qos = (flags >> 1) & 3;
-  let at = 2 + tlen;
-  let id = 0;
-  if (qos > 0) (id = body.readUInt16BE(at)), (at += 2);
-  return { topic, payload: body.subarray(at), qos, retain: !!(flags & 1), id };
+  const id = qos > 0 ? body.readUInt16BE(end) : 0;
+  return { topic, payload: body.subarray(qos > 0 ? end + 2 : end), qos, retain: !!(flags & 1), id };
 }
 
 /** Whether `topic` matches a subscription `filter` (+ one level, # the rest). */
@@ -123,7 +135,19 @@ export function matches(filter, topic) {
  * Returns { publish(topic, payload, { qos, retain }), subscribe(filter, (topic, payload, { retain }) => …), close(),
  * connected(), lastError(), downSince() }.
  */
-export function mqttClient({ host, port = 1883, username, password, clientId = `mqtt-${process.pid}`, keepalive = 30, will, onConnect, log = () => {}, maxQueue = 1000, backoff = [1, 2, 5, 10, 30, 60] }) {
+export function mqttClient({
+  host,
+  port = 1883,
+  username,
+  password,
+  clientId = `mqtt-${process.pid}`,
+  keepalive = 30,
+  will,
+  onConnect,
+  log = () => {},
+  maxQueue = 1000,
+  backoff = [1, 2, 5, 10, 30, 60],
+}) {
   let socket = null;
   let up = false;
   let closed = false;
@@ -140,11 +164,12 @@ export function mqttClient({ host, port = 1883, username, password, clientId = `
   const unacked = new Map();
   const subs = [];
 
-  const id = () => {
+  /** A packet id no unacknowledged message has. */
+  function newId() {
     do nextId = (nextId % 65535) + 1;
     while (unacked.has(nextId));
     return nextId;
-  };
+  }
 
   function enqueue(msg) {
     // A retained topic only needs its newest value: an older one still waiting is dropped
@@ -166,7 +191,7 @@ export function mqttClient({ host, port = 1883, username, password, clientId = `
 
   function send(msg) {
     if (msg.qos > 0) {
-      const pid = id();
+      const pid = newId();
       unacked.set(pid, msg);
       socket.write(publishPacket({ ...msg, id: pid }));
     } else socket.write(publishPacket(msg));
@@ -190,7 +215,9 @@ export function mqttClient({ host, port = 1883, username, password, clientId = `
       }
       for (const p of packets) onPacket(p, s);
     });
-    s.on('error', (error) => (lastError = error.code ?? error.message));
+    s.on('error', (error) => {
+      lastError = error.code ?? error.message;
+    });
     s.on('close', () => {
       if (socket !== s) return;
       const was = up;
@@ -245,11 +272,10 @@ export function mqttClient({ host, port = 1883, username, password, clientId = `
       if (m.qos === 1) s.write(packet(PUBACK << 4, u16(m.id)));
       for (const sub of subs) if (matches(sub.filter, m.topic)) sub.handler(m.topic, m.payload, { retain: m.retain });
     }
-    // SUBACK, PINGRESP: nothing to do (any packet counts as the broker being alive)
   }
 
   function subscribePacket(filters) {
-    return packet((SUBSCRIBE << 4) | 0x02, u16(id()), ...filters.flatMap((f) => [str(f), Buffer.from([1])]));
+    return packet((SUBSCRIBE << 4) | 0x02, u16(newId()), ...filters.flatMap((f) => [str(f), Buffer.from([1])]));
   }
 
   open();
@@ -257,8 +283,8 @@ export function mqttClient({ host, port = 1883, username, password, clientId = `
   return {
     /** Sends now when connected, else queues it. A payload that isn't a string or Buffer is sent as JSON. */
     publish(topic, payload, { qos = 0, retain = false } = {}) {
-      const body = Buffer.isBuffer(payload) ? payload : typeof payload === 'string' ? payload : JSON.stringify(payload);
-      const msg = { topic, payload: body, qos, retain };
+      const isText = Buffer.isBuffer(payload) || typeof payload === 'string';
+      const msg = { topic, payload: isText ? payload : JSON.stringify(payload), qos, retain };
       if (up) send(msg);
       else enqueue(msg);
     },
@@ -291,14 +317,24 @@ export function mqttClient({ host, port = 1883, username, password, clientId = `
 }
 
 /**
- * One login, then gone: the broker's CONNACK code (0 = accepted; REFUSED says the rest). Throws when the broker can't be
- * reached or doesn't answer within `timeout` ms. For checks (does this password work?).
+ * One login, then gone: the broker's CONNACK code (0 = accepted; REFUSED says the rest). Throws when the broker can't
+ * be reached or doesn't answer within `timeout` ms. For checks (does this password work?).
  */
-export function mqttProbe({ host, port = 1883, username, password, clientId = `probe-${process.pid}`, timeout = 10000 }) {
+export function mqttProbe({
+  host,
+  port = 1883,
+  username,
+  password,
+  clientId = `probe-${process.pid}`,
+  timeout = 10000,
+}) {
   return new Promise((done, fail) => {
     const s = tcp({ host, port });
     const feed = packetReader();
-    const timer = setTimeout(() => (s.destroy(), fail(new Error(`no answer from ${host}:${port} in ${timeout / 1000}s`))), timeout);
+    const timer = setTimeout(() => {
+      s.destroy();
+      fail(new Error(`no answer from ${host}:${port} in ${timeout / 1000}s`));
+    }, timeout);
     s.on('connect', () => s.write(connectPacket({ clientId, username, password, keepalive: 10 })));
     s.on('data', (chunk) => {
       for (const p of feed(chunk)) {
@@ -310,15 +346,18 @@ export function mqttProbe({ host, port = 1883, username, password, clientId = `p
         done(code);
       }
     });
-    s.on('error', (error) => (clearTimeout(timer), fail(new Error(`can't reach ${host}:${port} (${error.code ?? error.message})`))));
+    s.on('error', (error) => {
+      clearTimeout(timer);
+      fail(new Error(`can't reach ${host}:${port} (${error.code ?? error.message})`));
+    });
   });
 }
 
 /**
- * The broker as set on the page (or the environment), followed live: `set(conn)` with { host, port, username, password }
- * (null: none) makes a new client with `make(conn)` when it changed, and lets the old one go (`farewell(old)` first, so
- * the old broker doesn't keep saying Courierr is online). Returns { set, publish, connected, downSince, configured,
- * close }: publish() while there's no broker goes nowhere.
+ * The broker as set on the page (or the environment), followed live: `set(conn)` with { host, port, username,
+ * password } (null: none) makes a new client with `make(conn)` when it changed, and lets the old one go
+ * (`farewell(old)` first, so the old broker doesn't keep saying Courierr is online). Returns { set, publish, connected,
+ * downSince, configured, close }: publish() while there's no broker goes nowhere.
  */
 export function mqttLink({ make, farewell = () => {} }) {
   let client = null;
@@ -351,4 +390,11 @@ export function mqttLink({ make, farewell = () => {} }) {
 }
 
 /** A link to one client that never changes (the tests' fake broker). */
-export const fixedLink = (client) => ({ set: () => false, publish: (t, p, o) => client.publish(t, p, o), connected: () => !!client.connected?.(), downSince: () => client.downSince?.() ?? null, configured: () => true, close: async () => client.close?.() });
+export const fixedLink = (client) => ({
+  set: () => false,
+  publish: (t, p, o) => client.publish(t, p, o),
+  connected: () => !!client.connected?.(),
+  downSince: () => client.downSince?.() ?? null,
+  configured: () => true,
+  close: async () => client.close?.(),
+});

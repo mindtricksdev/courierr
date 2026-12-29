@@ -1,7 +1,7 @@
-// Seerr, polled (every 60 s) instead of owning its single webhook slot. Each poll reads
-// the requests changed lately (newest first), the requests still being processed, and the newest issues; it compares them
-// with what it saw before (kept in /config/seerr.json) and, for what changed, makes exactly the payload Seerr's webhook
-// would have sent (its default JSON template) and hands it to the same handler a webhook would use (seerr.mjs):
+// Seerr, polled (every 60 s) instead of owning its single webhook slot. Each poll reads the requests changed lately
+// (newest first), the requests still being processed, and the newest issues; it compares them with what it saw before
+// (kept in /config/seerr.json) and, for what changed, makes exactly the payload Seerr's webhook would have sent
+// (seerr/payload.mjs) and hands it to the same handler a webhook would use (seerr.mjs):
 //   a new request, approved by itself or auto-approved   MEDIA_AUTO_APPROVED (approved by someone else: MEDIA_APPROVED)
 //   a new request waiting for approval                   MEDIA_PENDING
 //   pending → approved                                   MEDIA_APPROVED
@@ -19,35 +19,56 @@
 // for 30 days after its last change, any other for 180, at most 1000.
 import { readFileSync } from 'node:fs';
 import { saveJson } from './files.mjs';
+import { payloads, REQUEST } from './seerr/payload.mjs';
 
-export const REQUEST = { PENDING: 1, APPROVED: 2, DECLINED: 3, FAILED: 4, COMPLETED: 5 };
-export const MEDIA = { 1: 'UNKNOWN', 2: 'PENDING', 3: 'PROCESSING', 4: 'PARTIALLY_AVAILABLE', 5: 'AVAILABLE', 6: 'BLOCKLISTED', 7: 'DELETED' };
-const ISSUE_TYPE = { 1: 'VIDEO', 2: 'AUDIO', 3: 'SUBTITLES', 4: 'OTHER' };
-const ISSUE_STATUS = { 1: 'OPEN', 2: 'RESOLVED' };
-const POSTER = 'https://image.tmdb.org/t/p/w600_and_h900_bestv2';
-// A request created this long before the last poll is still "new" (clocks, a slow poll)
+const AVAILABLE = 5;
+/** A request created this long before the last poll is still "new" (clocks, a slow poll). */
 const SLACK = 5 * 60000;
-// Followed requests in neither list asked per poll, in turn
+/** Followed requests in neither list asked per poll, in turn. */
 const SWEEP = 2;
-// How long seerr.json keeps a request after its last change: done with it, still open; and at most this many
+/** How long seerr.json keeps a request after its last change: done with it, still open; and at most this many. */
 const DONE_KEPT = 30 * 86400000;
 const OPEN_KEPT = 180 * 86400000;
 const MAX_KEPT = 1000;
+/** Pages of 20 read at most in one poll. */
 const PAGES = 5;
+const PER_PAGE = 20;
 
-/** Seerr's truncation of an overview: 500 characters, cut at a space, with an ellipsis. */
-export function truncate(text, length = 500) {
-  const s = String(text ?? '');
-  if (s.length <= length) return s;
-  const cut = s.slice(0, length - 1);
-  const at = cut.search(/\s\S*$/);
-  return `${at > 0 ? cut.slice(0, at) : cut}…`;
+/** What a new request is, by its status (approved: by itself, or by someone). */
+const NEW = {
+  [REQUEST.PENDING]: 'MEDIA_PENDING',
+  [REQUEST.DECLINED]: 'MEDIA_DECLINED',
+  [REQUEST.FAILED]: 'MEDIA_FAILED',
+};
+/** What a request's new status is. */
+const CHANGED = {
+  [REQUEST.APPROVED]: 'MEDIA_APPROVED',
+  [REQUEST.DECLINED]: 'MEDIA_DECLINED',
+  [REQUEST.FAILED]: 'MEDIA_FAILED',
+};
+
+const isAvailable = (r) => r.status === REQUEST.COMPLETED || r.media?.status === AVAILABLE;
+const isDone = (seen) => seen.available || [REQUEST.DECLINED, REQUEST.FAILED].includes(seen.status);
+const changedAt = (r) => Date.parse(r.updatedAt ?? r.createdAt) || 0;
+const byIdAscending = (a, b) => a.id - b.id;
+
+/**
+ * Whether someone else approved it, later. (An admin requesting for someone is auto-approved: modifiedBy is the admin,
+ * but the approval is the creation itself.)
+ */
+function isApprovedByOther({ modifiedBy, requestedBy, createdAt, updatedAt }) {
+  if (!modifiedBy || !requestedBy || modifiedBy.id === requestedBy.id) return false;
+  return Date.parse(updatedAt) - Date.parse(createdAt) > 60000;
 }
 
-const isAvailable = (r) => r.status === REQUEST.COMPLETED || r.media?.status === 5;
-
-/** { seerr (api.mjs), handle(payload), log, file, now }. Returns { poll(), lastOk(), state() }. */
+/**
+ * { seerr (api.mjs), handle(payload), log, file (seerr.json, or null), now }.
+ * Returns { poll(), lastOk(), state(), payloadFor(type, request) (check.mjs) }.
+ */
 export function seerrPoller({ seerr, handle, log, file = null, now = () => Date.now() }) {
+  const payload = payloads({ seerr });
+  // seerr.json, null before the first poll: { since (the last poll), cursor (the newest change seen), issue (the last
+  // one told), requests: id → { status, available, processing, at (its last change seen), asked (on its own, when) } }
   let state = null;
   try {
     if (file) state = JSON.parse(readFileSync(file, 'utf8'));
@@ -58,7 +79,6 @@ export function seerrPoller({ seerr, handle, log, file = null, now = () => Date.
   for (const seen of Object.values(state?.requests ?? {})) seen.at ??= now();
   let lastOk = 0;
   let running = null;
-  const titles = new Map();
 
   function save() {
     if (!file) return;
@@ -69,166 +89,154 @@ export function seerrPoller({ seerr, handle, log, file = null, now = () => Date.
     }
   }
 
-  /** subject, message, image of a movie or show, as Seerr's notifications word them (cached). */
-  async function about(mediaType, tmdbId) {
-    const key = `${mediaType}/${tmdbId}`;
-    if (!titles.has(key)) {
-      const m = await seerr.get(`/api/v1/${mediaType === 'tv' ? 'tv' : 'movie'}/${tmdbId}`).catch(() => null);
-      const name = mediaType === 'tv' ? m?.name : m?.title;
-      const date = mediaType === 'tv' ? m?.firstAirDate : m?.releaseDate;
-      if (!m) return { subject: '', message: '', image: '' };
-      titles.set(key, { subject: `${name ?? ''}${date ? ` (${date.slice(0, 4)})` : ''}`, message: truncate(m.overview ?? ''), image: m.posterPath ? `${POSTER}${m.posterPath}` : '' });
+  // ---- what it reads
+
+  /** All of a list ('request' or 'issue'), newest first, back to one that's old enough (`isPast`) or its end. */
+  async function newest(list, sort, isPast) {
+    const found = [];
+    for (let page = 0; page < PAGES; page++) {
+      const query = `take=${PER_PAGE}&skip=${page * PER_PAGE}&sort=${sort}&filter=all`;
+      const answer = await seerr.get(`/api/v1/${list}?${query}`);
+      const results = answer?.results ?? [];
+      found.push(...results);
+      if (results.length < PER_PAGE || results.some(isPast)) break;
     }
-    return titles.get(key);
+    return found;
   }
-
-  const kind = (mediaType) => (mediaType === 'tv' ? 'Series' : 'Movie');
-  const EVENT = { MEDIA_PENDING: (k) => `New ${k} Request`, MEDIA_AUTO_APPROVED: (k) => `${k} Request Automatically Approved`, MEDIA_APPROVED: (k) => `${k} Request Approved`, MEDIA_AVAILABLE: (k) => `${k} Request Now Available`, MEDIA_DECLINED: (k) => `${k} Request Declined`, MEDIA_FAILED: (k) => `${k} Request Failed` };
-
-  /** The payload Seerr's webhook sends for a request (its default template). */
-  async function requestPayload(type, r) {
-    const media = r.media ?? {};
-    const a = await about(media.mediaType ?? r.type, media.tmdbId);
-    return {
-      notification_type: type,
-      event: EVENT[type](kind(media.mediaType ?? r.type)),
-      subject: a.subject,
-      message: a.message,
-      image: a.image,
-      media: { media_type: media.mediaType ?? r.type, tmdbId: String(media.tmdbId ?? ''), tvdbId: String(media.tvdbId ?? ''), status: MEDIA[media.status] ?? 'UNKNOWN', status4k: MEDIA[media.status4k] ?? 'UNKNOWN' },
-      request: { request_id: String(r.id), requestedBy_email: r.requestedBy?.email ?? '', requestedBy_username: r.requestedBy?.displayName ?? r.requestedBy?.username ?? '', requestedBy_avatar: r.requestedBy?.avatar ?? '' },
-      issue: null,
-      comment: null,
-      extra: [],
-    };
-  }
-
-  async function issuePayload(issue) {
-    const media = issue.media ?? {};
-    const a = await about(media.mediaType, media.tmdbId);
-    return {
-      notification_type: 'ISSUE_CREATED',
-      event: `New ${titleWord(ISSUE_TYPE[issue.issueType] ?? 'OTHER')} Issue Reported`,
-      subject: a.subject,
-      message: issue.comments?.[0]?.message ?? '',
-      image: a.image,
-      media: { media_type: media.mediaType ?? '', tmdbId: String(media.tmdbId ?? ''), tvdbId: String(media.tvdbId ?? ''), status: MEDIA[media.status] ?? 'UNKNOWN', status4k: MEDIA[media.status4k] ?? 'UNKNOWN' },
-      request: null,
-      issue: { issue_id: String(issue.id), issue_type: ISSUE_TYPE[issue.issueType] ?? 'OTHER', issue_status: ISSUE_STATUS[issue.status] ?? 'OPEN', reportedBy_email: issue.createdBy?.email ?? '', reportedBy_username: issue.createdBy?.displayName ?? '', reportedBy_avatar: issue.createdBy?.avatar ?? '' },
-      comment: null,
-      extra: [],
-    };
-  }
-
-  async function tell(payload, update) {
-    // Saved first: a crash mid-way never tells it twice
-    update();
-    save();
-    try {
-      await handle(payload);
-    } catch (error) {
-      log(`seerr ${payload.notification_type}: failed: ${error.message}`);
-    }
-  }
-
-  const changedAt = (r) => Date.parse(r.updatedAt ?? r.createdAt) || 0;
-  const done = (seen) => seen.available || [REQUEST.DECLINED, REQUEST.FAILED].includes(seen.status);
 
   /**
    * The requests to look at: changed since the cursor (the newest change seen, paged back to it) and still being
    * processed; by id, and the processing ones' ids.
    */
-  async function requests(cursor) {
-    const byId = new Map();
-    for (let page = 0; page < PAGES; page++) {
-      const { results = [] } = (await seerr.get(`/api/v1/request?take=20&skip=${page * 20}&sort=modified&filter=all`)) ?? {};
-      for (const r of results) byId.set(r.id, r);
-      if (results.length < 20 || results.some((r) => changedAt(r) < cursor)) break;
-    }
-    const { results: open = [] } = (await seerr.get('/api/v1/request?take=100&skip=0&filter=processing')) ?? {};
-    for (const r of open) byId.set(r.id, r);
-    return { byId, processing: new Set(open.map((r) => r.id)) };
+  async function readRequests(cursor) {
+    const changed = await newest('request', 'modified', (r) => changedAt(r) < cursor);
+    const open = (await seerr.get('/api/v1/request?take=100&skip=0&filter=processing'))?.results ?? [];
+    return { byId: new Map([...changed, ...open].map((r) => [r.id, r])), processing: new Set(open.map((r) => r.id)) };
   }
 
-  /** The issues newer than the last one told (newest first, paged back to it). */
-  async function newIssues(last) {
-    const out = [];
-    for (let page = 0; page < PAGES; page++) {
-      const results = (await seerr.get(`/api/v1/issue?take=20&skip=${page * 20}&sort=added&filter=all`))?.results ?? [];
-      out.push(...results);
-      if (results.length < 20 || results.some((i) => i.id <= last)) break;
+  /**
+   * What it followed that's in neither list, asked on its own and added to `byId`: when it just left the processing
+   * list (available, failed?), else a few per poll in turn (deleted in Seerr, or only its media changed).
+   */
+  async function readOthers(byId) {
+    const others = Object.entries(state.requests).filter(([id, seen]) => !byId.has(Number(id)) && !isDone(seen));
+    const left = others.filter(([, seen]) => seen.processing);
+    const inTurn = others
+      .filter(([, seen]) => !seen.processing)
+      .sort(([, a], [, b]) => (a.asked ?? 0) - (b.asked ?? 0))
+      .slice(0, SWEEP);
+    for (const [id, seen] of [...left, ...inTurn]) {
+      seen.asked = now();
+      try {
+        byId.set(Number(id), await seerr.get(`/api/v1/request/${id}`));
+      } catch (error) {
+        if (error.status !== 404) throw error;
+        delete state.requests[id];
+        save();
+      }
     }
-    return out;
   }
 
-  /** seerr.json's window: a request done with kept 30 days after its last change, any other 180, at most 1000. */
+  // ---- what it tells
+
+  /** Hands it on. Saved first (`note()`: what was seen): a crash mid-way never tells it twice. */
+  async function tell(message, note) {
+    note();
+    save();
+    try {
+      await handle(message);
+    } catch (error) {
+      log(`seerr ${message.notification_type}: failed: ${error.message}`);
+    }
+  }
+
+  function noteRequest(id, seen) {
+    state.requests[id] = { ...state.requests[id], ...seen, at: now() };
+  }
+
+  /** A request since the last poll; one only noticed now (an old request changed) is noted, not told. */
+  async function tellNew(r, since) {
+    if (Date.parse(r.createdAt) < since) {
+      noteRequest(r.id, { status: r.status, available: isAvailable(r) });
+      save();
+      return;
+    }
+    const type = NEW[r.status] ?? (isApprovedByOther(r) ? 'MEDIA_APPROVED' : 'MEDIA_AUTO_APPROVED');
+    await tell(await payload.request(type, r), () => noteRequest(r.id, { status: r.status, available: false }));
+  }
+
+  async function tellChanged(r, before) {
+    const type = CHANGED[r.status];
+    const note = () => noteRequest(r.id, { status: r.status });
+    // Approved is only news for one that waited for it
+    const isNews = type && (type !== 'MEDIA_APPROVED' || before === REQUEST.PENDING);
+    if (isNews) {
+      await tell(await payload.request(type, r), note);
+      return;
+    }
+    note();
+    save();
+  }
+
+  async function tellRequest(r, since) {
+    const seen = state.requests[r.id];
+    if (!seen) await tellNew(r, since);
+    else if (seen.status !== r.status) await tellChanged(r, seen.status);
+    if (isAvailable(r) && !state.requests[r.id].available)
+      await tell(await payload.request('MEDIA_AVAILABLE', r), () =>
+        noteRequest(r.id, { available: true, status: r.status }),
+      );
+  }
+
+  /** An issue, with its first comment (the list doesn't have it). */
+  async function tellIssue(listed) {
+    const issue = await seerr.get(`/api/v1/issue/${listed.id}`).catch(() => listed);
+    await tell(await payload.issue(issue), () => {
+      state.issue = Math.max(state.issue, listed.id);
+    });
+  }
+
+  // ---- a poll
+
+  /** The very first one: what's there is noted, nothing told. */
+  function begin({ byId, processing, issues, cursor }) {
+    const note = (r) => ({ status: r.status, available: isAvailable(r), at: now(), processing: processing.has(r.id) });
+    state = {
+      since: now(),
+      cursor,
+      requests: Object.fromEntries([...byId.values()].map((r) => [r.id, note(r)])),
+      issue: Math.max(0, ...issues.map((i) => i.id)),
+    };
+    save();
+    const noted = `${byId.size} recent or open requests noted, nothing told from before`;
+    log(`seerr: polling every minute from now on (${noted})`);
+  }
+
+  /** Keeps seerr.json's window: a request done with for 30 days after its last change, any other 180, at most 1000. */
   function prune() {
     const t = now();
-    for (const [id, seen] of Object.entries(state.requests)) if (t - seen.at > (done(seen) ? DONE_KEPT : OPEN_KEPT)) delete state.requests[id];
-    const ids = Object.keys(state.requests);
-    if (ids.length > MAX_KEPT) for (const id of ids.sort((a, b) => state.requests[b].at - state.requests[a].at).slice(MAX_KEPT)) delete state.requests[id];
+    for (const [id, seen] of Object.entries(state.requests))
+      if (t - seen.at > (isDone(seen) ? DONE_KEPT : OPEN_KEPT)) delete state.requests[id];
+    const newestFirst = Object.keys(state.requests).sort((a, b) => state.requests[b].at - state.requests[a].at);
+    for (const id of newestFirst.slice(MAX_KEPT)) delete state.requests[id];
   }
 
   async function once() {
-    const first = !state;
+    const isFirst = !state;
     const since = (state?.since ?? now()) - SLACK;
-    const { byId, processing } = await requests((state?.cursor ?? state?.since ?? now()) - SLACK);
-    // What it followed that's in neither list: asked on its own when it just left the processing list (available,
-    // failed?), else a few per poll in turn (deleted in Seerr, or only its media changed)
-    if (state) {
-      const away = Object.entries(state.requests).filter(([id, seen]) => !byId.has(Number(id)) && !done(seen));
-      const left = away.filter(([, seen]) => seen.processing);
-      const turn = away.filter(([, seen]) => !seen.processing).sort(([, a], [, b]) => (a.asked ?? 0) - (b.asked ?? 0)).slice(0, SWEEP);
-      for (const [id, seen] of [...left, ...turn]) {
-        seen.asked = now();
-        try {
-          byId.set(Number(id), await seerr.get(`/api/v1/request/${id}`));
-        } catch (error) {
-          if (error.status === 404) {
-            delete state.requests[id];
-            save();
-          } else throw error;
-        }
-      }
-    }
-    const issues = await newIssues(state?.issue ?? Infinity);
+    const { byId, processing } = await readRequests((state?.cursor ?? state?.since ?? now()) - SLACK);
+    if (!isFirst) await readOthers(byId);
+    const lastIssue = state?.issue ?? Infinity;
+    const issues = await newest('issue', 'added', (i) => i.id <= lastIssue);
     const cursor = Math.max(state?.cursor ?? 0, ...[...byId.values()].map(changedAt));
-
-    if (first) {
-      state = { since: now(), cursor, requests: {}, issue: issues.reduce((m, i) => Math.max(m, i.id), 0) };
-      for (const r of byId.values()) state.requests[r.id] = { status: r.status, available: isAvailable(r), at: now(), processing: processing.has(r.id) };
-      save();
-      log(`seerr: polling every minute from now on (${byId.size} recent or open requests noted, nothing told from before)`);
+    if (isFirst) {
+      begin({ byId, processing, issues, cursor });
       return;
     }
 
-    for (const r of [...byId.values()].sort((a, b) => a.id - b.id)) {
-      const seen = state.requests[r.id];
-      const set = (patch) => () => (state.requests[r.id] = { ...(state.requests[r.id] ?? {}), ...patch, at: now() });
-      if (!seen) {
-        // Requested since the last poll; one only noticed now (an old request changed) is noted, not told
-        if (Date.parse(r.createdAt) < since) {
-          set({ status: r.status, available: isAvailable(r) })();
-          save();
-          continue;
-        }
-        // Approved by someone else, later (an admin requesting for someone is auto-approved: modifiedBy is the admin,
-        // but the approval is the creation itself)
-        const byOther = r.modifiedBy && r.requestedBy && r.modifiedBy.id !== r.requestedBy.id && Date.parse(r.updatedAt) - Date.parse(r.createdAt) > 60000;
-        const type = { [REQUEST.PENDING]: 'MEDIA_PENDING', [REQUEST.DECLINED]: 'MEDIA_DECLINED', [REQUEST.FAILED]: 'MEDIA_FAILED' }[r.status] ?? (byOther ? 'MEDIA_APPROVED' : 'MEDIA_AUTO_APPROVED');
-        await tell(await requestPayload(type, r), set({ status: r.status, available: false }));
-      } else if (seen.status !== r.status) {
-        const type = { [REQUEST.APPROVED]: 'MEDIA_APPROVED', [REQUEST.DECLINED]: 'MEDIA_DECLINED', [REQUEST.FAILED]: 'MEDIA_FAILED' }[r.status];
-        if (type && !(type === 'MEDIA_APPROVED' && seen.status !== REQUEST.PENDING)) await tell(await requestPayload(type, r), set({ status: r.status }));
-        else set({ status: r.status })(), save();
-      }
-      if (isAvailable(r) && !state.requests[r.id].available) await tell(await requestPayload('MEDIA_AVAILABLE', r), set({ available: true, status: r.status }));
-    }
+    for (const r of [...byId.values()].sort(byIdAscending)) await tellRequest(r, since);
+    for (const issue of issues.filter((i) => i.id > lastIssue).sort(byIdAscending)) await tellIssue(issue);
 
-    for (const i of issues.filter((x) => x.id > state.issue).sort((a, b) => a.id - b.id)) {
-      const full = await seerr.get(`/api/v1/issue/${i.id}`).catch(() => i);
-      await tell(await issuePayload(full), () => (state.issue = Math.max(state.issue, i.id)));
-    }
     // Which followed ones are processing now (one leaving that list is asked on its own next time)
     for (const [id, seen] of Object.entries(state.requests)) seen.processing = processing.has(Number(id));
     state.since = now();
@@ -239,17 +247,17 @@ export function seerrPoller({ seerr, handle, log, file = null, now = () => Date.
 
   return {
     poll() {
-      if (running) return running;
-      running = once()
-        .then(() => (lastOk = now()))
-        .finally(() => (running = null));
+      running ??= once()
+        .then(() => {
+          lastOk = now();
+        })
+        .finally(() => {
+          running = null;
+        });
       return running;
     },
     lastOk: () => lastOk,
     state: () => state,
-    /** The payload it would make for a request (check.mjs). */
-    payloadFor: requestPayload,
+    payloadFor: payload.request,
   };
 }
-
-const titleWord = (s) => s.charAt(0) + s.slice(1).toLowerCase();

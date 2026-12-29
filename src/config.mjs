@@ -4,7 +4,7 @@
 // are read from Seerr's own settings (services.mjs).
 import { readFileSync } from 'node:fs';
 import { fromUrl } from './downloadclient.mjs';
-import { trimSlash as trim } from './files.mjs';
+import { trimSlash } from './files.mjs';
 import { KEY_FILES } from './keys.mjs';
 import { JANITORR_LOGS } from './janitorr.mjs';
 
@@ -43,17 +43,11 @@ export const RETIRED = {
   JELLYFIN_PUBLIC_URL: 'COURIERR__GENERAL__JELLYFINPUBLICURL',
 };
 
-/** An http(s) address without its trailing slash; throws `what: …` for anything else. */
+/** An http(s) address without its trailing slash; throws, naming `what`, for anything else. */
 export function httpUrl(text, what) {
-  const v = trim(String(text ?? '').trim());
-  let u;
-  try {
-    u = new URL(v);
-  } catch {
-    throw new ConfigError(`${what} must be an http(s) address`);
-  }
-  if (!/^https?:$/.test(u.protocol)) throw new ConfigError(`${what} must be an http(s) address`);
-  return v;
+  const url = trimSlash(String(text ?? '').trim());
+  if (!/^https?:$/.test(URL.parse(url)?.protocol)) throw new ConfigError(`${what} must be an http(s) address`);
+  return url;
 }
 
 /** mqtt://user:pass@host:port → { url: 'mqtt://host:port', username, password } (mqtts isn't supported: plain TCP). */
@@ -66,26 +60,38 @@ export function parseMqttUrl(text, what = 'MQTT') {
   }
   if (u.protocol !== 'mqtt:') throw new ConfigError(`${what}: ${u.protocol} isn't supported, only mqtt://`);
   if (!u.hostname) throw new ConfigError(`${what}: no host`);
-  return { url: `mqtt://${u.host}`, username: decodeURIComponent(u.username), password: decodeURIComponent(u.password) };
+  return {
+    url: `mqtt://${u.host}`,
+    username: decodeURIComponent(u.username),
+    password: decodeURIComponent(u.password),
+  };
 }
 
 /** { url: 'mqtt://host:port', username, password } → what the MQTT client takes. */
 export const mqttTarget = (m) => {
   const u = new URL(m.url);
-  return { host: u.hostname.replace(/^\[|\]$/g, ''), port: Number(u.port || 1883), username: m.username ?? '', password: m.password ?? '' };
+  return {
+    host: u.hostname.replace(/^\[|\]$/g, ''),
+    port: Number(u.port || 1883),
+    username: m.username ?? '',
+    password: m.password ?? '',
+  };
 };
 
 /**
- * The environment's overrides, checked: { seerr: { url?, apiKey? }, bazarr: {…}, downloadClient?, mqtt?, general: {…} },
- * and `notes`: what the log should say (a retired or unknown name). Names are matched whatever their case, like the
- * *arr apps'. Throws a ConfigError for a value that's wrong.
+ * The environment's overrides, checked: { overrides: { seerr: { url?, apiKey? }, bazarr: {…}, downloadClient?, mqtt?,
+ * general: {…} }, notes: what the log should say (a retired or unknown name) }. Names are matched whatever their case,
+ * like the *arr apps'. Throws a ConfigError for a value that's wrong.
  */
 export function readOverrides(env = process.env) {
   const o = { seerr: {}, bazarr: {}, general: {} };
   const notes = [];
   for (const [rawName, raw] of Object.entries(env)) {
     const name = rawName.toUpperCase();
-    if (RETIRED[rawName] && raw) notes.push(`${rawName} isn't read any more: set it on the page (Settings → Connections) or as ${RETIRED[rawName]}`);
+    if (RETIRED[rawName] && raw)
+      notes.push(
+        `${rawName} isn't read any more: set it on the page (Settings → Connections) or as ${RETIRED[rawName]}`,
+      );
     if (!name.startsWith('COURIERR__')) continue;
     const def = ENV[name];
     if (!def) {

@@ -1,6 +1,7 @@
-// Courierr's entry point: the environment's overrides (config.mjs), the MQTT client for the broker set up (its last will
-// says it's gone, so the sensors show unavailable instead of old numbers), and a clean stop (what's in hand is finished
-// first; a deletion being checked is kept in /config and resumed at the next start, so a stop never waits 30 s for it).
+// Courierr's entry point: the environment's overrides (config.mjs), the MQTT client for the broker set up (its last
+// will says it's gone, so the sensors show unavailable instead of old numbers), and a clean stop (what's in hand is
+// finished first; a deletion being checked is kept in /config and resumed at the next start, so a stop never waits 30 s
+// for it).
 import { readConfig, ConfigError } from './config.mjs';
 import { mqttClient } from './mqtt.mjs';
 import { courierr } from './app.mjs';
@@ -17,7 +18,13 @@ try {
 }
 
 // MQTT is optional: without a broker, no sensors and no arr/notify (the page and the other connections still work)
-const mqttConnect = (opts) => mqttClient({ clientId: 'courierr', will: { topic: AVAILABILITY, payload: 'offline', qos: 1, retain: true }, log, ...opts });
+const mqttConnect = (opts) =>
+  mqttClient({
+    clientId: 'courierr',
+    will: { topic: AVAILABILITY, payload: 'offline', qos: 1, retain: true },
+    log,
+    ...opts,
+  });
 const app = courierr(cfg, { mqttConnect, log });
 await app.start();
 

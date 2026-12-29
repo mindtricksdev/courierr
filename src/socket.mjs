@@ -1,16 +1,31 @@
 // Jellyfin's socket (/socket), with the API key: one outgoing connection, nothing listens here. It subscribes to the
 // activity log (ActivityLogEntryStart), which Jellyfin allows an API key: each new entry (playback started and stopped,
 // failed logins, subtitles that failed to download) sends ActivityLogEntry, a signal without the entry itself
-// (activity.mjs reads it over REST). Library changes aren't sent to an API key (library.mjs polls). Jellyfin asks for a keep-alive (ForceKeepAlive: every half of its
-// timeout, KeepAlive is sent). Lost: reconnected with backoff (1 s … 60 s), and `onOpen` runs after each connection
-// (main.mjs reads what was missed meanwhile from the REST activity log, and the library again).
+// (activity.mjs reads it over REST). Library changes aren't sent to an API key (library.mjs polls). Jellyfin asks for a
+// keep-alive (ForceKeepAlive: every half of its timeout, KeepAlive is sent). Lost: reconnected with backoff (1 s …
+// 60 s), and `onOpen` runs after each connection (app.mjs reads what was missed meanwhile from the REST activity log,
+// and the library again).
 // Node's own WebSocket (Node 22+): no packages.
+import { jellyfinAuth } from './api.mjs';
+
+/** A connection that lasted this long starts the backoff over. */
+const LASTED = 60000;
 
 /**
- * { target() → { base, key }, log, onOpen(), onActivity() (a new entry: read it), onRefused() (the handshake failed: maybe a new key),
- *   backoff, WebSocketImpl }. Returns { start(), close(), connected(), status() }.
+ * { target() → { base, key }, log, onOpen(), onActivity() (a new entry: read it), onRefused() (the handshake failed:
+ * maybe a new key), backoff, WebSocketImpl }. Returns { start(), close(), connected(), status() }.
  */
-export function jellyfinSocket({ target, log, onOpen = () => {}, onActivity = () => {}, onRefused = () => {}, backoff = [1, 2, 5, 10, 30, 60], WebSocketImpl = globalThis.WebSocket, now = () => Date.now(), keepAliveFloor = 5 }) {
+export function jellyfinSocket({
+  target,
+  log,
+  onOpen = () => {},
+  onActivity = () => {},
+  onRefused = () => {},
+  backoff = [1, 2, 5, 10, 30, 60],
+  WebSocketImpl = globalThis.WebSocket,
+  now = () => Date.now(),
+  keepAliveFloor = 5,
+}) {
   let ws = null;
   let up = false;
   let closed = false;
@@ -34,7 +49,7 @@ export function jellyfinSocket({ target, log, onOpen = () => {}, onActivity = ()
     const url = `${t.base.replace(/^http/, 'ws')}/socket?deviceId=courierr`;
     let s;
     try {
-      s = new WebSocketImpl(url, { headers: { Authorization: `MediaBrowser Client="Courierr", Device="Courierr", DeviceId="courierr", Version="1", Token="${t.key}"` } });
+      s = new WebSocketImpl(url, { headers: { Authorization: jellyfinAuth(t.key) } });
     } catch (error) {
       lastError = error.message;
       return later();
@@ -74,21 +89,24 @@ export function jellyfinSocket({ target, log, onOpen = () => {}, onActivity = ()
           .catch((error) => log(`jellyfin: activity: ${error.message}`));
       }
     };
-    s.onerror = (e) => (lastError = e?.message || e?.error?.message || 'error');
+    s.onerror = (e) => {
+      lastError = e?.message || e?.error?.message || 'error';
+    };
     s.onclose = (e) => {
       if (ws !== s) return;
       ws = null;
       clearInterval(keepAlive);
-      const was = up;
+      const wasUp = up;
       up = false;
-      if (was) {
+      if (wasUp) {
         downSince = now();
         log(`jellyfin: socket closed (${e?.code ?? ''}${e?.reason ? ` ${e.reason}` : ''}), reconnecting`);
-        // A connection that lasted starts the backoff over
-        if (now() - openedAt > 60000) attempt = 0;
+        if (now() - openedAt > LASTED) attempt = 0;
       } else {
         // Never opened: refused (a new key in Seerr?) or unreachable
-        Promise.resolve().then(onRefused).catch(() => {});
+        Promise.resolve()
+          .then(onRefused)
+          .catch(() => {});
       }
       later();
     };
@@ -122,7 +140,11 @@ export function jellyfinSocket({ target, log, onOpen = () => {}, onActivity = ()
   return {
     start: connect,
     connected: () => up,
-    status: () => (up ? 'connected' : `not connected since ${new Date(downSince).toISOString()}${lastError ? ` (${lastError})` : ''}`),
+    status() {
+      if (up) return 'connected';
+      const why = lastError ? ` (${lastError})` : '';
+      return `not connected since ${new Date(downSince).toISOString()}${why}`;
+    },
     close() {
       closed = true;
       clearTimeout(retry);

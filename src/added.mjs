@@ -1,7 +1,8 @@
-// What's new in Jellyfin's library (items.mjs hands it over, from the Webhook plugin's ItemAdded payloads): "X was added to Jellyfin" ("New episode of X").
-// A copy in Janitorr's Leaving Soon libraries is only an event here (its message: leaving.mjs). Told once per thing: a new show once (not each season and episode
-// with it), a new season of a show once, a new episode alone each; a show arriving in Leaving Soon once per season
-// (Janitorr lists seasons). A better copy of a movie or an episode that was there already is only an event too.
+// What's new in Jellyfin's library (items.mjs hands it over, from the Webhook plugin's ItemAdded payloads): "X was
+// added to Jellyfin" ("New episode of X"). A copy in Janitorr's Leaving Soon libraries is only an event here (its
+// message: leaving.mjs). Told once per thing: a new show once (not each season and episode with it), a new season of a
+// show once, a new episode alone each; a show arriving in Leaving Soon once per season (Janitorr lists seasons). A
+// better copy of a movie or an episode that was there already is only an event too.
 import { watching, poster, eventItem, numbered } from './text.mjs';
 
 /** The items worth a message among those added (the rest came with them). */
@@ -24,50 +25,74 @@ export function heads(added) {
 }
 
 /**
- * { library, notify, event, log, requested (requested.mjs: tells what someone asked for itself), publicUrl(), changed() } →
- * announce(added records, { test }).
+ * { library, notify, event, log, requested (requested.mjs: tells what someone asked for itself), publicUrl(),
+ * changed() } → announce(added records, { test }), which resolves to what notify() gave for each one told.
  */
 export function announcer({ library, notify, event, log, requested = null, publicUrl = () => '', changed = () => {} }) {
+  /** The ids of those requested.mjs tells itself; none when it can't say. */
+  async function toldThere(added) {
+    try {
+      return (await requested?.arrived(added)) ?? new Set();
+    } catch (error) {
+      log(`requested: ${error.message}: told as any other`);
+      return new Set();
+    }
+  }
+
   return async function announce(added, { test = false } = {}) {
     const list = heads(added);
     if (!list.length) return [];
     const out = [];
     const ids = new Set(added.map((r) => r.id));
-    const theirs = (!test && (await requested?.arrived(added).catch((error) => void log(`requested: ${error.message}: told as any other`)))) || new Set();
+    const theirs = test ? new Set() : await toldThere(added);
     for (const it of list) {
-      const show = it.seriesId ? library.get(it.seriesId) : null;
-      // The overview and runtime came with the payload (Jellyfin's own, read when the item was told)
-      const full = { ...it, year: it.year ?? show?.year, overview: it.overview ?? '' };
-      log(`jellyfin: ${it.type} "${watching(it)}" added${it.leaving ? ' (a Leaving Soon copy)' : ''}`);
+      const what = `jellyfin: ${it.type} "${watching(it)}"`;
+      log(`${what} added${it.leaving ? ' (a Leaving Soon copy)' : ''}`);
       event('jellyfin', it.leaving ? 'leaving_soon' : 'item_added', { item: eventItem(it, { ids: true }) }, { test });
       if (theirs.has(it.id) || it.leaving) continue;
       if (!test && library.another(it, ids)) {
-        log(`jellyfin: ${it.type} "${watching(it)}": another copy of one that was there already: not told`);
+        log(`${what}: another copy of one that was there already: not told`);
         continue;
       }
-      out.push(await notify(available(full, show, publicUrl(), it.type === 'Episode' && it.seriesId ? await requested?.releasedText([it]) : ''), { test }));
+      const show = it.seriesId ? library.get(it.seriesId) : null;
+      const when = it.type === 'Episode' && it.seriesId ? await requested?.releasedText([it]) : '';
+      out.push(await notify(addedNote(it, { show, when, publicUrl: publicUrl() }), { test }));
     }
     if (!test && list.some((r) => !r.leaving)) changed();
     return out;
   };
 }
 
-/** when: when an episode was released, in words. */
-function available(it, show, publicUrl, when) {
-  const year = it.year ? ` (${it.year})` : '';
+/** "New episode of X", "X was added to Jellyfin". when: when an episode was released, in words. */
+function addedNote(it, { show, when, publicUrl }) {
+  const imdb = it.imdb ?? (it.type === 'Movie' ? undefined : show?.imdb);
   const overview = String(it.overview ?? '').trim();
-  let title;
-  let message;
-  if (it.type === 'Episode') {
-    title = `New episode of ${it.series}`;
-    const which = [it.season != null && it.episode != null && numbered(it), it.name && `"${it.name}"`].filter(Boolean).join(' ') || 'An episode';
-    message = [`${which} is ready to watch.${when ? ` ${when}` : ''}`, overview].filter(Boolean).join('\n');
-  } else {
-    title = `${it.type === 'Season' ? `${it.series} ${it.name.toLowerCase().startsWith('season') ? it.name.toLowerCase() : it.name}` : `${it.name}${year}`} was added to Jellyfin`;
-    message = overview || 'Ready to watch.';
+  const ready = it.type === 'Episode' ? `${episodeName(it)} is ready to watch.${when ? ` ${when}` : ''}` : '';
+  return {
+    title: it.type === 'Episode' ? `New episode of ${it.series}` : `${nameOf(it, show)} was added to Jellyfin`,
+    message: [ready, overview].filter(Boolean).join('\n') || 'Ready to watch.',
+    icon: 'mdi:plus-circle',
+    color: '#2196F3',
+    tag: 'jellyfin_added',
+    group: 'jellyfin',
+    channel: 'Media library',
+    image: poster(it, publicUrl),
+    ...(imdb ? { actions: [{ action: 'URI', title: 'View on IMDB', uri: `https://www.imdb.com/title/${imdb}` }] } : {}),
+  };
+}
+
+/** 'S1E8 "Its name"', with what's known of it. */
+function episodeName(it) {
+  const number = it.season != null && it.episode != null && numbered(it);
+  return [number, it.name && `"${it.name}"`].filter(Boolean).join(' ') || 'An episode';
+}
+
+/** "Harbor Lights season 2", "Harbor Lights Specials"; a movie or a show with its year. */
+function nameOf(it, show) {
+  if (it.type === 'Season') {
+    const name = it.name.toLowerCase();
+    return `${it.series} ${name.startsWith('season') ? name : it.name}`;
   }
-  const note = { title, message, icon: 'mdi:plus-circle', color: '#2196F3', tag: 'jellyfin_added', group: 'jellyfin', channel: 'Media library', image: poster(it, publicUrl) };
-  const imdb = it.imdb ?? (it.type !== 'Movie' ? show?.imdb : undefined);
-  if (imdb) note.actions = [{ action: 'URI', title: 'View on IMDB', uri: `https://www.imdb.com/title/${imdb}` }];
-  return note;
+  const year = it.year ?? show?.year;
+  return `${it.name}${year ? ` (${year})` : ''}`;
 }

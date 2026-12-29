@@ -170,10 +170,10 @@ digits, and no other \*arr app uses it. It looks and works like the \*arr apps: 
 - **Library**: every movie and show it cleaned up, the languages it removed and kept, the space it saved, and the
   Radarr or Sonarr it belongs to when you have more than one.
 - **Downloads**: every torrent in your client, and what Courierr decided about it.
-- **System → Status**: each app's health, each Radarr and Sonarr on its own row.
 - **Settings**: General (theme, sign-in, API key), Connections (your apps and download client), Features (the
   checkboxes), Notifications (where messages go, each with a **Test** button).
-- **System**: Status (health, versions, a newer release), Tasks (run a job now), Logs.
+- **System**: Status (each app's health, each Radarr and Sonarr on its own row, versions, a newer release), Tasks (run a
+  job now), Logs.
 
 ![Courierr's Library page in the light theme: for each movie and show, the audio and subtitle languages removed and kept, and the space saved](docs/library-light.png)
 
@@ -224,8 +224,7 @@ curl -H "X-Api-Key: $COURIERR_API_KEY" -X POST -H 'Content-Type: application/jso
 ```
 
 There's also `GET /api/v1/library`, `/downloads`, `/settings`, `/logs`, `/tasks`, `PUT /api/v1/settings`,
-`POST /api/v1/connections/test`, and
-`GET /ping` (no sign-in needed, for health checks).
+`POST /api/v1/connections/test`, and `GET /ping` (no sign-in needed, for health checks).
 
 ## Where messages go
 
@@ -384,9 +383,10 @@ automation:
 
 Each message is exactly the data of a Home Assistant notify action: a title, a message, and the companion app's
 options (poster, buttons, colour). A few extras ride along, which the companion app ignores: `logbook`, and for a
-request that became available (and each new episode of a requested show), `whatsapp_to` (the requester's Seerr email or name) and `whatsapp_message`, which ends with a link to the episode, season or movie in Jellyfin. They're
-there if you want to build more yourself, for example an automation that messages the person who asked through a
-WhatsApp integration.
+request that became available (and each new episode of a requested show), `whatsapp_to` (the requester's Seerr email or
+name) and `whatsapp_message`, which ends with a link to the episode, season or movie in Jellyfin. They're there if you
+want to build more yourself, for example an automation that messages the person who asked through a WhatsApp
+integration.
 
 Some examples (made-up titles):
 
@@ -461,8 +461,9 @@ user that owns your media. Files owned by someone else are skipped, not changed,
 ## What it keeps
 
 Courierr keeps small files in `/config`: its settings, where it is in Seerr's and Jellyfin's news, an index of your
-Jellyfin library, the deletions being checked (and when the last hour's removals happened, for the limit of 5), the files it has looked at, the recent activity, and its logs
-(`/config/logs/courierr.txt`, rotated at 1 MB). Keep `/config` on a volume, so nothing is missed across restarts.
+Jellyfin library, the deletions being checked (and when the last hour's removals happened, for the limit of 5), the
+files it has looked at, the recent activity, and its logs (`/config/logs/courierr.txt`, rotated at 1 MB). Keep `/config`
+on a volume, so nothing is missed across restarts.
 
 ## Health checks
 
@@ -474,10 +475,10 @@ Jellyfin library, the deletions being checked (and when the last hour's removals
 To try things without changing anything:
 
 ```sh
-docker exec courierr node src/check.mjs status                # its status
-docker exec courierr node src/check.mjs services              # can it reach every Radarr, Sonarr, Jellyfin?
-docker exec courierr node src/check.mjs deletion <jellyfin id> # what deleting that item would do
-docker exec courierr node src/check.mjs tracks <file>          # which languages that file would keep
+docker exec courierr node src/check.mjs status                  # its status
+docker exec courierr node src/check.mjs services                # can it reach every Radarr, Sonarr, Jellyfin?
+docker exec courierr node src/check.mjs deletion <jellyfin id>  # what deleting that item would do
+docker exec courierr node src/check.mjs tracks <file>           # which languages that file would keep
 ```
 
 ## Works well with
@@ -487,9 +488,10 @@ Courierr leaves each app its own job:
 - **[Seerr](https://github.com/seerr-team/seerr)** (the successor of Jellyseerr and Overseerr): Courierr reads its
   requests and its settings.
 - **[Janitorr](https://github.com/Schaka/janitorr)** deletes what nobody watches. Courierr understands its Leaving Soon
-  copies, tells you what's leaving soon, reminds whoever requested it to play it (WhatsApp), and says when Janitorr removed something.
-- **[Bazarr](https://www.bazarr.media)** downloads subtitles. Courierr uses its language profiles for the languages files keep
-  and for Jellyfin's subtitles.
+  copies, tells you what's leaving soon, reminds whoever requested it to play it (WhatsApp), and says when Janitorr
+  removed something.
+- **[Bazarr](https://www.bazarr.media)** downloads subtitles. Courierr uses its language profiles for the languages
+  files keep and for Jellyfin's subtitles.
 - **[Unpackerr](https://github.com/Unpackerr/unpackerr)** and **[Recyclarr](https://github.com/recyclarr/recyclarr)**
   are good neighbours. They solve other problems, and Courierr doesn't replace them.
 
@@ -529,8 +531,14 @@ default, non-4K one.
 ## Development
 
 ```sh
-node --test      # fake Seerr, Radarr, Sonarr, Jellyfin, Bazarr, Transmission, qBittorrent and an MQTT broker
+node --test                          # fake Seerr, Radarr, Sonarr, Jellyfin, Bazarr, Transmission, qBittorrent and MQTT
+npx prettier@3.10.3 --write .        # the code's format (CI checks it)
+node docs/screenshots/demo.mjs 8499  # the page with made-up data, on http://127.0.0.1:8499
 ```
+
+`src/app.mjs` puts everything together, and `src/jobs.mjs` starts and stops each feature's job. Each job is a file in
+`src/` (`tracks.mjs`, `downloads.mjs`, `deletion.mjs`, …), with its parts in the folder of the same name: `rules.mjs`
+decides, `words.mjs` says it. The page is plain JavaScript in `src/ui`, one file per page in `pages/`.
 
 To release, set the version in `package.json`, add its section to [CHANGELOG.md](CHANGELOG.md), then push a matching
 tag (`git tag v1.2.3 && git push --tags`). CI builds the image for amd64 and arm64 and pushes it to

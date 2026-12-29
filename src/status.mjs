@@ -32,9 +32,9 @@ export function statusFile({ file, parts, log = () => {}, now = () => Date.now()
   }
   function write() {
     const b = body();
-    const now_ = b.problems.join('; ');
-    if (now_ !== said) log(now_ ? `status: ${now_}` : 'status: ok');
-    said = now_;
+    const problems = b.problems.join('; ');
+    if (problems !== said) log(`status: ${problems || 'ok'}`);
+    said = problems;
     try {
       saveJson(file, b, { pretty: true });
     } catch (error) {

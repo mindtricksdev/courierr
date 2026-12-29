@@ -3,6 +3,23 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.12.2] - 2026-12-29
+
+### Security
+- With **Authentication Required** set to **Disabled for Local Addresses**, a visitor who hadn't signed in could make a new
+  API key: they never saw it, but the old one stopped working. It takes a signed-in administrator now.
+
+### Fixed
+- The **Enable** box of a notification connection can be ticked and unticked again.
+- The sign-in form isn't cleared every few seconds after signing out, or once a session ended.
+- "Kept in Radarr/Sonarr" is only said when it was: not after an error.
+- The setup keeps the links typed in its second step when you go back to the first.
+- "You have unsaved changes" isn't asked any more on another page, after leaving a form with the browser's Back.
+- A file still seeding keeps waiting when the download client doesn't answer just as something new is imported.
+
+### Changed
+- The whole code was reorganised into smaller files, with one format that CI checks. Nothing else works differently.
+
 ## [3.12.1] - 2026-12-27
 
 ### Fixed
