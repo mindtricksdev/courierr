@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { saveJson } from './files.mjs';
 import { matchKeys } from './library/item.mjs';
 import { REQUEST } from './seerr/payload.mjs';
-import { duration, listed, person, withLink, poster } from './text.mjs';
+import { ago, duration, listed, person, withLink, poster } from './text.mjs';
 
 /** Janitorr's own default, 14 days ahead. */
 const AHEAD = duration(14 * 86400);
@@ -77,8 +77,8 @@ export function leavingSoon({
   }
 
   /**
-   * Who asked for it: { to (their email or name in Seerr), name (as messages say it), user (their Jellyfin id) }, or
-   * null.
+   * Who asked for it: { to (their email or name in Seerr), name (as messages say it), user (their Jellyfin id), at
+   * (when, ms) }, or null.
    */
   async function asker({ it, show }) {
     const tmdb = (show ?? it).tmdb;
@@ -91,7 +91,13 @@ export function leavingSoon({
     if (!request) return null;
     const by = (await seerr.get(`/api/v1/request/${request.id}`))?.requestedBy ?? {};
     const to = by.email || by.displayName || by.username;
-    return to ? { to, name: person(by.displayName || by.username || to), user: by.jellyfinUserId ?? null } : null;
+    if (!to) return null;
+    return {
+      to,
+      name: person(by.displayName || by.username || to),
+      user: by.jellyfinUserId ?? null,
+      at: Date.parse(request.createdAt),
+    };
   }
 
   /** The season's episodes in the library, in order (not those a plugin lists as missing: they have no path). */
@@ -127,17 +133,19 @@ export function leavingSoon({
   /** The WhatsApp text for whoever asked for these. */
   function reminder(list) {
     if (list.length === 1) {
-      const [{ title, it, where }] = list;
+      const [{ title, it, asked, where }] = list;
       const text = [
         `${title} will be removed in about ${AHEAD} because nobody has watched it lately.`,
+        asked && `You requested it ${asked}.`,
         where && `${capital(where)}.`,
         'Play it before then to keep it, or request it again later.',
       ];
       return withLink(text.filter(Boolean).join(' '), it, jellyfinUrl());
     }
-    const lines = list.map(({ title, it, where }) =>
-      withLink(`• ${title}${where ? ` (${where})` : ''}`, it, jellyfinUrl()),
-    );
+    const lines = list.map(({ title, it, asked, where }) => {
+      const about = [asked && `requested ${asked}`, where].filter(Boolean).join(', ');
+      return withLink(`• ${title}${about ? ` (${about})` : ''}`, it, jellyfinUrl());
+    });
     return [
       `These will be removed in about ${AHEAD} because nobody has watched them lately:`,
       ...lines,
@@ -161,7 +169,7 @@ export function leavingSoon({
       }
       const key = who ? `${who.to} ${far.done}` : '';
       if (!groups.has(key)) groups.set(key, { who, done: far.done, mine: [] });
-      groups.get(key).mine.push({ ...x, where: far.where });
+      groups.get(key).mine.push({ ...x, where: far.where, asked: who?.at ? ago((now() - who.at) / 1000) : '' });
     }
     return [...groups.values()];
   }
@@ -170,10 +178,14 @@ export function leavingSoon({
   function leavingNote({ who, done, mine }) {
     const one = mine.length === 1 ? mine[0] : null;
     const them = one ? 'it' : 'them';
+    // Asked for at different times: each title says its own
+    const isSameTime = mine.every((x) => x.asked === mine[0].asked);
+    const titles = mine.map((x) => (isSameTime || !x.asked ? x.title : `${x.title} (requested ${x.asked})`));
+    const requested = ['Requested', isSameTime && mine[0].asked, `by ${who?.name}`].filter(Boolean).join(' ');
     const message = [
-      !one && `${listed(mine.map((x) => x.title))}.`,
+      !one && `${listed(titles)}.`,
       `Deleted in about ${AHEAD} unless someone watches ${them}.`,
-      who && `Requested by ${who.name}, who ${done ? `has watched ${them}` : 'gets a WhatsApp reminder'}.`,
+      who && `${requested}, who ${done ? `has watched ${them}` : 'gets a WhatsApp reminder'}.`,
     ];
     return {
       title: one ? `${one.title} is leaving soon` : `${mine.length} titles are leaving soon`,

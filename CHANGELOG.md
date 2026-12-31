@@ -3,6 +3,12 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.14.0] - 2026-12-31
+
+### Added
+- "… is leaving soon" says when it was requested: "Requested 4 months ago by Ana, who has watched it." Several titles
+  requested at different times each say their own. The WhatsApp text says it too: "You requested it 4 months ago."
+
 ## [3.13.0] - 2026-12-29
 
 ### Security
@@ -445,6 +451,9 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.14.0]: https://github.com/mindtricksdev/courierr/compare/v3.13.0...v3.14.0
+[3.13.0]: https://github.com/mindtricksdev/courierr/compare/v3.12.2...v3.13.0
+[3.12.2]: https://github.com/mindtricksdev/courierr/compare/v3.12.1...v3.12.2
 [3.12.1]: https://github.com/mindtricksdev/courierr/compare/v3.12.0...v3.12.1
 [3.12.0]: https://github.com/mindtricksdev/courierr/compare/v3.11.1...v3.12.0
 [3.11.1]: https://github.com/mindtricksdev/courierr/compare/v3.11.0...v3.11.1

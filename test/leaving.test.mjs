@@ -33,10 +33,21 @@ const showLeaving = [
   jf.episode('ls-e1', copperLs, 1, 1, 'Part 1', { path: `${LS}/Season 01/x.mkv` }),
 ];
 
-/** movie, tv: who asked for the movie and for season 1 (their number in PEOPLE). */
-async function world({ movie = 1, tv = 1, clock = { at: noon() }, dataDir, items = [comet, ...show] } = {}) {
+/** movie, tv: who asked for the movie and for season 1 (their number in PEOPLE); days: how long ago, for each. */
+async function world({
+  movie = 1,
+  tv = 1,
+  days = { movie: 122, tv: 122 },
+  clock = { at: noon() },
+  dataDir,
+  items = [comet, ...show],
+} = {}) {
   const w = { clock, down: false };
-  const asked = (id, by, more = {}) => ({ mediaInfo: { requests: by ? [{ id, status: 5, ...more }] : [] } });
+  const start = clock.at;
+  const asked = (id, by, ago, more = {}) => {
+    const createdAt = ago && new Date(start - ago * 86400000).toISOString();
+    return { mediaInfo: { requests: by ? [{ id, status: 5, createdAt, ...more }] : [] } };
+  };
   w.t = await setup({
     now: () => clock.at,
     dataDir,
@@ -45,8 +56,8 @@ async function world({ movie = 1, tv = 1, clock = { at: noon() }, dataDir, items
       const p = path.split('?')[0];
       if (p === '/api/v1/request' || p === '/api/v1/issue') return [200, { results: [] }];
       if (w.down) return [500, {}];
-      if (p === '/api/v1/movie/700301') return [200, asked(11, movie)];
-      if (p === '/api/v1/tv/800201') return [200, asked(12, tv, { seasons: [{ seasonNumber: 1 }] })];
+      if (p === '/api/v1/movie/700301') return [200, asked(11, movie, days.movie)];
+      if (p === '/api/v1/tv/800201') return [200, asked(12, tv, days.tv, { seasons: [{ seasonNumber: 1 }] })];
       if (p === '/api/v1/request/11') return [200, { requestedBy: PEOPLE[movie] }];
       if (p === '/api/v1/request/12') return [200, { requestedBy: PEOPLE[tv] }];
     },
@@ -83,13 +94,13 @@ run('a movie: told once, and whoever asked for it is reminded', {}, async (w) =>
     [n.title, n.message],
     [
       'Glass Comet is leaving soon',
-      'Deleted in about 2 weeks unless someone watches it. Requested by Ana, who gets a WhatsApp reminder.',
+      'Deleted in about 2 weeks unless someone watches it. Requested 4 months ago by Ana, who gets a WhatsApp reminder.',
     ],
   );
   assert.equal(n.whatsapp_to, 'ana@example.com');
   assert.equal(
     n.whatsapp_message,
-    `Glass Comet will be removed in about 2 weeks because nobody has watched it lately. Play it before then to keep it, or request it again later.${at('m-comet')}`,
+    `Glass Comet will be removed in about 2 weeks because nobody has watched it lately. You requested it 4 months ago. Play it before then to keep it, or request it again later.${at('m-comet')}`,
   );
 });
 
@@ -102,11 +113,48 @@ run('several of one person: one message, with how far they are', {}, async (w) =
   assert.equal(n.title, '2 titles are leaving soon');
   const lines = n.whatsapp_message.split('\n');
   assert.equal(lines[0], 'These will be removed in about 2 weeks because nobody has watched them lately:');
-  assert.ok(lines.includes('• Glass Comet'));
-  assert.ok(lines.includes("• Copper Lane season 1 (you're on episode 3 of 4)"));
+  assert.ok(lines.includes('• Glass Comet (requested 4 months ago)'));
+  assert.ok(lines.includes("• Copper Lane season 1 (requested 4 months ago, you're on episode 3 of 4)"));
   assert.ok(lines.includes(at('s1').trim()));
   assert.equal(lines.at(-1), 'Play them before then to keep them, or request them again later.');
 });
+
+const TOGETHER = 'Deleted in about 2 weeks unless someone watches them.';
+for (const [when, days, message] of [
+  [
+    'at the same time: said once',
+    { movie: 122, tv: 120 },
+    `Glass Comet and Copper Lane season 1. ${TOGETHER} Requested 4 months ago by Ana, who gets a WhatsApp reminder.`,
+  ],
+  [
+    'at different times: each its own',
+    { movie: 122, tv: 21 },
+    `Glass Comet (requested 4 months ago) and Copper Lane season 1 (requested 3 weeks ago). ${TOGETHER} Requested by Ana, who gets a WhatsApp reminder.`,
+  ],
+  [
+    'when is only known for one',
+    { movie: 122 },
+    `Glass Comet (requested 4 months ago) and Copper Lane season 1. ${TOGETHER} Requested by Ana, who gets a WhatsApp reminder.`,
+  ],
+  [
+    "when isn't known",
+    {},
+    `Glass Comet and Copper Lane season 1. ${TOGETHER} Requested by Ana, who gets a WhatsApp reminder.`,
+  ],
+])
+  run(`several asked for ${when}`, { days }, async (w) => {
+    await w.leave(cometLeaving, ...showLeaving);
+    await w.check(6);
+    assert.deepEqual(
+      w.told().map((n) => n.message),
+      [message],
+    );
+    // The WhatsApp text says it beside each, as far as it's known
+    const [first, , second] = w.told()[0].whatsapp_message.split('\n').slice(1);
+    const known = (ago) => (ago ? /^• .+ \(requested \d (months|weeks) ago\)$/ : /^• [^(]+$/);
+    assert.match(first, known(days.movie));
+    assert.match(second, known(days.tv));
+  });
 
 run('two people: each only what they asked for', { tv: 2 }, async (w) => {
   await w.leave(cometLeaving, ...showLeaving);
@@ -135,7 +183,7 @@ run('who watched it all, and what nobody asked for: the phones only', { movie: n
     [
       [
         'Copper Lane season 1 is leaving soon',
-        'Deleted in about 2 weeks unless someone watches it. Requested by Ana, who has watched it.',
+        'Deleted in about 2 weeks unless someone watches it. Requested 4 months ago by Ana, who has watched it.',
         undefined,
       ],
       ['Glass Comet is leaving soon', 'Deleted in about 2 weeks unless someone watches it.', undefined],
@@ -155,7 +203,10 @@ run('stopped mid-episode: that one', {}, async (w) => {
   w.t.jellyfin.watched['u-ana'] = { e1: { Played: true }, e2: { PlaybackPositionTicks: 5 } };
   await w.leave(...showLeaving);
   await w.check(6);
-  assert.match(w.told()[0].whatsapp_message, /lately\. You're on episode 2 of 4\. Play it/);
+  assert.match(
+    w.told()[0].whatsapp_message,
+    /lately\. You requested it 4 months ago\. You're on episode 2 of 4\. Play it/,
+  );
 });
 
 run('at night it waits for the morning', { clock: { at: new Date().setHours(23, 0, 0, 0) } }, async (w) => {
