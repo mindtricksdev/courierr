@@ -3,6 +3,14 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.15.0] - 2026-12-31
+
+### Changed
+- How long until Janitorr deletes something comes from Janitorr's own `leaving-soon`, not from its default: set it to
+  30 days and the messages say "is leaving in 4 weeks". When there's no certain day, they say "is leaving soon".
+- To say when, Courierr reads Janitorr's `application.yml`: mount Janitorr's whole folder (`./janitorr:/janitorr:ro`)
+  instead of only its logs. With only the logs, everything else works as before.
+
 ## [3.14.0] - 2026-12-31
 
 ### Added
@@ -456,6 +464,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.15.0]: https://github.com/mindtricksdev/courierr/compare/v3.14.0...v3.15.0
 [3.14.0]: https://github.com/mindtricksdev/courierr/compare/v3.13.0...v3.14.0
 [3.13.0]: https://github.com/mindtricksdev/courierr/compare/v3.12.2...v3.13.0
 [3.12.2]: https://github.com/mindtricksdev/courierr/compare/v3.12.1...v3.12.2

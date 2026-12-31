@@ -14,7 +14,7 @@ import { services } from './services.mjs';
 import { jellyfinSocket } from './socket.mjs';
 import { bazarrApi } from './bazarr.mjs';
 import { clientFor } from './downloadclient.mjs';
-import { janitorrLog } from './janitorr.mjs';
+import { janitorrAhead, janitorrLog } from './janitorr.mjs';
 import { mqttLink, fixedLink } from './mqtt.mjs';
 // What it does with what happens there
 import { libraryIndex } from './library.mjs';
@@ -211,6 +211,7 @@ export function courierr(
     notify,
     log,
     jellyfinUrl: jellyfinPublic,
+    ahead: janitorrAhead(cfg.janitorrSettings, log),
     file: file('leaving.json'),
     now,
   });

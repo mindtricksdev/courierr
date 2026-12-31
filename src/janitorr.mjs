@@ -1,9 +1,15 @@
-// What Janitorr says it removed, from its own log (its logs folder mounted read-only at /janitorr): the sure way to
-// know a deletion was its doing. Its Leaving Soon copies say it too (library.mjs), but shows without season folders
-// never get one. Without the mount, only the copies tell. Read when something is deleted, never written.
+// What Janitorr's own folder says (mounted read-only at /janitorr): what it removed, from its log, and how long before
+// a deletion it puts it in Leaving Soon, from its settings. Read when it's needed, never written.
+//
+// Its log is the sure way to know a deletion was its doing. Its Leaving Soon copies say it too (library.mjs), but shows
+// without season folders never get one. Without the mount, only the copies tell.
 import { readFileSync } from 'node:fs';
 
-export const JANITORR_LOGS = ['/janitorr/janitorr.log', '/janitorr/logs/janitorr.log'];
+// Its whole folder is mounted, in one of its usual layouts. Its logs folder alone, as before 3.15, has no settings
+export const JANITORR_LOGS = ['janitorr.log', 'logs/janitorr.log', 'data/logs/janitorr.log'].map(
+  (f) => `/janitorr/${f}`,
+);
+export const JANITORR_SETTINGS = ['application.yml', 'config/application.yml'].map((f) => `/janitorr/${f}`);
 // Jellyfin can notice a deletion only at its next library scan
 const LATELY = 24 * 3600000;
 
@@ -65,3 +71,56 @@ export function janitorrLog(files = JANITORR_LOGS, now = () => Date.now()) {
     episode: (path, n, e) => !!show(path)?.get(n)?.has(e),
   };
 }
+
+/**
+ * The settings right under `application:`, their names as Spring compares them (leaving-soon and leavingSoon are both
+ * leavingsoon); null: there's no such section.
+ */
+function applicationSettings(text) {
+  const lines = String(text)
+    .split(/\r?\n/)
+    .filter((line) => /^\s*[^\s#]/.test(line));
+  const start = lines.findIndex((line) => /^application:\s*(#.*)?$/.test(line));
+  if (start < 0) return null;
+  const length = lines.slice(start + 1).findIndex((line) => /^\S/.test(line));
+  const mine = lines.slice(start + 1, length < 0 ? undefined : start + 1 + length);
+  const indent = mine[0]?.match(/^\s+/)[0];
+  const found = {};
+  for (const line of mine) {
+    const m = line.match(/^(\s+)([\w-]+):\s*(?:"([^"]*)"|'([^']*)'|([^#]*?))\s*(#.*)?$/);
+    if (m?.[1] === indent) found[m[2].replace(/[-_]/g, '').toLowerCase()] = m[3] ?? m[4] ?? m[5];
+  }
+  return found;
+}
+
+/** Whole days in a duration as Spring reads it, "14d", "336h", "P14D" or "PT336H"; null: written in another way. */
+function wholeDays(duration) {
+  const m = duration.match(/^\+?(?:(\d+)d|(\d+)h|P(\d+)D|PT(\d+)H)$/i);
+  return m && Number(m[1] ?? m[3] ?? Math.floor((m[2] ?? m[4]) / 24));
+}
+
+/**
+ * How long before its deletion Janitorr puts something in Leaving Soon (ms), from the text of its application.yml: its
+ * `leaving-soon`, 14 days when it isn't there. null when that isn't sure: with a threshold offset it also shows what's
+ * only deleted once the disk is fuller, on no known day.
+ */
+export function leavingAhead(text) {
+  const own = applicationSettings(text);
+  if (!own || Number(own.leavingsoonthresholdoffsetpercent ?? 0) !== 0) return null;
+  const days = wholeDays(own.leavingsoon ?? '14d');
+  return days ? days * 86400000 : null;
+}
+
+/** () → leavingAhead() of its settings as they are now; null: not mounted, or not to be read (said in the log). */
+export const janitorrAhead =
+  (files = JANITORR_SETTINGS, log = () => {}) =>
+  () => {
+    for (const file of files) {
+      try {
+        return leavingAhead(readFileSync(file, 'utf8'));
+      } catch (error) {
+        if (error.code !== 'ENOENT') log(`leaving soon: ${file} can't be read (${error.code})`);
+      }
+    }
+    return null;
+  };

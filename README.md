@@ -60,7 +60,7 @@ services:
       - ./seerr/config:/seerr:ro       # Seerr's config folder: its API key, no typing
       - ./bazarr/config:/bazarr:ro     # Bazarr's config folder (config.yaml): its API key, no typing
       - ./radarr/config:/radarr:ro     # Radarr's config folder (radarr.db): your download client and its login
-      - ./janitorr/logs:/janitorr:ro   # Janitorr's logs folder: says when it was Janitorr that removed something
+      - ./janitorr:/janitorr:ro        # Janitorr's folder: its log and settings, what it removed and when it will
       - /path/to/media:/data           # your library and downloads, at the same path Radarr and Sonarr use
     restart: unless-stopped
 ```
@@ -82,8 +82,9 @@ found and type what's missing:
 ![The first start's setup: Seerr, Bazarr, qBittorrent and an MQTT broker found on the network, only Seerr's API key and qBittorrent's login asked for, and a Looks good button](docs/setup-dark.png)
 
 The other mounts are optional too: without `/bazarr` you type Bazarr's API key, without `/radarr` the download client's
-password, without `/janitorr` a show without season folders that Janitorr removed only "was deleted", and without
-`/data` the jobs that change files can't run. No Radarr? Mount Sonarr's folder at `/sonarr`.
+password, and without `/data` the jobs that change files can't run. Without `/janitorr` the messages can't say in how
+long something leaves, only "is leaving soon", and a show without season folders that Janitorr removed only "was
+deleted". No Radarr? Mount Sonarr's folder at `/sonarr`.
 
 ## How it fits
 
@@ -409,7 +410,7 @@ Some examples (made-up titles):
 | A request failed | **The request for The Glass Orchard (2024) failed**<br>Radarr didn't take it. Request it again, or check Radarr. | Red | `seerr/failed` |
 | An issue was reported | **Ana reported an audio problem with The Glass Orchard (2024)**<br>"No sound in the last scene" | The text is the reporter's comment | `seerr/issue` |
 | Something new in Jellyfin | **The Glass Orchard (2024) was added to Jellyfin**<br>*its overview*<br><br>**New episode of Harbor Lights**<br>S2E3 "The Tide" is ready to watch. Released 2 days ago. | The poster from Jellyfin, a "View on IMDB" button. A new show once, not once per season and episode | `jellyfin/item_added` |
-| Janitorr put it in Leaving Soon | **Harbor Lights season 2 is leaving in 2 weeks**<br>It stays if someone watches it. Requested 4 months ago by Ana, who gets a WhatsApp reminder. | The 2 weeks are Janitorr's own default (`leaving-soon: 14d`). Once per movie or show season, between 10:00 and 21:00; what comes together is one message. WhatsApp-ready text for whoever requested it, unless they've watched it all (then: "Requested 4 months ago by Ana, who watched it 3 months ago."); sending it takes your own automation (`whatsapp_to`, above): "Harbor Lights season 2 will be removed in about 2 weeks because nobody has watched it lately. You requested it 4 months ago. You're on episode 4 of 10. Play it before then to keep it, or request it again later." Janitorr does this for shows only when Sonarr keeps them in season folders | `jellyfin/leaving_soon` |
+| Janitorr put it in Leaving Soon | **Harbor Lights season 2 is leaving in 2 weeks**<br>It stays if someone watches it. Requested 4 months ago by Ana, who gets a WhatsApp reminder. | The 2 weeks are Janitorr's own `leaving-soon`, read from its `application.yml` (`/janitorr` mounted). "Is leaving soon" when there's no certain day: its settings aren't there, or `leaving-soon-threshold-offset-percent` is set. Once per movie or show season, between 10:00 and 21:00; what comes together is one message. WhatsApp-ready text for whoever requested it, unless they've watched it all (then: "Requested 4 months ago by Ana, who watched it 3 months ago."); sending it takes your own automation (`whatsapp_to`, above): "Harbor Lights season 2 will be removed in about 2 weeks because nobody has watched it lately. You requested it 4 months ago. You're on episode 4 of 10. Play it before then to keep it, or request it again later." Janitorr does this for shows only when Sonarr keeps them in season folders | `jellyfin/leaving_soon` |
 | Someone plays something | **sam is watching Harbor Lights S02E03**<br>"The Tide" on Living Room TV.<br><br>**sam resumed …** / **sam finished …** | Low importance, the poster; one notification per user (the newest replaces the last). A TV that only gives its model number is named by its brand ("Philips TV"); the name you give it in Jellyfin → Dashboard → Devices wins. Resumed: within 6 hours of stopping the same item. A stop alone sends nothing | `jellyfin/playback_started`, `..._resumed`, `..._stopped`, `..._finished` |
 | A failed login | **Failed Jellyfin sign-in as sam**<br>Wrong password from 203.0.113.7. If it wasn't sam, check who has access. | High importance, stays until dismissed; a logbook entry | `jellyfin/authentication_failure` |
 | Subtitles that failed | **Subtitles for Harbor Lights S02E03 couldn't be downloaded**<br>OpenSubtitles didn't have them, or didn't answer. | | `jellyfin/subtitle_failure` |

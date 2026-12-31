@@ -1,10 +1,11 @@
 // What's in Janitorr's Leaving Soon: told once, by day, together; whoever asked for it is reminded on WhatsApp to play
 // it.
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { leavingAhead } from '../src/janitorr.mjs';
 import { setup, jf } from './fakes.mjs';
 
 const MIN = 60000;
@@ -33,16 +34,28 @@ const showLeaving = [
   jf.episode('ls-e1', copperLs, 1, 1, 'Part 1', { path: `${LS}/Season 01/x.mkv` }),
 ];
 
-/** movie, tv: who asked for the movie and for season 1 (their number in PEOPLE); days: how long ago, for each. */
+const folder = mkdtempSync(join(tmpdir(), 'courierr-janitorr-'));
+after(() => rmSync(folder, { recursive: true, force: true }));
+const settingsFile = join(folder, 'application.yml');
+/** Janitorr's application.yml, with these lines under `application:` (null: not mounted). */
+const janitorrSays = (lines) =>
+  lines ? writeFileSync(settingsFile, ['application:', ...lines].join('\n  ')) : rmSync(settingsFile, { force: true });
+
+/**
+ * movie, tv: who asked for the movie and for season 1 (their number in PEOPLE); days: how long ago, for each; janitorr:
+ * janitorrSays()'s.
+ */
 async function world({
   movie = 1,
   tv = 1,
   days = { movie: 122, tv: 122 },
+  janitorr = ['leaving-soon: 14d'],
   clock = { at: noon() },
   dataDir,
   items = [comet, ...show],
 } = {}) {
   const w = { clock, down: false };
+  janitorrSays(janitorr);
   const start = clock.at;
   const asked = (id, by, ago, more = {}) => {
     const createdAt = ago && new Date(start - ago * 86400000).toISOString();
@@ -51,6 +64,7 @@ async function world({
   w.t = await setup({
     now: () => clock.at,
     dataDir,
+    cfg: { janitorrSettings: [join(folder, 'missing.yml'), settingsFile] },
     jellyfin: { items: [...items] },
     seerr: (method, path) => {
       const p = path.split('?')[0];
@@ -155,6 +169,70 @@ for (const [when, days, message] of [
     assert.match(first, known(days.movie));
     assert.match(second, known(days.tv));
   });
+
+for (const [when, janitorr, leaving, removed] of [
+  ['a month ahead', ['leaving-soon: 30d'], 'in 4 weeks', 'in about 4 weeks'],
+  ["when isn't sure", ['leaving-soon-threshold-offset-percent: 5'], 'soon', 'soon'],
+  ['its settings not mounted', null, 'soon', 'soon'],
+])
+  run(`how long is what Janitorr's settings say: ${when}`, { janitorr }, async (w) => {
+    await w.leave(cometLeaving);
+    await w.check(6);
+    await w.leave(...showLeaving);
+    await w.check(6);
+    assert.deepEqual(
+      w.told().map((n) => n.title),
+      [`Glass Comet is leaving ${leaving}`, `Copper Lane season 1 is leaving ${leaving}`],
+    );
+    for (const n of w.told()) assert.ok(n.whatsapp_message.includes(` will be removed ${removed} because `));
+  });
+
+run('its settings changed meanwhile: followed; several titles', {}, async (w) => {
+  janitorrSays(['leaving-soon: 7d']);
+  await w.leave(cometLeaving, ...showLeaving);
+  await w.check(6);
+  assert.equal(w.told()[0].title, '2 titles are leaving in 7 days');
+  assert.match(w.told()[0].whatsapp_message, /^These will be removed in about 7 days because /);
+});
+
+test("Janitorr's settings, however they're written", () => {
+  const days = (...lines) => (leavingAhead(lines.join('\n')) ?? NaN) / 86400000;
+  const own = (...lines) => days('application:', ...lines.map((l) => `  ${l}`));
+  assert.equal(own('dry-run: false'), 14, "not there: Janitorr's own default");
+  for (const line of [
+    'leaving-soon: 30d # a month ahead',
+    'leaving-soon: "30d"',
+    "leavingSoon: '30D'",
+    'leaving-soon: 735h',
+    'leaving-soon: P30D',
+    'leaving-soon: PT720H',
+  ])
+    assert.equal(own(line), 30, line);
+  assert.equal(own('leaving-soon: 30d', 'leaving-soon-threshold-offset-percent: 0'), 30);
+  const around = ['# leaving-soon: 1d', 'file-system:', '  leaving-soon: 2d', 'application: # its rules', ''];
+  const nested = [
+    '  media-deletion:',
+    '    leaving-soon: 3d',
+    '# note',
+    '  leaving-soon: 30d',
+    '  episode-deletion:',
+    '    leaving-soon: 5d',
+    'clients:',
+    '  leaving-soon: 4d',
+  ];
+  assert.equal(days(...around, ...nested), 30, "only application's own");
+  for (const line of [
+    'leaving-soon-threshold-offset-percent: 5',
+    'leaving-soon-threshold-offset-percent: "${OFFSET}"',
+    'leaving-soon: 0d',
+    'leaving-soon: 30',
+    'leaving-soon: ${AHEAD}',
+    'leaving-soon:',
+  ])
+    assert.equal(own(line), NaN, `not sure: ${line}`);
+  assert.equal(days('clients:', '  leaving-soon: 4d'), NaN, 'not its settings');
+  assert.equal(days(''), NaN);
+});
 
 run('two people: each only what they asked for', { tv: 2 }, async (w) => {
   await w.leave(cometLeaving, ...showLeaving);
