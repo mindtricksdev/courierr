@@ -196,7 +196,7 @@ const daysAgo = (n) => new Date(noon() - n * 86400000).toISOString();
 const watchedAgo = (...days) =>
   Object.fromEntries(days.map((n, i) => [`e${i + 1}`, { Played: true, ...(n && { LastPlayedDate: daysAgo(n) }) }]));
 for (const [when, watched, says] of [
-  ['its last episode counts', [100, 95, null, 92], 'Requested 4 months ago by Ana, who watched it 3 months ago.'],
+  ['the last play counts', [120, 92, null, 121], 'Requested 4 months ago by Ana, who watched it 3 months ago.'],
   ['in the same month: said once', [121, 120, 119, 118], 'Requested and watched 4 months ago by Ana.'],
 ])
   run(`when it was watched, ${when}`, {}, async (w) => {
@@ -206,6 +206,13 @@ for (const [when, watched, says] of [
     const [n] = w.told();
     assert.deepEqual([n.message, n.whatsapp_to], [`It stays if someone watches it. ${says}`, undefined]);
   });
+
+run('neither when it was requested nor when it was watched is known: neither is said', { days: {} }, async (w) => {
+  w.t.jellyfin.watched['u-ana'] = watchedAgo(null, null, null, null);
+  await w.leave(...showLeaving);
+  await w.check(6);
+  assert.equal(w.told()[0].message, 'It stays if someone watches it. Requested by Ana, who has watched it.');
+});
 
 for (const [when, comet, says] of [
   ['about the same time: when', 93, 'who watched them 3 months ago.'],

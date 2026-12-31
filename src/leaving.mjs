@@ -107,7 +107,10 @@ export function leavingSoon({
       .filter((r) => r.type === 'Episode' && r.path && !r.leaving && r.seriesId === show.id && r.season === season)
       .sort((a, b) => a.episode - b.episode);
 
-  /** How far they are: { done, at (when they last watched it, ms, once done), where: "you're on episode 4 of 10" or '' }. */
+  /**
+   * How far they are: { done, at (once done: when they last watched it, ms), where: "you're on episode 4 of 10" or ''
+   * }.
+   */
   async function progress({ it, show }, user) {
     if (!user) return { done: false, where: '' };
     const list = show ? episodesOf(show, it.season) : [it];
@@ -190,7 +193,7 @@ export function leavingSoon({
   /** The message about one person's titles (or nobody's). */
   function leavingNote({ who, done, mine }) {
     const one = mine.length === 1 ? mine[0] : null;
-    // What all of them share; else each title says its own (when it was watched: none does)
+    // When, said once if it's the same for all. If not, each title says when it was requested, none when it was watched
     const shared = (field) => (mine.every((x) => x[field] === mine[0][field]) ? mine[0][field] : '');
     const [asked, watched] = [shared('asked'), shared('watched')];
     const titles = mine.map((x) => (asked || !x.asked ? x.title : `${x.title} (requested ${x.asked})`));
