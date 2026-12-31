@@ -93,8 +93,8 @@ run('a movie: told once, and whoever asked for it is reminded', {}, async (w) =>
   assert.deepEqual(
     [n.title, n.message],
     [
-      'Glass Comet is leaving soon',
-      'Deleted in about 2 weeks unless someone watches it. Requested 4 months ago by Ana, who gets a WhatsApp reminder.',
+      'Glass Comet is leaving in 2 weeks',
+      'It stays if someone watches it. Requested 4 months ago by Ana, who gets a WhatsApp reminder.',
     ],
   );
   assert.equal(n.whatsapp_to, 'ana@example.com');
@@ -110,7 +110,7 @@ run('several of one person: one message, with how far they are', {}, async (w) =
   await w.check(6);
   const [n, ...more] = w.told();
   assert.deepEqual(more, []);
-  assert.equal(n.title, '2 titles are leaving soon');
+  assert.equal(n.title, '2 titles are leaving in 2 weeks');
   const lines = n.whatsapp_message.split('\n');
   assert.equal(lines[0], 'These will be removed in about 2 weeks because nobody has watched them lately:');
   assert.ok(lines.includes('• Glass Comet (requested 4 months ago)'));
@@ -119,7 +119,7 @@ run('several of one person: one message, with how far they are', {}, async (w) =
   assert.equal(lines.at(-1), 'Play them before then to keep them, or request them again later.');
 });
 
-const TOGETHER = 'Deleted in about 2 weeks unless someone watches them.';
+const TOGETHER = 'Each stays if someone watches it.';
 for (const [when, days, message] of [
   [
     'at the same time: said once',
@@ -165,8 +165,8 @@ run('two people: each only what they asked for', { tv: 2 }, async (w) => {
       .map((n) => [n.title, n.whatsapp_to])
       .sort(),
     [
-      ['Copper Lane season 1 is leaving soon', 'sam'],
-      ['Glass Comet is leaving soon', 'ana@example.com'],
+      ['Copper Lane season 1 is leaving in 2 weeks', 'sam'],
+      ['Glass Comet is leaving in 2 weeks', 'ana@example.com'],
     ],
   );
 });
@@ -182,14 +182,44 @@ run('who watched it all, and what nobody asked for: the phones only', { movie: n
       .sort(),
     [
       [
-        'Copper Lane season 1 is leaving soon',
-        'Deleted in about 2 weeks unless someone watches it. Requested 4 months ago by Ana, who has watched it.',
+        'Copper Lane season 1 is leaving in 2 weeks',
+        'It stays if someone watches it. Requested 4 months ago by Ana, who has watched it.',
         undefined,
       ],
-      ['Glass Comet is leaving soon', 'Deleted in about 2 weeks unless someone watches it.', undefined],
+      ['Glass Comet is leaving in 2 weeks', 'It stays if someone watches it.', undefined],
     ],
   );
 });
+
+const daysAgo = (n) => new Date(noon() - n * 86400000).toISOString();
+/** Season 1, all watched by Ana: each episode that many days ago (null: Jellyfin doesn't say when). */
+const watchedAgo = (...days) =>
+  Object.fromEntries(days.map((n, i) => [`e${i + 1}`, { Played: true, ...(n && { LastPlayedDate: daysAgo(n) }) }]));
+for (const [when, watched, says] of [
+  ['its last episode counts', [100, 95, null, 92], 'Requested 4 months ago by Ana, who watched it 3 months ago.'],
+  ['in the same month: said once', [121, 120, 119, 118], 'Requested and watched 4 months ago by Ana.'],
+])
+  run(`when it was watched, ${when}`, {}, async (w) => {
+    w.t.jellyfin.watched['u-ana'] = watchedAgo(...watched);
+    await w.leave(...showLeaving);
+    await w.check(6);
+    const [n] = w.told();
+    assert.deepEqual([n.message, n.whatsapp_to], [`It stays if someone watches it. ${says}`, undefined]);
+  });
+
+for (const [when, comet, says] of [
+  ['about the same time: when', 93, 'who watched them 3 months ago.'],
+  ['different times: only that they were', 30, 'who has watched them.'],
+])
+  run(`several watched at ${when}`, {}, async (w) => {
+    w.t.jellyfin.watched['u-ana'] = {
+      ...watchedAgo(92, 92, 92, 92),
+      'm-comet': { Played: true, LastPlayedDate: daysAgo(comet) },
+    };
+    await w.leave(cometLeaving, ...showLeaving);
+    await w.check(6);
+    assert.ok(w.told()[0].message.endsWith(` Requested 4 months ago by Ana, ${says}`), w.told()[0].message);
+  });
 
 const listed = { ...jf.episode('missing-5', copper, 1, 5, 'Part 5'), Path: undefined };
 run('an episode a plugin lists as missing (no file) is none to watch', { items: [...show, listed] }, async (w) => {
@@ -225,7 +255,7 @@ run("Seerr doesn't answer: tried again, a day later told without it", {}, async 
   await w.check(24 * 60);
   assert.deepEqual(
     w.told().map((n) => [n.title, n.whatsapp_to]),
-    [['Glass Comet is leaving soon', undefined]],
+    [['Glass Comet is leaving in 2 weeks', undefined]],
   );
 });
 
@@ -258,22 +288,22 @@ run(
 test('there at the very first start: not told; told ones stay told after a restart', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'courierr-leaving-'));
   const items = [comet, ...show, cometLeaving];
+  let w = await world({ dataDir, items });
   try {
-    let w = await world({ dataDir, items });
     await w.check(6);
     assert.deepEqual(w.told(), []);
     await w.leave(...showLeaving);
     await w.check(6);
     assert.deepEqual(
       w.told().map((n) => n.title),
-      ['Copper Lane season 1 is leaving soon'],
+      ['Copper Lane season 1 is leaving in 2 weeks'],
     );
     await w.t.stop();
     w = await world({ dataDir, items: [...items, ...showLeaving], clock: w.clock });
     await w.check(6);
     assert.deepEqual(w.told(), []);
-    await w.t.stop();
   } finally {
+    await w.t.stop();
     rmSync(dataDir, { recursive: true, force: true });
   }
 });

@@ -107,7 +107,7 @@ export function leavingSoon({
       .filter((r) => r.type === 'Episode' && r.path && !r.leaving && r.seriesId === show.id && r.season === season)
       .sort((a, b) => a.episode - b.episode);
 
-  /** How far they are: { done, where: "you're on episode 4 of 10" or '' }. */
+  /** How far they are: { done, at (when they last watched it, ms, once done), where: "you're on episode 4 of 10" or '' }. */
   async function progress({ it, show }, user) {
     if (!user) return { done: false, where: '' };
     const list = show ? episodesOf(show, it.season) : [it];
@@ -119,7 +119,10 @@ export function leavingSoon({
     const data = new Map((answer?.Items ?? []).map((i) => [i.Id, i.UserData ?? {}]));
     const played = (r) => !!data.get(r.id)?.Played;
     const begun = (r) => data.get(r.id)?.PlaybackPositionTicks > 0;
-    if (list.every(played)) return { done: true, where: '' };
+    if (list.every(played)) {
+      const dates = list.map((r) => Date.parse(data.get(r.id).LastPlayedDate)).filter(Boolean);
+      return { done: true, at: dates.length ? Math.max(...dates) : null, where: '' };
+    }
     if (!list.some((r) => played(r) || begun(r))) return { done: false, where: '' };
     if (!show) return { done: false, where: "you've started it" };
     // Where they stopped, else what comes after the last one they saw, else the first they skipped
@@ -153,6 +156,8 @@ export function leavingSoon({
     ].join('\n');
   }
 
+  const since = (ms) => (ms ? ago((now() - ms) / 1000) : '');
+
   /** By whom to tell: one message per person, and per whether they still have it to watch ([{ who, done, mine }]). */
   async function byPerson(list) {
     const groups = new Map();
@@ -169,26 +174,33 @@ export function leavingSoon({
       }
       const key = who ? `${who.to} ${far.done}` : '';
       if (!groups.has(key)) groups.set(key, { who, done: far.done, mine: [] });
-      groups.get(key).mine.push({ ...x, where: far.where, asked: who?.at ? ago((now() - who.at) / 1000) : '' });
+      groups.get(key).mine.push({ ...x, where: far.where, asked: since(who?.at), watched: since(far.at) });
     }
     return [...groups.values()];
+  }
+
+  /** "Requested 4 months ago by Ana, who watched it 3 months ago.", as far as each is known. */
+  function requestedBy({ name, done, asked, watched, them }) {
+    if (done && asked && asked === watched) return `Requested and watched ${asked} by ${name}.`;
+    const by = `Requested ${asked && `${asked} `}by ${name}`;
+    if (!done) return `${by}, who gets a WhatsApp reminder.`;
+    return watched ? `${by}, who watched ${them} ${watched}.` : `${by}, who has watched ${them}.`;
   }
 
   /** The message about one person's titles (or nobody's). */
   function leavingNote({ who, done, mine }) {
     const one = mine.length === 1 ? mine[0] : null;
-    const them = one ? 'it' : 'them';
-    // Asked for at different times: each title says its own
-    const isSameTime = mine.every((x) => x.asked === mine[0].asked);
-    const titles = mine.map((x) => (isSameTime || !x.asked ? x.title : `${x.title} (requested ${x.asked})`));
-    const requested = ['Requested', isSameTime && mine[0].asked, `by ${who?.name}`].filter(Boolean).join(' ');
+    // What all of them share; else each title says its own (when it was watched: none does)
+    const shared = (field) => (mine.every((x) => x[field] === mine[0][field]) ? mine[0][field] : '');
+    const [asked, watched] = [shared('asked'), shared('watched')];
+    const titles = mine.map((x) => (asked || !x.asked ? x.title : `${x.title} (requested ${x.asked})`));
     const message = [
       !one && `${listed(titles)}.`,
-      `Deleted in about ${AHEAD} unless someone watches ${them}.`,
-      who && `${requested}, who ${done ? `has watched ${them}` : 'gets a WhatsApp reminder'}.`,
+      `${one ? 'It' : 'Each'} stays if someone watches it.`,
+      who && requestedBy({ name: who.name, done, asked, watched, them: one ? 'it' : 'them' }),
     ];
     return {
-      title: one ? `${one.title} is leaving soon` : `${mine.length} titles are leaving soon`,
+      title: one ? `${one.title} is leaving in ${AHEAD}` : `${mine.length} titles are leaving in ${AHEAD}`,
       message: message.filter(Boolean).join(' '),
       icon: 'mdi:clock-alert-outline',
       color: '#FF9800',

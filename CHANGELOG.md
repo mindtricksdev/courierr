@@ -6,8 +6,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
 ## [3.14.0] - 2026-12-31
 
 ### Added
-- "… is leaving soon" says when it was requested: "Requested 4 months ago by Ana, who has watched it." Several titles
-  requested at different times each say their own. The WhatsApp text says it too: "You requested it 4 months ago."
+- What Janitorr is about to delete: the message says when it was requested, and when whoever requested it watched it:
+  "Requested 4 months ago by Ana, who watched it 3 months ago." Several titles requested at different times each say
+  their own. The WhatsApp text says when it was requested too: "You requested it 4 months ago."
+
+### Changed
+- Its title says when: "Harbor Lights season 2 is leaving in 2 weeks", and the rest is shorter: "It stays if someone
+  watches it."
 
 ## [3.13.0] - 2026-12-29
 
