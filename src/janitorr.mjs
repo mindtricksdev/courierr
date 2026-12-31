@@ -4,12 +4,12 @@
 // Its log is the sure way to know a deletion was its doing. Its Leaving Soon copies say it too (library.mjs), but shows
 // without season folders never get one. Without the mount, only the copies tell.
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-// Its whole folder is mounted, in one of its usual layouts. Its logs folder alone, as before 3.15, has no settings
-export const JANITORR_LOGS = ['janitorr.log', 'logs/janitorr.log', 'data/logs/janitorr.log'].map(
-  (f) => `/janitorr/${f}`,
-);
-export const JANITORR_SETTINGS = ['application.yml', 'config/application.yml'].map((f) => `/janitorr/${f}`);
+export const JANITORR_DIR = '/janitorr';
+// Where they are in it, in its usual layouts. Its logs folder alone, as mounted before 3.15, has no settings
+const LOGS = ['janitorr.log', 'logs/janitorr.log', 'data/logs/janitorr.log'];
+const SETTINGS = ['application.yml', 'config/application.yml'];
 // Jellyfin can notice a deletion only at its next library scan
 const LATELY = 24 * 3600000;
 
@@ -53,11 +53,11 @@ const base = (path) => path.replace(/\/+$/, '').split('/').pop();
  * { movie(path of its file), season(path of its show, n), episode(path of its show, n, e) }: whether Janitorr removed
  * it lately.
  */
-export function janitorrLog(files = JANITORR_LOGS, now = () => Date.now()) {
+export function janitorrLog(dir = JANITORR_DIR, now = () => Date.now()) {
   const read = () => {
-    for (const file of files) {
+    for (const file of LOGS) {
       try {
-        return removedByJanitorr(readFileSync(file, 'utf8'), now() - LATELY);
+        return removedByJanitorr(readFileSync(join(dir, file), 'utf8'), now() - LATELY);
       } catch {
         // Not mounted, or not ours to read: its Leaving Soon copies alone tell
       }
@@ -80,14 +80,14 @@ function applicationSettings(text) {
   const lines = String(text)
     .split(/\r?\n/)
     .filter((line) => /^\s*[^\s#]/.test(line));
-  const start = lines.findIndex((line) => /^application:\s*(#.*)?$/.test(line));
+  const start = lines.findIndex((line) => /^["']?application["']?\s*:\s*(#.*)?$/.test(line));
   if (start < 0) return null;
   const length = lines.slice(start + 1).findIndex((line) => /^\S/.test(line));
   const mine = lines.slice(start + 1, length < 0 ? undefined : start + 1 + length);
   const indent = mine[0]?.match(/^\s+/)[0];
   const found = {};
   for (const line of mine) {
-    const m = line.match(/^(\s+)([\w-]+):\s*(?:"([^"]*)"|'([^']*)'|([^#]*?))\s*(#.*)?$/);
+    const m = line.match(/^(\s+)["']?([\w-]+)["']?\s*:\s*(?:"([^"]*)"|'([^']*)'|([^#]*?))\s*(#.*)?$/);
     if (m?.[1] === indent) found[m[2].replace(/[-_]/g, '').toLowerCase()] = m[3] ?? m[4] ?? m[5];
   }
   return found;
@@ -111,16 +111,18 @@ export function leavingAhead(text) {
   return days ? days * 86400000 : null;
 }
 
-/** () → leavingAhead() of its settings as they are now; null: not mounted, or not to be read (said in the log). */
+/** () → leavingAhead() of its settings as they are now; null: they aren't there, or can't be read (the log says so). */
 export const janitorrAhead =
-  (files = JANITORR_SETTINGS, log = () => {}) =>
+  (dir = JANITORR_DIR, log = () => {}) =>
   () => {
-    for (const file of files) {
+    let why = `no ${SETTINGS[0]} in ${dir}`;
+    for (const file of SETTINGS.map((name) => join(dir, name))) {
       try {
         return leavingAhead(readFileSync(file, 'utf8'));
       } catch (error) {
-        if (error.code !== 'ENOENT') log(`leaving soon: ${file} can't be read (${error.code})`);
+        if (error.code !== 'ENOENT') why = `${file} can't be read (${error.code})`;
       }
     }
+    log(`leaving soon: can't say when, ${why}`);
     return null;
   };

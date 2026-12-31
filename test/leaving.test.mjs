@@ -2,10 +2,10 @@
 // it.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { leavingAhead } from '../src/janitorr.mjs';
+import { janitorrAhead, leavingAhead } from '../src/janitorr.mjs';
 import { setup, jf } from './fakes.mjs';
 
 const MIN = 60000;
@@ -64,7 +64,7 @@ async function world({
   w.t = await setup({
     now: () => clock.at,
     dataDir,
-    cfg: { janitorrSettings: [join(folder, 'missing.yml'), settingsFile] },
+    cfg: { janitorrDir: folder },
     jellyfin: { items: [...items] },
     seerr: (method, path) => {
       const p = path.split('?')[0];
@@ -203,6 +203,8 @@ test("Janitorr's settings, however they're written", () => {
     'leaving-soon: 30d # a month ahead',
     'leaving-soon: "30d"',
     "leavingSoon: '30D'",
+    '"leaving-soon": 30d',
+    'leaving-soon : 30d',
     'leaving-soon: 735h',
     'leaving-soon: P30D',
     'leaving-soon: PT720H',
@@ -230,8 +232,34 @@ test("Janitorr's settings, however they're written", () => {
     'leaving-soon:',
   ])
     assert.equal(own(line), NaN, `not sure: ${line}`);
+  assert.equal(days('"application":', '  leaving-soon: 30d'), 30);
   assert.equal(days('clients:', '  leaving-soon: 4d'), NaN, 'not its settings');
   assert.equal(days(''), NaN);
+});
+
+test("Janitorr's settings, wherever they are in its folder; not there or not to be read: the log says why", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-janitorr-'));
+  const lines = [];
+  const ahead = janitorrAhead(dir, (line) => lines.push(line.replaceAll(dir, '/janitorr')));
+  try {
+    assert.equal(ahead(), null);
+    mkdirSync(join(dir, 'config'));
+    writeFileSync(join(dir, 'config', 'application.yml'), 'application:\n  leaving-soon: 30d');
+    assert.equal(ahead(), 30 * 86400000);
+    writeFileSync(join(dir, 'application.yml'), 'application:\n  leaving-soon: 7d');
+    assert.equal(ahead(), 7 * 86400000);
+    rmSync(join(dir, 'config'), { recursive: true });
+    rmSync(join(dir, 'application.yml'));
+    // What Docker makes of a file that isn't there: a folder
+    mkdirSync(join(dir, 'application.yml'));
+    assert.equal(ahead(), null);
+    assert.deepEqual(lines, [
+      "leaving soon: can't say when, no application.yml in /janitorr",
+      "leaving soon: can't say when, /janitorr/application.yml can't be read (EISDIR)",
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });
 
 run('two people: each only what they asked for', { tv: 2 }, async (w) => {

@@ -3,7 +3,7 @@
 // deletion removes it everywhere, and after Janitorr removed it the Seerr entry goes so it can be requested again.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { CAP } from '../src/deletion.mjs';
@@ -1399,20 +1399,20 @@ test("Janitorr's log: movies and seasons it removed; not a dry run's, not one st
 
 test("a show Janitorr removed with no Leaving Soon copy: its log tells; a season it didn't remove → not Janitorr's", async () => {
   const dir = mkdtempSync(join(tmpdir(), 'janitorr-'));
-  const file = join(dir, 'janitorr.log');
   const sized = [
     copper,
     jf.season('s-copper-1', copper, 1),
     jf.episode('e-copper-1', copper, 1, 1, 'One', { size: GB }),
     jf.episode('e-copper-2', copper, 1, 2, 'Two', { size: GB }),
   ];
-  const removed = async (log, items, sonarr, left) => {
-    writeFileSync(file, log.join('\n'));
+  const removed = async (log, items, sonarr, left, logs = 'logs') => {
+    mkdirSync(join(dir, logs), { recursive: true });
+    writeFileSync(join(dir, logs, 'janitorr.log'), log.join('\n'));
     const t = await setup({
       sonarr,
       seerr: seerrWith('tv', 800201, { id: 66, requests: [] }),
       jellyfin: { items: [...OTHER, ...items] },
-      cfg: { janitorrLogs: [join(dir, 'missing.log'), file] },
+      cfg: { janitorrDir: dir },
     });
     try {
       t.jellyfin.items = [...OTHER, ...left];
@@ -1420,12 +1420,17 @@ test("a show Janitorr removed with no Leaving Soon copy: its log tells; a season
       return t.notes().map((n) => [n.title, n.message]);
     } finally {
       await t.stop();
+      rmSync(join(dir, logs, 'janitorr.log'));
     }
   };
   try {
-    assert.deepEqual(await removed(COPPER_REMOVED(), sized, goneFromSonarr(), []), [
-      ['Janitorr removed Copper Lane', 'Nobody watched it lately. 2 GB freed. You can request it again.'],
-    ]);
+    // Its logs folder alone mounted, or its whole folder, in either layout
+    for (const logs of ['.', 'logs', 'data/logs'])
+      assert.deepEqual(
+        await removed(COPPER_REMOVED(), sized, goneFromSonarr(), [], logs),
+        [['Janitorr removed Copper Lane', 'Nobody watched it lately. 2 GB freed. You can request it again.']],
+        logs,
+      );
     assert.deepEqual(
       (await removed(COPPER_REMOVED(), sized, sonarrWith(SHOW), [copper]))[0][0],
       'Janitorr removed Copper Lane season 1',

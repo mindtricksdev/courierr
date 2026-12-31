@@ -211,7 +211,7 @@ export function courierr(
     notify,
     log,
     jellyfinUrl: jellyfinPublic,
-    ahead: janitorrAhead(cfg.janitorrSettings, log),
+    ahead: janitorrAhead(cfg.janitorrDir, log),
     file: file('leaving.json'),
     now,
   });
@@ -228,7 +228,7 @@ export function courierr(
     radarrs: svc.radarrs,
     sonarrs: svc.sonarrs,
     seerr: svc.seerr,
-    janitorr: janitorrLog(cfg.janitorrLogs, now),
+    janitorr: janitorrLog(cfg.janitorrDir, now),
     library,
     notify,
     event,

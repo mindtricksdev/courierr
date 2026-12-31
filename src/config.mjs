@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { fromUrl } from './downloadclient.mjs';
 import { trimSlash } from './files.mjs';
 import { KEY_FILES } from './keys.mjs';
-import { JANITORR_LOGS, JANITORR_SETTINGS } from './janitorr.mjs';
+import { JANITORR_DIR } from './janitorr.mjs';
 
 export const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -130,8 +130,7 @@ export function readConfig(env = process.env) {
     // its state (cursors, the library index, settings.json, the status file): /config, a volume or not
     dataDir: DATA_DIR,
     keyFiles: KEY_FILES,
-    janitorrLogs: JANITORR_LOGS,
-    janitorrSettings: JANITORR_SETTINGS,
+    janitorrDir: JANITORR_DIR,
     discoveryPrefix: 'homeassistant',
     seerrPollMs: 60000,
     libraryPollMs: 30000,
