@@ -4,12 +4,18 @@ import { join } from 'node:path';
 import { inode } from '../files.mjs';
 import { languages } from '../languages.mjs';
 
+const lookup = (list) => ({
+  byRef: new Map(list.filter((x) => x.ref).map((x) => [x.ref, x])),
+  byId: new Map(list.map((x) => [x.id, x])),
+});
+
 /**
  * { bazarr (bazarr.mjs), client() (the download client, downloadclient.mjs, or null) } → { refresh() (read them again:
  * needed before anything else), profileOf(file), isSeeding(stat), code(tag), byName(name) (languages.mjs) }.
  */
 export function languageIntent({ bazarr, client }) {
   let profiles = new Map();
+  // Who has which profile (bazarr.mjs's assigned()): { movie, series }, each { byRef, byId } (Maps)
   let assigned = null;
   let known = null;
   let seeding = new Set();
@@ -24,7 +30,7 @@ export function languageIntent({ bazarr, client }) {
     const files = await seededFiles();
     profiles = new Map(profileList.map((p) => [p.profileId, p]));
     known = languages(languageList);
-    assigned = assignments;
+    assigned = { movie: lookup(assignments.movies), series: lookup(assignments.series) };
     seeding = files;
   }
 
@@ -44,16 +50,17 @@ export function languageIntent({ bazarr, client }) {
   }
 
   /**
-   * The id of the profile a file's movie or show has: by its id in the instance Bazarr follows (the first of its
-   * kind), else by its IMDb (movie) or TVDB (show) id, as another instance's ids mean nothing to Bazarr.
+   * The id of the profile a file's movie or show has: by its IMDb (movie) or TVDB (show) id. Only when Bazarr's or the
+   * file's has none, by its id in Radarr or Sonarr, for a file of the instance Bazarr should follow (the first of its
+   * kind): were it another one, or its database made again, that id would be another title's.
    */
   function profileIdOf(f) {
     const isMovie = f.kind === 'movie';
-    const followed = f.primary !== false;
-    const byId = followed ? (isMovie ? assigned.movies : assigned.series).get(f.id) : null;
-    if (byId != null) return byId;
-    if (isMovie) return f.imdb ? assigned.byImdb?.get(String(f.imdb)) : null;
-    return f.tvdb ? assigned.byTvdb?.get(Number(f.tvdb)) : null;
+    const { byRef, byId } = isMovie ? assigned.movie : assigned.series;
+    const ref = String((isMovie ? f.imdb : f.tvdb) || '');
+    if (ref && byRef.has(ref)) return byRef.get(ref).profile;
+    const own = f.primary !== false ? byId.get(f.id) : null;
+    return own && !(own.ref && ref) ? own.profile : null;
   }
 
   /** A file's Bazarr profile and its languages (639-2/T): { profile, wanted }; no profile: nothing wanted. */

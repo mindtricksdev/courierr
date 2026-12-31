@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { size, duration, ago } from '../src/format.mjs';
-import { took } from '../src/text.mjs';
+import { seasonsText, took } from '../src/text.mjs';
 
 const MB = 1048576;
 const GB = 1024 * MB;
@@ -52,4 +52,12 @@ test('ago, and how long a request took', () => {
   assert.equal(ago(10), 'under a minute ago');
   assert.equal(took(0), 'unknown');
   assert.equal(took(5100), '1 hour 25 minutes');
+});
+
+test('seasons, by their numbers', () => {
+  assert.equal(seasonsText([2]), 'season 2');
+  assert.equal(seasonsText([10, 2, 1]), 'seasons 1, 2 and 10');
+  assert.equal(seasonsText([0]), 'Specials');
+  assert.equal(seasonsText([0, 1]), 'season 1 and Specials');
+  assert.equal(seasonsText([1, 2], ['S03E04']), 'seasons 1, 2 and S03E04');
 });

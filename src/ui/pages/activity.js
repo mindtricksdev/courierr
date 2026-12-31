@@ -1,12 +1,12 @@
 // Activity: what needs a look, how the jobs are doing, and what Courierr did.
 import { api, attempt, post, toast } from '../lib/api.js';
 import { ago, plural, size, until, when } from '../lib/format.js';
-import { keepStatus, REFRESH, show, toolbar } from '../lib/frame.js';
+import { keepStatus, redraw, REFRESH, toolbar, withButtonOff } from '../lib/frame.js';
 import { cell, empty, esc, iconCell, onClick, row, section, statusIcon, table } from '../lib/html.js';
 import { kindIcon, languagesRun } from './shared.js';
 
 export async function activityPage(el) {
-  toolbar(REFRESH);
+  toolbar(el, REFRESH);
   const [entries, status, held] = await Promise.all([
     api('/activity?limit=200'),
     api('/status'),
@@ -30,8 +30,8 @@ export async function activityPage(el) {
       'History',
       entries.length ? table(entries.map(entryRow)) : empty('Nothing yet: what Courierr does shows up here.'),
     )}`;
-  onClick(el, 'button[data-confirm]', confirmDeletion);
-  onClick(el, 'button[data-dismiss]', keepDeleted);
+  onClick(el, 'button[data-confirm]', (button) => confirmDeletion(el, button));
+  onClick(el, 'button[data-dismiss]', (button) => keepDeleted(el, button));
 }
 
 const heldRow = ({ id, names }) =>
@@ -71,20 +71,21 @@ function downloadsSoFar({ torrents, client, removed, notImported }) {
   return `Downloads: ${where}, ${removed} removed so far${missing}.`;
 }
 
-async function confirmDeletion(button) {
+async function confirmDeletion(el, button) {
   if (!confirm('Remove it from Radarr/Sonarr (after checking it again)?')) return;
-  button.disabled = true;
-  await attempt(async () => {
-    await post('/deletions/confirm', { ids: [button.dataset.confirm] });
-    toast('Confirmed: checked again and removed');
-  });
-  show();
+  await withButtonOff(el, button, () =>
+    attempt(async () => {
+      const { said } = await post('/deletions/confirm', { ids: [button.dataset.confirm] });
+      toast(said.join(' ') || 'Checked again: nothing was removed (System → Logs says why).');
+    }),
+  );
+  await redraw(el);
 }
 
-async function keepDeleted(button) {
+async function keepDeleted(el, button) {
   await attempt(async () => {
     await post('/deletions/dismiss', { ids: [button.dataset.dismiss] });
     toast('Kept in Radarr/Sonarr');
   });
-  show();
+  await redraw(el);
 }

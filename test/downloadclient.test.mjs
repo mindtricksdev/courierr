@@ -114,7 +114,9 @@ test('qBittorrent: logs in (and again when its cookie expires), torrents and fil
       const f = new URLSearchParams(body);
       if (f.get('username') !== 'admin' || f.get('password') !== 'secret') return res.writeHead(200).end('Fails.');
       logins++;
-      return res.writeHead(200, { 'Set-Cookie': `SID=s${logins}; HttpOnly; path=/` }).end('Ok.');
+      const cookie = { 'Set-Cookie': `SID=s${logins}; HttpOnly; path=/` };
+      // "Ok." until 5.1, nothing (204) since 5.2
+      return logins % 2 ? res.writeHead(200, cookie).end('Ok.') : res.writeHead(204, cookie).end();
     }
     if (req.headers.cookie !== `SID=s${logins}` || expired) {
       expired = false;

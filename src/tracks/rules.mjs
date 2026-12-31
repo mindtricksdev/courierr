@@ -22,6 +22,13 @@ const VIDEO_SAME = [
 /** A stream's language tag, as the file has it. */
 export const languageTag = (stream) => stream.tags?.language ?? stream.tags?.LANGUAGE ?? '';
 
+/**
+ * Whether it's the track an mp4 keeps its chapters in: ffmpeg reads them, and writes a new one from them, so it's
+ * neither copied nor compared.
+ */
+const isChapterTrack = (probe, stream) =>
+  !!probe.chapters?.length && stream.codec_type === 'data' && stream.codec_tag_string === 'text';
+
 /** The languages of the subtitle files next to a video (Bazarr's: "<name>.es.srt", "<name>.es.forced.srt"). */
 export function externalLanguages(videoPath, { code, list = readdirSync }) {
   const stem = basename(videoPath, extname(videoPath));
@@ -57,7 +64,7 @@ export function externalLanguages(videoPath, { code, list = readdirSync }) {
  * a subtitle file in a profile language next to it) }.
  */
 export function chooseStreams(probe, { wanted, original, code, externalWanted = false }) {
-  const streams = probe.streams ?? [];
+  const streams = (probe.streams ?? []).filter((s) => !isChapterTrack(probe, s));
   const profile = new Set(wanted);
   const ofType = (type) => streams.filter((s) => s.codec_type === type);
   // An unknown code (not a language) counts as untagged: kept like one
@@ -94,15 +101,21 @@ export function chooseStreams(probe, { wanted, original, code, externalWanted = 
 export function verifyRemux(before, after, keep, { code = (x) => x, keptEnd = null } = {}) {
   const wrongDuration = durationChange(Number(before.format?.duration), Number(after.format?.duration), keptEnd);
   if (wrongDuration) return wrongDuration;
-  const copied = after.streams ?? [];
-  if (copied.length !== keep.length) return `${copied.length} streams instead of ${keep.length}`;
+  if (before.chapters?.length && !after.chapters?.length) return 'its chapters are gone';
+  const copied = (after.streams ?? []).filter((s) => !isChapterTrack(after, s));
+  // Only Matroska keeps every flag as it is (an mp4 always has a default track of each kind)
+  const flags = ['attached_pic', ...(/matroska/.test(before.format?.format_name) ? ['default', 'forced'] : [])];
+  if (copied.length !== keep.length) return `it has ${copied.length} streams, not ${keep.length}`;
   for (let i = 0; i < keep.length; i++) {
     const original = before.streams.find((s) => s.index === keep[i]);
-    const wrong = streamChange(i, original, copied[i], code);
+    const wrong = streamChange(i, original, copied[i], { code, flags });
     if (wrong) return wrong;
   }
   return null;
 }
+
+/** Whether a stream is a cover image. */
+export const isCover = (stream) => !!stream.disposition?.attached_pic;
 
 /** Whether what verifyRemux() found is a duration (a dropped track may have been the longest: `keptEnd` tells). */
 export const isDurationChange = (wrong) => !!wrong?.startsWith('its duration changed');
@@ -115,7 +128,7 @@ function durationChange(before, after, keptEnd) {
 }
 
 /** What's wrong with one stream of the copy (`b`) against the one it was copied from (`a`), or null. */
-function streamChange(i, a, b, code) {
+function streamChange(i, a, b, { code, flags }) {
   const type = a?.codec_type;
   if (!a || type !== b.codec_type || (a.codec_name ?? '') !== (b.codec_name ?? ''))
     return `stream ${i} is ${b.codec_type} ${b.codec_name}, not ${type} ${a?.codec_name}`;
@@ -124,8 +137,11 @@ function streamChange(i, a, b, code) {
   const languageOf = (s) => code(languageTag(s)) ?? '';
   if ((type === 'audio' || type === 'subtitle') && languageOf(a) !== languageOf(b))
     return `stream ${i} is in ${languageTag(b) || 'no language'}, not ${languageTag(a)}`;
+  const isOn = (s, flag) => !!s.disposition?.[flag];
+  const flag = flags.find((x) => isOn(a, x) !== isOn(b, x));
+  if (flag) return `stream ${i} is ${isOn(b, flag) ? 'now' : 'no longer'} marked ${flag}`;
   // (a cover is a video stream too)
-  return type === 'video' && !a.disposition?.attached_pic ? videoChange(a, b) : null;
+  return type === 'video' && !isCover(a) ? videoChange(a, b) : null;
 }
 
 function videoChange(a, b) {

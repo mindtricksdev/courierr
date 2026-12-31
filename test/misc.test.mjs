@@ -47,6 +47,15 @@ test('the environment: COURIERR__SECTION__KEY overrides, any case; a wrong value
     /COURIERR__BAZARR__URL must be an http\(s\) address/,
   );
   assert.throws(() => readConfig({ COURIERR__DOWNLOADCLIENT__URL: 'deluge://h' }), /unknown download client/);
+  // A % that isn't written %25: said in words, without the password
+  for (const [name, type] of [
+    ['COURIERR__MQTT__URL', 'mqtt'],
+    ['COURIERR__DOWNLOADCLIENT__URL', 'transmission'],
+  ])
+    assert.throws(
+      () => readConfig({ [name]: `${type}://me:50%off@h:1` }),
+      (e) => e instanceof ConfigError && e.message === `${name}: a % in the username or password is written %25`,
+    );
   // The names before 3.2.0 aren't read: the log says what replaced them
   const old = readConfig({
     SEERR_URL: 'http://seerr:5055',

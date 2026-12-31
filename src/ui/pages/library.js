@@ -5,16 +5,16 @@ import { REFRESH, SEPARATOR, toolbar } from '../lib/frame.js';
 import { cell, empty, esc, label, note, row, section, stat, table } from '../lib/html.js';
 import { languagesRun, runTask } from './shared.js';
 
-const RUN = {
+const runNow = (el) => ({
   id: 'pass',
   icon: 'play',
   label: 'Run now',
   title: 'Look for unused languages now',
-  run: () => runTask('library-pass'),
-};
+  run: () => runTask(el, 'library-pass'),
+});
 
 export async function libraryPage(el) {
-  toolbar(REFRESH, SEPARATOR, RUN);
+  toolbar(el, REFRESH, SEPARATOR, runNow(el));
   const { trimmed, failed, pass: job, on: isOn } = await api('/library');
   const run = job?.pass;
   const cleaned = job?.trimmed ?? trimmed.length;
@@ -87,7 +87,7 @@ const languageLabels = (what, codes, kind) =>
 const titleRow = ({ title, kind, instance, files, dropped, kept, freed, at }) =>
   row(
     cell(`<b>${esc(title)}</b> ${label(kind === 'movie' ? 'Movie' : 'Series')}${instanceLabel(instance)}
-      <details class="small muted">
+      <details class="small muted" data-key="${esc(`${title} ${instance ?? ''}`)}">
         <summary>${plural(files.length, 'file')}</summary>
         ${files.map((f) => `<div>${fileName(f.path)}: ${size(f.freed)}</div>`).join('')}
       </details>`),

@@ -1,7 +1,7 @@
 // What more than one page shows: an entry's kind, the languages run, a task started by hand.
 import { attempt, post, toast } from '../lib/api.js';
 import { ago, plural, until } from '../lib/format.js';
-import { show } from '../lib/frame.js';
+import { redraw } from '../lib/frame.js';
 import { esc, statusIcon } from '../lib/html.js';
 
 const KINDS = {
@@ -42,10 +42,10 @@ export function languagesRun(run, isOn, waiting = 0) {
     <div class="small muted">${esc(facts.join(' · '))}</div>`;
 }
 
-/** Runs one of System → Tasks now. */
-export const runTask = (id) =>
+/** Runs one of System → Tasks now, from the page drawing in `el`. */
+export const runTask = (el, id) =>
   attempt(async () => {
     const { result } = await post(`/tasks/${id}`);
     toast(`Done: ${result}`);
-    show();
+    await redraw(el);
   });

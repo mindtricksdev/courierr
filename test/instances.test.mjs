@@ -10,7 +10,7 @@ import { CAP, deletions } from '../src/deletion.mjs';
 import { fromSettings } from '../src/services.mjs';
 import { trimmer } from '../src/tracks.mjs';
 import { downloadCleanup } from '../src/downloads.mjs';
-import { setup, jf, command } from './fakes.mjs';
+import { setup, jf, command, missing } from './fakes.mjs';
 
 const ROOTS = [
   { path: '/data/movies', accessible: true },
@@ -29,10 +29,10 @@ const HARBOR = {
 const HARBOR_4K = { ...HARBOR, id: 3, path: '/data/movies-4k/The Quiet Harbor (2021)', sizeOnDisk: 8 * 2 ** 30 };
 
 /**
- * One Radarr instance with movies (`stillHas`: the ids that keep their file after the rescan); its DELETEs in
- * `deleted`.
+ * One Radarr instance with movies (`stillHas`: the ids that keep their file after the rescan; `history`: that they went
+ * from the disk); its DELETEs in `deleted`.
  */
-function radarrOf(movies, { stillHas = [], down = false } = {}) {
+function radarrOf(movies, { stillHas = [], history = [missing()], down = false } = {}) {
   const deleted = [];
   const route = (method, path, body) => {
     if (down) return [503, {}];
@@ -44,7 +44,8 @@ function radarrOf(movies, { stillHas = [], down = false } = {}) {
       return [200, { ...movies.find((m) => String(m.id) === byId[1]), hasFile: stillHas.includes(Number(byId[1])) }];
     if (method === 'DELETE' && byId) return (deleted.push(Number(byId[1])), [200, {}]);
     if (method === 'GET' && path === '/api/v3/rootfolder') return [200, ROOTS];
-    if (method === 'GET' && path.startsWith('/api/v3/history/movie')) return [200, []];
+    if (method === 'GET' && path.startsWith('/api/v3/history/movie')) return [200, [...history]];
+    if (method === 'GET' && path.startsWith('/api/v3/queue/details')) return [200, []];
     if (method === 'GET' && path.startsWith('/api/v3/log?')) return [200, { records: [] }];
   };
   return Object.assign(route, { deleted });
@@ -118,6 +119,24 @@ test('the 4K instance still has its file → removed from Radarr only, kept in R
     assert.match(
       t.logs.join('\n'),
       /The Quiet Harbor \(2021\) deleted in Jellyfin: removed from Radarr \(2 GB\), kept in Radarr 4K \(Radarr 4K still has its file \(after a rescan\)\), its request stays \(Radarr 4K still has it\)/,
+    );
+  } finally {
+    await t.stop();
+  }
+});
+
+test('the 4K instance still waits for its own copy → removed from Radarr only, the Seerr entry stays', async () => {
+  const radarr = radarrOf([HARBOR]);
+  const radarr4k = radarrOf([{ ...HARBOR_4K, hasFile: false, sizeOnDisk: 0 }], { history: [] });
+  const seerr = seerrFor(1001);
+  const t = await setup({ radarr, radarr4k, seerr, jellyfin: { items: [...OTHER, ITEM] }, sleep: async () => {} });
+  try {
+    t.jellyfin.items = [...OTHER];
+    await t.rescan();
+    assert.deepEqual([radarr.deleted, radarr4k.deleted, seerr.cleared], [[7], [], []]);
+    assert.equal(
+      t.notes()[0].message,
+      'Removed from Radarr, 2 GB freed. Radarr 4K had no file of it, so it stays there.',
     );
   } finally {
     await t.stop();
@@ -311,13 +330,11 @@ test('tracks: every instance’s files; the original language from the instance 
       ],
       languages: async () => LIST,
       assigned: async () => ({
-        series: new Map(),
-        movies: new Map([
-          [7, 1],
-          [3, 2],
-        ]),
-        byTvdb: new Map(),
-        byImdb: new Map([['tt0000001', 1]]),
+        series: [],
+        movies: [
+          { id: 7, ref: 'tt0000001', profile: 1 },
+          { id: 3, ref: 'tt0000002', profile: 2 },
+        ],
       }),
     };
     const logs = [];
@@ -832,13 +849,15 @@ test('downloads: one the library has as good or better stays, and is told, at an
       'Lights.1x02.Extras.mkv',
       '05 - The Interview.mkv',
       'The.Sample.mkv',
+      'Lights.S01E02.mpg',
+      'Lights.disc2.iso',
     ])
       await check(partly, { ...one, [`Lights.S01/${name}`]: [GB] });
-    for (const name of ['Lights.S01E02.mpg', 'Lights.disc2.iso', 'Extras/Lights.S00E01.mkv'])
+    for (const name of ['Lights.S01E02.bin', 'Extras/Lights.S00E01.mkv'])
       await check(loose, { ...one, [`Lights.S01/${name}`]: [GB] });
     await check(loose.replace('S1E1', 'season 1'), {
       ...one,
-      'Lights.S01/Lights.S01E02.flv': [4e7, ep(2, ['Invalid season or episode'])],
+      'Lights.S01/Lights.S01E02.bin': [4e7, ep(2, ['Invalid season or episode'])],
     });
     await check('removed', {
       'Lights.S01/Lights.S01E01.mkv': [9 * GB, ep(1)],

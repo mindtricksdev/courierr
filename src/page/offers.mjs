@@ -22,7 +22,10 @@ export function connectionOffers({ store, svc, find }) {
     if (!svc.current().jellyfin) return null;
     for (const app of [...svc.radarrs(), ...svc.sonarrs()]) {
       const c = fromArr(await app.get('/api/v3/downloadclient').catch(() => null));
-      if (c) return { ...c, from: app.name };
+      if (!c) continue;
+      // Its password, should the app's API give one, never goes to the page: it has to be typed
+      const { password, ...offer } = c;
+      return { ...offer, needsLogin: offer.needsLogin || !!password, from: app.name };
     }
     return null;
   }

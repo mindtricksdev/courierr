@@ -19,8 +19,23 @@ export const person = (name) => String(name ?? '').replace(/(.)@.*$/, '$1');
 export const listed = (list) =>
   list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : String(list[0] ?? '');
 
+/**
+ * Seasons by their numbers: "season 2", "seasons 1 and 2", "Specials" (season 0), "season 1 and Specials"; `more`: what
+ * else there is, in words: "seasons 1, 2 and S03E04".
+ */
+export function seasonsText(numbers, more = []) {
+  const real = numbers.filter((n) => n > 0).sort((a, b) => a - b);
+  const names = [...real, ...(numbers.includes(0) ? ['Specials'] : []), ...more];
+  if (!real.length) return listed(names);
+  return `${real.length > 1 ? 'seasons' : 'season'} ${listed(names)}`;
+}
+
 const DAY = 86400000;
-const dayOf = (ms) => Math.floor(ms / DAY) * DAY;
+/** The day a moment falls on here (TZ), as a date alone is read: its midnight in UTC. */
+function dayOf(ms) {
+  const d = new Date(ms);
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+}
 /** Seconds in words, in whole hours from an hour up: how far something is from its release. */
 const span = (seconds) => duration(seconds < 3600 ? seconds : Math.round(seconds / 3600) * 3600);
 

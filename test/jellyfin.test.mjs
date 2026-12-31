@@ -51,22 +51,23 @@ test('playback over the socket: started, stopped at 21:00, resumed, finished; a 
         PlayState: { PositionTicks: 0 },
       },
     ];
-    t.jellyfin.userData.ep1 = { PlayCount: 0, PlaybackPositionTicks: 0, Played: false };
+    // Jellyfin counts a play as it starts
+    t.jellyfin.userData.ep1 = { PlayCount: 1, PlaybackPositionTicks: 0, Played: false };
     t.jellyfin.log([playing]);
     await until(() => playback(t).length === 1);
     t.jellyfin.log([playing]);
     await until(() => t.logs.some((l) => /again: the same start/.test(l)));
     // Stopped at 21 minutes: Jellyfin keeps the resume point
     clock += 21 * 60000;
-    t.jellyfin.userData.ep1 = { PlayCount: 0, PlaybackPositionTicks: 21 * 60 * TICKS, Played: false };
+    t.jellyfin.userData.ep1 = { PlayCount: 1, PlaybackPositionTicks: 21 * 60 * TICKS, Played: false };
     t.jellyfin.log([stopped]);
     await until(() => playback(t).length === 2);
     clock += 2 * 3600000;
     t.jellyfin.log([playing]);
     await until(() => playback(t).length === 3);
-    // Watched to the end: its play count went up, the resume point cleared
+    // Watched to the end: played, the resume point cleared
     clock += 30 * 60000;
-    t.jellyfin.userData.ep1 = { PlayCount: 1, PlaybackPositionTicks: 0, Played: true };
+    t.jellyfin.userData.ep1 = { PlayCount: 2, PlaybackPositionTicks: 0, Played: true };
     t.jellyfin.log([stopped]);
     await until(() => playback(t).length === 4);
     await t.app.idle();
@@ -100,6 +101,32 @@ test('playback over the socket: started, stopped at 21:00, resumed, finished; a 
       [...new Set(t.notes().map((n) => `${n.tag}|${n.importance}|${n.channel}`))],
       ['jellyfin_playback alex|low|Media playback'],
     );
+  } finally {
+    await t.stop();
+  }
+});
+
+test('watched again: finished only when it was played to the end this time', async () => {
+  const t = await setup({ jellyfin: { items: ITEMS } });
+  const minutesAgo = (n) => new Date(Date.now() - n * 60000).toISOString();
+  const before = { PlaybackPositionTicks: 0, Played: true, LastPlayedDate: minutesAgo(60) };
+  const play = async (after) => {
+    const told = playback(t).length;
+    // Jellyfin 12 leaves what's already played as it is when it starts
+    t.jellyfin.userData.ep1 = before;
+    t.jellyfin.log([{ ...playing, Date: minutesAgo(30) }]);
+    t.jellyfin.userData.ep1 = after;
+    t.jellyfin.log([stopped]);
+    await until(() => playback(t).length === told + 1);
+    return playback(t).at(-1);
+  };
+  try {
+    await until(() => t.jellyfin.connectedSockets() === 1);
+    assert.equal(await play(before), 'alex stopped Far Meridian S01E01 - Pilot', 'only its first minutes');
+    const later = { ...before, LastPlayedDate: minutesAgo(1) };
+    assert.equal(await play(later), 'alex finished Far Meridian S01E01 - Pilot');
+    const resumable = { ...later, PlaybackPositionTicks: 21 * 60 * TICKS };
+    assert.equal(await play(resumable), 'alex stopped Far Meridian S01E01 - Pilot at 21:00');
   } finally {
     await t.stop();
   }
@@ -200,7 +227,11 @@ test('failed login, subtitles that failed: their messages', async () => {
   try {
     await until(() => t.jellyfin.connectedSockets() === 1);
     t.jellyfin.log([
-      { Type: 'AuthenticationFailed', Name: 'Failed login try from mallory', ShortOverview: 'IP address: 10.0.0.9' },
+      {
+        Type: 'AuthenticationFailed',
+        Name: 'Failed login attempt from mallory',
+        ShortOverview: 'IP address: 10.0.0.9',
+      },
       {
         Type: 'SubtitleDownloadFailure',
         Name: 'Subtitles failed to download from OpenSubtitles for Ember Tide',
@@ -214,6 +245,30 @@ test('failed login, subtitles that failed: their messages', async () => {
     assert.deepEqual([auth.persistent, auth.importance, auth.logbook.name], [true, 'high', 'Jellyfin Security']);
     assert.equal(subs.title, "Subtitles for Ember Tide couldn't be downloaded");
     assert.equal(subs.message, "OpenSubtitles didn't have them, or didn't answer.");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a failed login says who, in the server's language too", async () => {
+  const t = await setup({ jellyfin: { items: [], users: { u1: 'sam', u2: 'Ana Pop', u3: 'pop' } } });
+  try {
+    await until(() => t.jellyfin.connectedSockets() === 1);
+    for (const [Name, ShortOverview, user] of [
+      ['Failed login attempt from Ana Pop', 'IP address: 203.0.113.7', 'Ana Pop'],
+      ['Failed login attempt from Not A User', 'IP address: 203.0.113.7', 'Not A User'],
+      ['Fehlgeschlagener Anmeldeversuch von ana pop', 'IP-Adresse: 203.0.113.7', 'Ana Pop'],
+      ['Échec de connexion depuis pop', 'Adresse IP : 203.0.113.7', 'pop'],
+      ['Încercare de conectare eșuată pentru admin', 'Adresa IP: 203.0.113.7', 'admin'],
+      ['sam kullanıcısının giriş denemesi başarısız oldu', 'IP adresi: 203.0.113.7', 'sam'],
+    ]) {
+      const told = t.notes().length;
+      t.jellyfin.log([{ Type: 'AuthenticationFailed', Name, ShortOverview }]);
+      await until(() => t.notes().length > told);
+      const { title, message } = t.notes().at(-1);
+      assert.equal(title, `Failed Jellyfin sign-in as ${user}`);
+      assert.equal(message, `Wrong password from 203.0.113.7. If it wasn't ${user}, check who has access.`);
+    }
   } finally {
     await t.stop();
   }

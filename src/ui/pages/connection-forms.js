@@ -118,6 +118,17 @@ export function readConnection(settings, name) {
   return isEmpty ? null : value;
 }
 
+/**
+ * Says so when a form's secret wasn't kept: one that's saved is never sent to a new address. `before`: the section as
+ * the form showed it (a secret masked), `given`: as it was sent, `after`: as it's saved now.
+ */
+export function sayLostSecret(title, fields, { before, given, after }) {
+  const lost = fields.filter((f) => given?.[f.name] && given[f.name] === before?.[f.name] && !after?.[f.name]);
+  if (lost.length) toast(`${title} is at a new address: type its ${listOf(lost)} again.`, 'error');
+}
+
+const listOf = (fields) => fields.map((f) => f.label).join(' and ');
+
 /** The forms' Test buttons; `path`: where to ask, `more`: what else to send there. */
 export const testOnClick = (root, settings, path, more = {}) =>
   onClick(root, '[data-test]', ({ dataset: { test: kind } }) =>

@@ -1,8 +1,8 @@
 // Courierr's page: plain JavaScript, no framework. Every bit of data comes from Courierr's own API (/api/v1/...).
 // Pages like the *arr apps' (pages/): Activity, Library, Downloads, Settings (General, Connections, Features,
 // Notifications), System (Status, Tasks, Logs). What they share is in lib/.
-import { SIGNED_OUT } from './lib/api.js';
-import { LOCAL, open, setPages } from './lib/frame.js';
+import { SIGNED_OUT, toast } from './lib/api.js';
+import { hasUnsaved, LOCAL, open, setPages } from './lib/frame.js';
 import { activityPage } from './pages/activity.js';
 import { connectionsPage } from './pages/connections.js';
 import { downloadsPage } from './pages/downloads.js';
@@ -26,11 +26,15 @@ setPages({
   '/settings/notifications': { title: 'Notifications', render: notificationsPage, isForm: true },
   '/system/status': { title: 'Status', render: statusPage },
   '/system/tasks': { title: 'Tasks', render: tasksPage },
-  '/system/logs': { title: 'Logs', render: logsPage },
+  '/system/logs': { title: 'Logs', render: logsPage, isLive: true },
 });
 
 addEventListener(SIGNED_IN, (e) => open(e.detail));
-addEventListener(SIGNED_OUT, () => renderSignIn());
+addEventListener(SIGNED_OUT, () => {
+  // What's typed stays on the screen
+  if (hasUnsaved()) toast('You were signed out. Sign in again in another tab, then save here.', 'error');
+  else renderSignIn();
+});
 
 try {
   const { signedIn, user, setup } = await (await fetch('/api/v1/auth', { credentials: 'same-origin' })).json();

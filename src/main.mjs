@@ -7,6 +7,9 @@ import { mqttClient } from './mqtt.mjs';
 import { courierr } from './app.mjs';
 import { AVAILABILITY } from './sensors.mjs';
 
+/** How long a stop waits (ms) for messages on their way (Docker gives it 10 seconds in all). */
+const SENDING = 5000;
+
 const log = (line) => console.log(line);
 let cfg;
 try {
@@ -26,13 +29,11 @@ const mqttConnect = (opts) =>
     ...opts,
   });
 const app = courierr(cfg, { mqttConnect, log });
-await app.start();
-
+// Before the start: a stop can come while an app is waited for
 for (const signal of ['SIGTERM', 'SIGINT']) {
   process.on(signal, async () => {
     log(`courierr: ${signal}, finishing what's in hand`);
-    await app.stop().catch(() => {});
-    await app.idle();
+    await app.finish(SENDING);
     // Said before going (a clean disconnect doesn't send the last will)
     if (app.mqtt.configured()) {
       app.mqtt.publish(AVAILABILITY, 'offline', { qos: 1, retain: true });
@@ -41,3 +42,5 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
     process.exit(0);
   });
 }
+
+await app.start();

@@ -340,6 +340,9 @@ function loadState(file) {
   }
   // From before the waiting ones were told apart: any of them may be one
   if (!state.waiting) Object.assign(state, { waiting: state.done, done: {} });
+  // Before 3.16 the chapters of an mp4 were taken for a missing track: worth another try
+  for (const [path, { why }] of Object.entries(state.failed))
+    if (/\.(mp4|m4v)$/i.test(path) && /streams instead of/.test(why)) delete state.failed[path];
   // A copy a stop cut short goes
   if (state.current) {
     removeIfThere(state.current);

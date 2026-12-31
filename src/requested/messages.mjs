@@ -1,6 +1,6 @@
 // The messages for whoever asked: the notification, and the WhatsApp text for them (sent when Seerr says who they are).
 import { shortAvailable } from '../seerr.mjs';
-import { fulfilled, listed, numbered, poster, reminder, withLink } from '../text.mjs';
+import { fulfilled, listed, numbered, poster, reminder, seasonsText, withLink } from '../text.mjs';
 
 const REQUESTS = { group: 'jellyseerr', channel: 'Media requests' };
 const LIBRARY = { group: 'jellyfin', channel: 'Media library' };
@@ -26,8 +26,8 @@ const common = ({ it, links, who, text, jellyfinUrl }) => ({
  */
 export function seasonsNote({ name, show, seasons, looks, who, arrived, page, seerrUrl, jellyfinUrl, now }) {
   const isSeveral = seasons.length > 1;
-  const [word, are] = isSeveral ? ['seasons', 'are'] : ['season', 'is'];
-  const what = `${name} ${word} ${listed(seasons.toSorted((a, b) => a - b))}`;
+  const are = isSeveral ? 'are' : 'is';
+  const what = `${name} ${seasonsText(seasons)}`;
   const count = countText(looks);
   // Several: the first that came out (not known for one: for none)
   const release = looks.every((l) => l.release) ? { at: Math.min(...looks.map((l) => l.release.at)) } : null;

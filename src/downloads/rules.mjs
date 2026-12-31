@@ -5,7 +5,13 @@ import { inode, trimSlash } from '../files.mjs';
 /** A torrent whose videos weren't imported is only looked into after this long. */
 export const NOT_IMPORTED_AFTER = 2 * 86400000;
 
-const VIDEO = new Set(['.mkv', '.mp4', '.m4v', '.avi', '.ts', '.m2ts', '.mov', '.wmv', '.webm']);
+// The ones Radarr and Sonarr import (their MediaFileExtensions), a disk's image too
+const VIDEO = new Set(
+  (
+    '.mkv .mk3d .mp4 .m4v .avi .divx .xvid .ts .m2ts .mov .qt .wmv .asf .webm .mpg .mpeg .m2v .vob .iso .img .flv .f4v ' +
+    '.rm .rmvb .ogm .ogv .3gp .wtv .dvr-ms .dv .nsv .nuv'
+  ).split(' '),
+);
 // Not the movie or episode itself: a sample, a trailer, the extras. Titles have those words too ("The Interview")
 const SAMPLE = /(^|[._ -])sample([._ -]|$)/i;
 const EXTRA =

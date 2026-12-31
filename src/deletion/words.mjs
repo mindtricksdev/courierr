@@ -8,6 +8,9 @@ export const RED = '#F44336';
 /** Why Janitorr removes something (the message's title says it was Janitorr). */
 export const UNWATCHED = 'Nobody watched it lately.';
 
+/** Whether what's known of something that went (its log says so, it was leaving soon) makes it Janitorr's doing. */
+export const isJanitorrs = ({ inLog, soon }) => inLog || soon;
+
 /** What a check that removes nothing is: a test, or a rehearsal of the cleanup. */
 export const rehearsal = (test) => (test ? 'Test' : 'Dry run');
 

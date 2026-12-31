@@ -10,9 +10,9 @@
 // Nothing else at the top level. The companion app ignores the keys it doesn't know (whatsapp_*, logbook): they're for
 // an automation that does more than the push.
 // A test (check.mjs, test: true) or readable notifications turned off on the page only logs the message instead of
-// publishing it. Each message also goes to the notification connections (notifiers.mjs) and the page's activity list.
-
-import { sendTo } from './notifiers.mjs';
+// publishing it. Each message also goes to the notification connections (delivery.mjs) and the page's activity list.
+import { createHash } from 'node:crypto';
+import { delivery } from './delivery.mjs';
 
 export const TOPIC = 'arr';
 
@@ -34,6 +34,16 @@ const DATA = [
 const RENAMED = { icon: 'notification_icon' };
 // The colors that mean something went wrong
 const REDS = ['#f44336', '#f05050', '#e53935', '#d32f2f'];
+/** Who's watching what is news for this long (ms): it isn't sent later. */
+const PLAYBACK_KEPT = 10 * 60000;
+/** An iPhone's message with a longer tag never arrives (bytes; Apple's limit). */
+const TAG_MOST = 64;
+
+/** A tag as it is, a long one by a hash of it (the same text, the same tag). */
+function shortTag(tag) {
+  if (Buffer.byteLength(tag) <= TAG_MOST) return tag;
+  return `${tag.split(/[ #]/)[0].slice(0, 40)} ${createHash('sha256').update(tag).digest('hex').slice(0, 16)}`;
+}
 
 /**
  * `{ title, message, icon, color, tag, …, whatsapp_to, logbook }` → `{ title, message, data: { … } }` (empty fields
@@ -42,13 +52,15 @@ const REDS = ['#f44336', '#f05050', '#e53935', '#d32f2f'];
 export function notifyCall(note) {
   const data = {};
   for (const k of DATA) if (note[k] !== undefined) data[RENAMED[k] ?? k] = note[k];
+  if (data.tag) data.tag = shortTag(data.tag);
   return clean({ title: note.title, message: note.message, data });
 }
 
 /**
- * `publish(topic, payload, { qos, retain })`: the MQTT client's (tests give a recorder; null: no MQTT); `notify`:
- * whether readable messages go out (a function: the page's setting, read each time); `connections()`: the notification
- * connections (notifiers.mjs) each message also goes to; `journal`: the page's recent activity (journal.mjs).
+ * `publish(topic, payload, { qos, retain, keepFor })`: the MQTT client's (tests give a recorder; null: no MQTT);
+ * `notify`: whether readable messages go out (a function: the page's setting, read each time); `connections()`: the
+ * notification connections (notifiers.mjs) each message also goes to; `journal`: the page's recent activity
+ * (journal.mjs).
  */
 export function outbox({
   publish,
@@ -56,12 +68,12 @@ export function outbox({
   notify: enabled = true,
   now = () => Date.now(),
   connections = () => [],
-  send = sendTo,
+  send,
+  sleep,
   journal = null,
 }) {
   const isOn = () => (typeof enabled === 'function' ? enabled() : enabled);
-  // Each connection's last failure, for the page's health (cleared when it works again)
-  const failing = new Map();
+  const { pass, failing, idle } = delivery({ connections, send, log, now, sleep });
 
   async function notify(note, { test = false } = {}) {
     const call = notifyCall(note);
@@ -72,9 +84,10 @@ export function outbox({
       log(`${why}: ${what}: ${String(call.message ?? '').replaceAll('\n', ' / ')}`);
       return { sent: false, test, note: call };
     }
-    publish?.(`${TOPIC}/notify`, call, { qos: 1 });
+    const keepFor = note.group === 'jellyfin_playback' ? PLAYBACK_KEPT : undefined;
+    publish?.(`${TOPIC}/notify`, call, { qos: 1, keepFor });
     const targets = connections().filter((c) => c.enabled);
-    for (const target of targets) pass(target, call);
+    for (const target of targets) pass(target, call, { keepFor });
     log(`notified ${what}${targets.length ? ` (and ${targets.map((c) => c.name).join(', ')})` : ''}`);
     return { sent: true, note: call };
   }
@@ -86,27 +99,18 @@ export function outbox({
     journal?.add({ kind: data.group ?? 'courierr', subject: title, text: message, level });
   }
 
-  /** One connection's copy; a failure is said once, until it works again. */
-  function pass(connection, call) {
-    const { id } = connection;
-    send(connection, call).then(
-      () => failing.delete(id),
-      (error) => {
-        if (failing.get(id) !== error.message) log(`notify: ${error.message}`);
-        failing.set(id, error.message);
-      },
-    );
-  }
-
   /** arr/event/<source>/<type>: `body` plus when it happened. */
   function event(source, type, body, { test = false } = {}) {
     const payload = clean({ source, type, at: new Date(now()).toISOString(), ...body });
     if (test) log(`test: would tell ${TOPIC}/event/${source}/${type}`);
-    else publish?.(`${TOPIC}/event/${source}/${type}`, payload, { qos: 1 });
+    else {
+      const keepFor = type.startsWith('playback_') ? PLAYBACK_KEPT : undefined;
+      publish?.(`${TOPIC}/event/${source}/${type}`, payload, { qos: 1, keepFor });
+    }
     return payload;
   }
 
-  return { notify, event, failing: () => failing };
+  return { notify, event, failing, idle };
 }
 
 /** Without the fields that say nothing (undefined, null, ''), so the receiver can test for presence. */

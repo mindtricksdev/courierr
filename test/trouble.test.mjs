@@ -137,7 +137,7 @@ test("languages: an instance that may be back in a minute is waited for; one tha
   const bazarr = {
     profiles: async () => [],
     languages: async () => [],
-    assigned: async () => ({ series: new Map(), movies: new Map(), byTvdb: new Map(), byImdb: new Map() }),
+    assigned: async () => ({ series: [], movies: [] }),
   };
   const job = trimmer({
     radarr,

@@ -28,6 +28,10 @@ function seerrState() {
       },
     ],
     issues: [],
+    // When its first user was made
+    born: '2025-01-01T10:00:00.000Z',
+    // What it knows of the seasons of any show
+    seasons: undefined,
     movies: {
       700101: { title: 'Ember Tide', releaseDate: '2021-09-15', overview: 'Sand.', posterPath: '/ember-tide.jpg' },
       11: { title: 'Older Hills', releaseDate: '1999-01-01', overview: '', posterPath: null },
@@ -81,11 +85,13 @@ function seerrState() {
             requests: s.requests
               .filter((r) => String(r.media.tmdbId) === m[2])
               .map((r) => ({ id: r.id, createdAt: r.createdAt, requestedBy: r.requestedBy })),
+            seasons: s.seasons,
           },
         },
       ];
     }
     if (p === '/api/v1/request/count') return [200, { total: s.requests.length, processing: 0 }];
+    if (p === '/api/v1/auth/me') return [200, { id: 1, createdAt: s.born }];
   };
   return s;
 }
@@ -267,6 +273,151 @@ test("a season told as available too early (before 3.13: the show's others were 
   }
 });
 
+test('a request completed because what it asked for was deleted is not "available"', async () => {
+  const s = seerrState();
+  const t = await setup({ seerr: s.route });
+  const ask = (id, more) =>
+    s.requests.push({
+      id,
+      status: 2,
+      createdAt: ago(0),
+      updatedAt: ago(0),
+      requestedBy: ANA,
+      modifiedBy: null,
+      ...more,
+    });
+  const told = async () => {
+    await t.app.poller.poll();
+    await t.app.idle();
+    return seerrEvents(t).filter((e) => e.startsWith('available'));
+  };
+  const show = { mediaType: 'tv', tmdbId: 800201, tvdbId: 900201, status: 4, status4k: 1 };
+  try {
+    ask(2, { type: 'movie', media: { mediaType: 'movie', tmdbId: 700101, status: 3 } });
+    ask(3, { type: 'tv', seasons: [{ seasonNumber: 1 }], media: show });
+    ask(4, { type: 'tv', seasons: [{ seasonNumber: 2 }], media: show });
+    assert.deepEqual(await told(), []);
+    // Seerr's nightly look: the movie and season 1 went; the show stays, with season 2
+    s.seasons = [
+      { seasonNumber: 1, status: 7, status4k: 1 },
+      { seasonNumber: 2, status: 5, status4k: 7 },
+    ];
+    s.requests[1].media.status = 7;
+    for (const r of s.requests.slice(1)) Object.assign(r, { status: 5, updatedAt: ago(-1) });
+    assert.deepEqual(await told(), ['available Copper Lane (2026)']);
+    assert.match(t.logs.join('\n'), /request 2 is completed, but what it asked for was deleted/);
+    assert.match(t.logs.join('\n'), /request 3 is completed, but what it asked for was deleted/);
+    assert.equal((await told()).length, 1, 'looked at once');
+  } finally {
+    await t.stop();
+  }
+});
+
+test("Seerr can't read a title for a moment (TMDB): told with it at a next poll, with Jellyfin's, or without after 10 minutes", async () => {
+  const s = seerrState();
+  let clock = Date.now();
+  const iso = () => new Date(clock).toISOString();
+  const t = await setup({ seerr: s.route, now: () => clock });
+  const ask = (id, tmdbId, more) => {
+    const media = { mediaType: 'movie', tmdbId, status: 3 };
+    s.requests.push({
+      id,
+      status: 2,
+      type: 'movie',
+      createdAt: iso(),
+      updatedAt: iso(),
+      requestedBy: ANA,
+      media,
+      ...more,
+    });
+  };
+  const poll = async () => {
+    await t.app.poller.poll();
+    await t.app.idle();
+    return seerrEvents(t);
+  };
+  try {
+    ask(2, 700102);
+    s.issues.push({
+      id: 1,
+      issueType: 2,
+      status: 1,
+      createdAt: iso(),
+      media: { mediaType: 'tv', tmdbId: 800203 },
+      createdBy: ANA,
+    });
+    assert.deepEqual(await poll(), []);
+    clock += 6 * 60000;
+    s.movies[700102] = { title: 'Glass Comet', releaseDate: '2024-01-01' };
+    assert.deepEqual(
+      await poll(),
+      ['requested Glass Comet (2024)'],
+      'however long ago the last poll that told all was',
+    );
+    clock += 5 * 60000;
+    assert.deepEqual((await poll()).slice(1), ['issue a show']);
+    // In Jellyfin already
+    t.jellyfin.items.push(jf.movie('m-sky', 'Northbound Sky', 2020, 700103));
+    await t.rescan();
+    ask(3, 700103);
+    assert.deepEqual((await poll()).slice(2), ['requested Northbound Sky (2020)']);
+    // Nowhere, for 10 minutes
+    ask(4, 700104);
+    for (let i = 0; i < 9; i++) {
+      assert.equal((await poll()).length, 3);
+      clock += 60000;
+    }
+    clock += 2 * 60000;
+    assert.deepEqual((await poll()).slice(3), ['requested A movie']);
+    assert.equal(t.logs.filter((l) => /title isn't known: asked again/.test(l)).length, 3, 'said once for each');
+    assert.equal((await poll()).length, 4);
+  } finally {
+    await t.stop();
+  }
+});
+
+test('another Seerr (a new install, its numbers from 1 again): its requests are followed from then on, nothing told from before', async () => {
+  const s = seerrState();
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-seerr-'));
+  const followed = () => JSON.parse(readFileSync(join(dir, 'requested.json'), 'utf8')).told;
+  const poll = async () => {
+    await t.app.poller.poll();
+    await t.app.idle();
+    return seerrEvents(t);
+  };
+  const movie = (id, status, minutes) => ({
+    id,
+    status,
+    type: 'movie',
+    createdAt: ago(minutes),
+    updatedAt: ago(minutes),
+    requestedBy: ANA,
+    modifiedBy: null,
+    media: { mediaType: 'movie', tmdbId: 700101, status: status === 5 ? 5 : 3 },
+  });
+  s.requests.push({ ...movie(2, 2, 500), media: { mediaType: 'movie', tmdbId: 11, status: 3 } });
+  s.issues.push({ id: 40, issueType: 2, status: 1, createdAt: ago(900), media: { mediaType: 'movie', tmdbId: 11 } });
+  const old = { 1: { request: 1, title: 'Ember Tide (2021)', told: null, last: Date.now() } };
+  writeFileSync(join(dir, 'requested.json'), JSON.stringify({ since: Date.now() - 9e6, told: old }));
+  const t = await setup({ seerr: s.route, dataDir: dir });
+  try {
+    assert.deepEqual(await poll(), []);
+    assert.deepEqual(Object.keys(followed()), ['1']);
+    s.born = '2026-06-01T10:00:00.000Z';
+    s.requests = [movie(1, 5, 900), movie(2, 5, 800)];
+    s.issues = [];
+    assert.deepEqual(await poll(), [], "its request 2 isn't the one that waited");
+    await t.app.requested.check();
+    assert.deepEqual(followed(), {}, 'what waits for its messages was of the old one');
+    s.requests.push({ ...movie(3, 2, 0), media: { mediaType: 'movie', tmdbId: 11, status: 3 } });
+    s.issues.push({ id: 1, issueType: 2, status: 1, createdAt: ago(0), media: { mediaType: 'movie', tmdbId: 11 } });
+    assert.deepEqual(await poll(), ['requested Older Hills (1999)', 'issue Older Hills (1999)']);
+  } finally {
+    await t.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the poller's payloads are Seerr's own webhook payloads (its default template)", async () => {
   const s = seerrState();
   const t = await setup({ seerr: s.route });
@@ -306,6 +457,32 @@ test("the poller's payloads are Seerr's own webhook payloads (its default templa
     assert.ok(truncate('word '.repeat(200)).endsWith('word…'));
   } finally {
     await t.stop();
+  }
+});
+
+test('an event is written down before its message goes: a crash in between never tells it twice', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-seerr-'));
+  const s = seerrState();
+  const t = await setup({ seerr: s.route, dataDir: dir });
+  try {
+    await t.app.poller.poll();
+    const written = [];
+    const { publish } = t.mqtt;
+    t.mqtt.publish = (topic, ...rest) => {
+      if (topic.startsWith('arr/event/seerr/'))
+        written.push(Object.keys(JSON.parse(readFileSync(join(dir, 'seerr.json'), 'utf8')).requests));
+      return publish.call(t.mqtt, topic, ...rest);
+    };
+    const media = { mediaType: 'movie', tmdbId: 700101, status: 3 };
+    const asked = { createdAt: ago(0), updatedAt: ago(0), requestedBy: ANA, modifiedBy: null };
+    s.requests.push({ id: 90, status: 2, type: 'movie', media, ...asked });
+    await t.app.poller.poll();
+    await t.app.idle();
+    assert.equal(written.length, 1);
+    assert.ok(written[0].includes('90'));
+  } finally {
+    await t.stop();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -543,7 +720,13 @@ test('MEDIA_AVAILABLE → how long it took (request → Radarr import), who aske
     );
     assert.deepEqual(
       [note.icon, note.color, note.tag, note.group, note.image],
-      ['mdi:check-circle', '#2196F3', 'jellyseerr_available', 'jellyseerr', 'https://image.tmdb.org/ember-tide.jpg'],
+      [
+        'mdi:check-circle',
+        '#2196F3',
+        'jellyseerr_available 700101',
+        'jellyseerr',
+        'https://image.tmdb.org/ember-tide.jpg',
+      ],
     );
     assert.deepEqual(note.logbook, {
       name: 'Seerr',
@@ -555,7 +738,7 @@ test('MEDIA_AVAILABLE → how long it took (request → Radarr import), who aske
       title: 'Ember Tide (2021) is now available',
       message: 'Requested by Ana. It took 1 hour 25 minutes.',
       data: {
-        tag: 'jellyseerr_available',
+        tag: 'jellyseerr_available 700101',
         group: 'jellyseerr',
         channel: 'Media requests',
         color: '#2196F3',
@@ -672,13 +855,16 @@ test("approved, failed, issue: titles, icons, colours, tags; anything else isn't
     assert.equal(approved.message, 'Requested by ana, approved automatically.');
     assert.deepEqual(
       [approved.icon, approved.color, approved.tag],
-      ['mdi:download-circle', '#4CAF50', 'jellyseerr_approved'],
+      ['mdi:download-circle', '#4CAF50', 'jellyseerr_approved 700101'],
     );
     assert.equal(failed.title, 'The request for Ember Tide (2021) failed');
-    assert.deepEqual([failed.icon, failed.color, failed.tag], ['mdi:alert-circle', '#F44336', 'jellyseerr_failed']);
+    assert.deepEqual(
+      [failed.icon, failed.color, failed.tag],
+      ['mdi:alert-circle', '#F44336', 'jellyseerr_failed 700101'],
+    );
     assert.deepEqual([issue.title, issue.message], ['Someone reported a problem with Ember Tide (2021)', '"Sand."']);
     assert.equal(custom.message, 'Requested by bob, approved automatically.');
-    assert.deepEqual([issue.icon, issue.color, issue.tag], ['mdi:alert-octagon', '#FF9800', 'jellyseerr_issue']);
+    assert.deepEqual([issue.icon, issue.color, issue.tag], ['mdi:alert-octagon', '#FF9800', 'jellyseerr_issue 700101']);
     assert.equal(custom.actions[0].uri, 'https://seerr.example/tv/5');
     assert.equal(more, undefined);
     assert.equal(approved.whatsapp_to, undefined, 'only "available" goes to WhatsApp');

@@ -109,14 +109,16 @@ export function pageApi({
   const api = {
     // ---- what it shows
 
-    'GET /api/v1/status': async () => {
-      const version = await latest();
+    // (`fresh`: the connections as they are now, not as they were a moment ago)
+    'GET /api/v1/status': async ({ query }) => {
+      const connections = await checks.list({ isFresh: query.has('fresh') });
+      const version = latest();
       return {
         version: VERSION,
         latest: version,
         updateAvailable: !!version && newer(version, VERSION),
         time: new Date(now()).toISOString(),
-        connections: await checks.list(),
+        connections,
         health: await health(),
         status: status(),
         features: store.get().features,
@@ -207,8 +209,8 @@ export function pageApi({
       needsSignIn(user, 'confirm deletions');
       const ids = Array.isArray(body.ids) ? body.ids : null;
       log(`page: ${user} confirmed ${heldDeletions(ids)}`);
-      await deletions.confirm(ids);
-      return deletions.heldList();
+      const results = await deletions.confirm(ids);
+      return { held: deletions.heldList(), said: results.map((r) => r?.note.message).filter(Boolean) };
     },
 
     'POST /api/v1/deletions/dismiss': ({ body, user }) => {

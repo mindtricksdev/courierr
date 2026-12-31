@@ -57,6 +57,7 @@ export function courierr(
     now = () => Date.now(),
     sleep,
     WebSocketImpl,
+    commandMs,
     commandPollMs,
     sensorsSoonMs = 15000,
     socketBackoff,
@@ -211,7 +212,9 @@ export function courierr(
     notify,
     log,
     jellyfinUrl: jellyfinPublic,
-    ahead: janitorrAhead(cfg.janitorrDir, log),
+    // (the WhatsApp text rides on the MQTT message)
+    hasWhatsApp: () => mqtt.configured(),
+    ahead: janitorrAhead({ dir: cfg.janitorrDir, arrs: () => [...svc.radarrs(), ...svc.sonarrs()], log }),
     file: file('leaving.json'),
     now,
   });
@@ -240,6 +243,7 @@ export function courierr(
     changed: () => sensors.soon(),
     now,
     sleep,
+    commandMs,
     commandPollMs,
     file: file('deletions.json'),
   });
@@ -281,6 +285,12 @@ export function courierr(
   const poller = seerrPoller({
     seerr: svc.seerr,
     handle: (p) => track(seerr.handle(p)),
+    titleOf: (mediaType, tmdb) => {
+      const type = mediaType === 'tv' ? 'Series' : 'Movie';
+      const item = library.all().find((r) => r.type === type && !r.leaving && String(r.tmdb) === String(tmdb));
+      return item ? `${item.name}${item.year ? ` (${item.year})` : ''}` : '';
+    },
+    onAnother: () => requested.startOver(),
     log,
     file: file('seerr.json'),
     now,
@@ -442,6 +452,12 @@ export function courierr(
     /** Resolves once everything in hand has been handled. */
     async idle() {
       while (busy.size) await Promise.all([...busy]);
+    },
+    /** A clean stop: what's in hand is finished, and what's being sent goes (`ms` at most). */
+    async finish(ms) {
+      await this.stop().catch((error) => log(`courierr: ${error.message}`));
+      await this.idle();
+      await box.idle(ms);
     },
     async stop() {
       // A deletion being checked isn't waited for: it's kept in /config and resumed at the next start

@@ -84,7 +84,9 @@ export function webServer({ port, gate, api, open = {}, authInfo = () => ({}), f
       req.on('end', () => {
         const text = Buffer.concat(chunks).toString();
         try {
-          done(text ? JSON.parse(text) : {});
+          const given = text ? JSON.parse(text) : {};
+          if (given && typeof given === 'object') done(given);
+          else fail(new AuthError(400, 'not a JSON object'));
         } catch {
           fail(new AuthError(400, 'not JSON'));
         }
@@ -105,7 +107,8 @@ export function webServer({ port, gate, api, open = {}, authInfo = () => ({}), f
   }
 
   async function handle(req, res) {
-    const url = new URL(req.url, 'http://courierr');
+    const url = URL.parse(req.url, 'http://courierr');
+    if (!url) return send(res, 400, { error: 'not an address' });
     const path = url.pathname.replace(/\/+$/, '') || '/';
     if (path === '/ping') return send(res, 200, 'OK');
     if (path.startsWith('/api/')) return handleApi(req, res, { path, query: url.searchParams });
@@ -140,7 +143,8 @@ export function webServer({ port, gate, api, open = {}, authInfo = () => ({}), f
     const route = api[call] ?? api[call.replace(/\/[^/]+$/, '/:name')];
     if (!route) return send(res, 404, { error: 'not found' });
     const given = await sent();
-    const name = decodeURIComponent(path.split('/').pop());
+    // (every name there is is a plain one)
+    const name = path.split('/').pop();
     const out = await route({ user, name, query, body: given, req });
     return send(res, 200, out ?? { ok: true });
   }

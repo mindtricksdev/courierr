@@ -303,6 +303,18 @@ export const jf = {
 
 // ---- MQTT
 
+/** Listens on `port`, again and again for a while: a port let go of may be another connection's for a moment. */
+async function listenOn(server, port, tries = 100) {
+  const error = await new Promise((done) => {
+    server.once('error', done);
+    server.listen(port, '127.0.0.1', () => (server.off('error', done), done(null)));
+  });
+  if (!error) return;
+  if (error.code !== 'EADDRINUSE' || !tries) throw error;
+  await new Promise((done) => setTimeout(done, 20));
+  await listenOn(server, port, tries - 1);
+}
+
 /** A broker that takes one user, keeps retained messages, records every PUBLISH, answers pings. */
 export async function fakeBroker({ username = 'courierr', password = 'secret', port = 0 } = {}) {
   const published = [];
@@ -352,7 +364,7 @@ export async function fakeBroker({ username = 'courierr', password = 'secret', p
       }
     });
   });
-  await new Promise((done) => server.listen(port, '127.0.0.1', done));
+  await listenOn(server, port);
   return {
     port: server.address().port,
     published,
@@ -394,9 +406,17 @@ export const until = async (what, ms = 4000) => {
 };
 
 /** Radarr's rescan: a command, completed when asked about. */
-export const command = (method, path, body, { status = 'completed' } = {}) => {
+/** What Radarr's (Sonarr's: with the episode's id) history says once a rescan found a file missing from the disk. */
+export const missing = (episodeId, minutesAgo = 0) => ({
+  eventType: episodeId ? 'episodeFileDeleted' : 'movieFileDeleted',
+  date: new Date(Date.now() - minutesAgo * 60000).toISOString(),
+  data: { reason: 'MissingFromDisk' },
+  ...(episodeId && { episodeId }),
+});
+
+export const command = (method, path, body, { status = 'completed', result } = {}) => {
   if (method === 'POST' && path === '/api/v3/command') return [201, { id: 42, name: body.name, status: 'queued' }];
-  if (method === 'GET' && path === '/api/v3/command/42') return [200, { id: 42, status }];
+  if (method === 'GET' && path === '/api/v3/command/42') return [200, { id: 42, status, result }];
 };
 
 /**
@@ -430,6 +450,7 @@ export async function setup({
   start = true,
   now,
   sleep,
+  commandMs,
   itemBatchMs = 0,
   port = null,
   notifySend,
@@ -508,7 +529,11 @@ export async function setup({
       features: { cleanupOnDelete: true, ...features },
       notifications,
       seerr: { url: apps.seerr.url, apiKey: 'seerr-key' },
-      general: { seerrPublicUrl: 'https://seerr.example', jellyfinPublicUrl: 'https://watch.example' },
+      general: {
+        seerrPublicUrl: 'https://seerr.example',
+        jellyfinPublicUrl: 'https://watch.example',
+        checkUpdates: false,
+      },
       ...pageSettings,
     },
     overrides: cfg.overrides,
@@ -521,6 +546,7 @@ export async function setup({
     notifySend,
     discover,
     log: (l) => logs.push(l),
+    commandMs,
     commandPollMs: 5,
     sensorsSoonMs: 3600000,
     socketBackoff: [0.05],

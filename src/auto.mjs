@@ -3,7 +3,8 @@
 // server, together with whatever else needs nothing typed: Bazarr when its folder is mounted too, the download client
 // when Radarr's is (its login is in there), a client and a broker without a login. Mounting the folder is the
 // permission to send its key there. One mounted later, or slower to start, is connected the same way. Every 30 s until
-// all are there; without a mounted folder nothing is sent, and the page's setup asks (page.mjs).
+// all are there, but for one taken out on the page; without a mounted folder nothing is sent, and the page's setup asks
+// (page.mjs).
 import { trouble } from './trouble.mjs';
 
 const EVERY = 30000;
@@ -17,7 +18,8 @@ export function autoConnect({ store, find, test, log, now, everyMs = EVERY }) {
   const wrong = Object.fromEntries(Object.keys(NAMES).map((k) => [k, trouble({ name: 'setup', log, now })]));
   let timer = null;
   let stopped = false;
-  const missing = () => Object.keys(NAMES).filter((k) => !store.connections()[k]);
+  const isTakenOut = (k) => store.get().disconnected.includes(k);
+  const missing = () => Object.keys(NAMES).filter((k) => !store.connections()[k] && !isTakenOut(k));
   const hasKey = (k) => store.view().keyFiles[k] || store.locked().includes(`${k}.apiKey`);
 
   async function connect(k, found) {
@@ -33,8 +35,10 @@ export function autoConnect({ store, find, test, log, now, everyMs = EVERY }) {
       const set = store.view();
       const { downloadClient: dc, mqtt } = found;
       // One with a login is tried on its own, after this
-      if (dc && !dc.needsLogin && !dc.from && !set.downloadClient) next.downloadClient = { type: dc.type, url: dc.url };
-      if (mqtt && !mqtt.needsLogin && !set.mqtt) next.mqtt = { url: mqtt.url };
+      const isFree = (name) => !set[name] && !isTakenOut(name);
+      if (dc && !dc.needsLogin && !dc.from && isFree('downloadClient'))
+        next.downloadClient = { type: dc.type, url: dc.url };
+      if (mqtt && !mqtt.needsLogin && isFree('mqtt')) next.mqtt = { url: mqtt.url };
     }
     // Set on the page meanwhile: that one stays
     if (store.connections()[k]) return;
@@ -60,7 +64,7 @@ export function autoConnect({ store, find, test, log, now, everyMs = EVERY }) {
 
   async function round() {
     await look().catch((error) => log(`setup: ${error.message}`));
-    // All there: done. One taken out on the page later stays out until the next start
+    // All there: done
     if (stopped || !missing().length) return;
     timer = setTimeout(round, everyMs);
     timer.unref?.();

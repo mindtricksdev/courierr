@@ -3,7 +3,7 @@
 //   started    a start with no stop of the same item by the same user in the last 6 hours
 //   resumed    a start within 6 hours of such a stop
 //   stopped    a stop before the end (with where it stopped: the user's resume position)
-//   finished   a stop where Jellyfin counted it played (its play count went up, or it's played with no resume point)
+//   finished   a stop where Jellyfin marked it played to the end (activity.mjs)
 // A second start of the same item within a minute is the same start.
 import { onDevice } from './device.mjs';
 import { clock, watching, person, poster, eventItem, pad } from './text.mjs';
@@ -34,7 +34,7 @@ export function playbackTracker({ now = () => Date.now() } = {}) {
       stops.delete(key);
       return { kind: stop ? 'resumed' : 'started' };
     },
-    /** What its start knew (device, client, play count), or null. */
+    /** What its start knew (device, client, date), or null. */
     started: (key) => starts.get(key) ?? null,
     /** A stop → { kind: 'stopped' | 'finished' }. */
     stop(key, finished) {

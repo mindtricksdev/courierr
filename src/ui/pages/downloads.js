@@ -34,7 +34,7 @@ const RULE =
   'else reported with the reason.';
 
 export async function downloadsPage(el) {
-  toolbar(REFRESH, SEPARATOR, CHECK);
+  toolbar(el, REFRESH, SEPARATOR, CHECK);
   const { on: isOn, at, client, torrents, status, history } = await api('/downloads');
   const notImported = status?.notImported ?? 0;
   const off = `<div class="section">

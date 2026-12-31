@@ -188,7 +188,8 @@ digits, and no other \*arr app uses it. It looks and works like the \*arr apps: 
 </details>
 
 **Signing in.** Only a Jellyfin administrator can sign in. Jellyfin checks the password, so Courierr keeps no accounts
-of its own. Five passwords that Jellyfin refuses make that address wait 15 minutes.
+of its own. Five passwords that Jellyfin refuses make that address wait 15 minutes (behind a reverse proxy, that's
+everyone who isn't signed in yet).
 
 **The first start.** Courierr looks for the apps on their usual container names (`seerr`, `jellyseerr`, `overseerr`,
 `bazarr`, `transmission`, `qbittorrent`, `mosquitto`, `mqtt`, `emqx`), and only where a name points to a private address.
@@ -248,7 +249,9 @@ Add as many as you like in **Settings → Notifications**:
 | **Webhook** | any URL. It gets the message as JSON |
 | **MQTT and Home Assistant** | Settings → Connections → MQTT ([details below](#home-assistant-and-mqtt)) |
 
-Everything also shows on the page, so you see it even with no notifications at all.
+Everything also shows on the page, so you see it even with no notifications at all. When a service can't be reached or
+asks to slow down, the message is sent again for up to an hour, in order. (Not when it was reached and something went
+wrong after: it may have the message already.)
 
 ## How each job works
 
@@ -262,7 +265,8 @@ using the language profile that title has in Bazarr, it keeps:
   tag stay too, while there's nothing in your languages inside the file.
 - **Audio** in the original language (from Radarr or Sonarr), in your profile's languages, and audio with no language
   tag. Other dubs go.
-- **Everything else**: the video, cover art, fonts, chapters.
+- **Everything else**: the video, fonts, chapters. (An `.mkv` with a cover image in it is left as it is: a copy would
+  make the cover a second video track.)
 
 So a Spanish household with a Korean film keeps the Korean audio, the Spanish and English subtitles, and loses the
 rest.
@@ -313,6 +317,12 @@ Here's what Smart does, straight from Jellyfin's code:
 Which audio plays? The file's default track, unless the user turned off "Play default audio track". Courierr never
 sets an audio preference, so the original audio stays first.
 
+Jellyfin also has **Remember subtitle selections**, on for everyone unless turned off. It remembers which track number was
+playing on each title, not the language, so it picks the wrong subtitles once a file gets better ones or loses some.
+Courierr turns it off for every user: each title starts with the right subtitles. You can still pick others while you
+watch; they're just not remembered for the next time. (Jellyfin's **Remember audio selections** stays as each user has it.
+It decides which audio plays, and so whether subtitles are needed.)
+
 If someone later picks another subtitle language for themselves, Courierr leaves it. It only sets the language again
 when Bazarr's first language changes, or for a new user. It checks every 10 minutes.
 
@@ -354,9 +364,14 @@ When you delete something in Jellyfin, Courierr removes it from the rest of your
   happens.
 - **It has to stay gone** for 30 seconds. An upgrade swaps the file, and Jellyfin briefly drops the old item.
 - **Radarr or Sonarr check first.** They rescan that movie or show. If they still have a file, nothing is removed.
+- **Only when the file went missing from the disk.** Radarr's or Sonarr's own history has to say so, or it was Janitorr:
+  its log says so, or the file was leaving soon and they no longer want it. If you deleted a bad file in Radarr or
+  Sonarr to get a better one, or a new one is already on its way, nothing is removed.
 - **When in doubt, nothing happens.** If an app doesn't answer, a rescan fails, or a disk isn't mounted, nothing is
   removed, and the message says why. After a restart of the whole server, an app that's still starting gets 10 minutes.
 - **Not right after an import.** Imported, upgraded or renamed in the last 10 minutes? Nothing is removed.
+- **It looks twice.** Right before each removal, Courierr asks all of this once more: something can come back while it
+  waits its turn.
 - **Only an exact match.** A movie is matched by its TMDB id, a show by its TVDB id. Only when Jellyfin has no id for
   it, by title and year, and only if exactly one matches.
 - **Every Radarr and Sonarr.** The movie or show is looked for in each one Seerr knows (4K too). It's removed from
@@ -368,7 +383,8 @@ When you delete something in Jellyfin, Courierr removes it from the rest of your
   seconds apart. And if a root folder looks empty to Courierr (a disk that isn't mounted), nothing is removed.
 - **Then:** the movie or show is removed from Radarr or Sonarr (with no import exclusion, so it can come back), a
   season or episode is unmonitored, and the Seerr request is cleared so it can be requested again. In a season that's
-  still airing only the episodes you deleted are unmonitored: the next ones still come.
+  still airing only the episodes you deleted are unmonitored: the next ones still come. A show left with no
+  episode in Jellyfin stays in Sonarr while it waits for others or downloads them.
 - **A restart loses nothing.** A deletion being checked is kept in `/config` and checked again at the next start.
 
 Courierr never deletes media itself for this. Radarr and Sonarr do, for something you already deleted in Jellyfin.
@@ -394,8 +410,9 @@ automation:
 
 Each message is exactly the data of a Home Assistant notify action: a title, a message, and the companion app's
 options (poster, buttons, colour). A few extras ride along, which the companion app ignores: `logbook`, and for a
-request that became available (and each new episode of a requested show), `whatsapp_to` (the requester's Seerr email or
-name) and `whatsapp_message`, which ends with a link to the episode, season or movie in Jellyfin. They're there if you
+request that became available, each new episode of a requested show, and what's leaving soon, `whatsapp_to` (the
+requester's Seerr email or name) and `whatsapp_message`, which ends with a link to the episode, season or movie in
+Jellyfin. They're there if you
 want to build more yourself, for example an automation that messages the person who asked through a WhatsApp
 integration.
 
@@ -410,7 +427,7 @@ Some examples (made-up titles):
 | A request failed | **The request for The Glass Orchard (2024) failed**<br>Radarr didn't take it. Request it again, or check Radarr. | Red | `seerr/failed` |
 | An issue was reported | **Ana reported an audio problem with The Glass Orchard (2024)**<br>"No sound in the last scene" | The text is the reporter's comment | `seerr/issue` |
 | Something new in Jellyfin | **The Glass Orchard (2024) was added to Jellyfin**<br>*its overview*<br><br>**New episode of Harbor Lights**<br>S2E3 "The Tide" is ready to watch. Released 2 days ago. | The poster from Jellyfin, a "View on IMDB" button. A new show once, not once per season and episode | `jellyfin/item_added` |
-| Janitorr put it in Leaving Soon | **Harbor Lights season 2 is leaving in 2 weeks**<br>It stays if someone watches it. Requested 4 months ago by Ana, who gets a WhatsApp reminder. | The 2 weeks are Janitorr's own `leaving-soon`, read from its `application.yml` (`/janitorr` mounted). "Is leaving soon" when there's no certain day: its settings aren't there, or `leaving-soon-threshold-offset-percent` is set. Once per movie or show season, between 10:00 and 21:00; what comes together is one message. WhatsApp-ready text for whoever requested it, unless they've watched it all (then: "Requested 4 months ago by Ana, who watched it 3 months ago."); sending it takes your own automation (`whatsapp_to`, above): "Harbor Lights season 2 will be removed in about 2 weeks because nobody has watched it lately. You requested it 4 months ago. You're on episode 4 of 10. Play it before then to keep it, or request it again later." Janitorr does this for shows only when Sonarr keeps them in season folders | `jellyfin/leaving_soon` |
+| Janitorr put it in Leaving Soon | **Harbor Lights season 2 is leaving in 2 weeks**<br>It stays if someone watches it. Requested 4 months ago by Ana, who gets a WhatsApp reminder. | The 2 weeks are Janitorr's own `leaving-soon`, read from its `application.yml` (`/janitorr` mounted). "Within 2 weeks" when it can go sooner: the disk just filled past one of Janitorr's free space levels, its settings changed lately, Janitorr or Courierr was off for a while, or something has a tag Janitorr goes by. "Is leaving soon" when there's no telling: its settings aren't there, `leaving-soon-threshold-offset-percent` is set, or it's there for a tag and the disk isn't full enough yet. While Janitorr only rehearses (`dry-run`), nothing is said. Once per movie or show season, between 10:00 and 21:00; what comes together is one message. WhatsApp-ready text for whoever requested it, unless they've watched it all (then: "Requested 4 months ago by Ana, who watched it 3 months ago."); sending it takes your own automation (`whatsapp_to`, above): "Harbor Lights season 2 will be removed in about 2 weeks because nobody has watched it lately. You requested it 4 months ago. You're on episode 4 of 10. Play it before then to keep it, or request it again later." Janitorr does this for shows only when Sonarr keeps them in season folders | `jellyfin/leaving_soon` |
 | Someone plays something | **sam is watching Harbor Lights S02E03**<br>"The Tide" on Living Room TV.<br><br>**sam resumed …** / **sam finished …** | Low importance, the poster; one notification per user (the newest replaces the last). A TV that only gives its model number is named by its brand ("Philips TV"); the name you give it in Jellyfin → Dashboard → Devices wins. Resumed: within 6 hours of stopping the same item. A stop alone sends nothing | `jellyfin/playback_started`, `..._resumed`, `..._stopped`, `..._finished` |
 | A failed login | **Failed Jellyfin sign-in as sam**<br>Wrong password from 203.0.113.7. If it wasn't sam, check who has access. | High importance, stays until dismissed; a logbook entry | `jellyfin/authentication_failure` |
 | Subtitles that failed | **Subtitles for Harbor Lights S02E03 couldn't be downloaded**<br>OpenSubtitles didn't have them, or didn't answer. | | `jellyfin/subtitle_failure` |
@@ -471,17 +488,18 @@ Courierr replaces a file it cleaned up with one that has the same owner, group a
 
 ## What it keeps
 
-Courierr keeps small files in `/config`: its settings, where it is in Seerr's and Jellyfin's news, an index of your
-Jellyfin library, the deletions being checked (and when the last hour's removals happened, for the limit of 5), the
+Courierr keeps small files in `/config`: its settings (and, if that file ever can't be read, a copy of it as
+`settings.json.bad`, before a new one is written), where it is in Seerr's and Jellyfin's news, the requests it's waiting
+to announce, an index of your Jellyfin library, the deletions being checked (and when the last hour's removals happened, for the limit of 5), the
 files it has looked at, the recent activity, and its logs (`/config/logs/courierr.txt`, rotated at 1 MB). Keep `/config`
 on a volume, so nothing is missed across restarts.
 
 ## Health checks
 
 - `GET /ping` answers `OK`.
-- The image's own health check is healthy when Courierr reached Seerr and Jellyfin in the last 5 minutes, MQTT is
-  connected (if you use it), and no job is stuck.
-- System → Status on the page shows the same, plus each app's status and whether a newer Courierr is out.
+- The image's own health check is healthy while Courierr itself works. Seerr, Jellyfin or MQTT being away doesn't make it
+  unhealthy: restarting Courierr wouldn't bring them back.
+- System → Status on the page shows each app's status, what needs a look, and whether a newer Courierr is out.
 
 To try things without changing anything:
 

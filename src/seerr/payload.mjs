@@ -13,6 +13,8 @@ const MEDIA = {
 const ISSUE_TYPE = { 1: 'VIDEO', 2: 'AUDIO', 3: 'SUBTITLES', 4: 'OTHER' };
 const ISSUE_STATUS = { 1: 'OPEN', 2: 'RESOLVED' };
 const POSTER = 'https://image.tmdb.org/t/p/w600_and_h900_bestv2';
+/** What has no title yet, in a title: where it begins one, and inside it. */
+const NAMELESS = { MEDIA_PENDING: 'A', MEDIA_AUTO_APPROVED: 'A', MEDIA_APPROVED: 'A', MEDIA_AVAILABLE: 'A' };
 /** Each kind of notification's `event`, for a Movie or a Series. */
 const EVENT = {
   MEDIA_PENDING: (kind) => `New ${kind} Request`,
@@ -42,10 +44,24 @@ const mediaFields = (media, type) => ({
   status4k: MEDIA[media.status4k] ?? 'UNKNOWN',
 });
 
-/** { seerr (../api.mjs) } → { request(type, a request), issue(an issue) }: each resolves to the webhook's payload. */
-export function payloads({ seerr }) {
+/**
+ * { seerr (../api.mjs), titleOf(media type, TMDB id) (Jellyfin's, or '') } → { request(type, a request), issue(an
+ * issue) }: each resolves to the webhook's payload, `untitled` when nobody knows its title now (Seerr reads it from
+ * TMDB).
+ */
+export function payloads({ seerr, titleOf = () => '' }) {
   // Titles don't change: each is asked once
   const known = new Map();
+
+  /** about()'s, with the library's title when Seerr can't tell; `type`: the notification's. */
+  async function named(type, mediaType, tmdbId) {
+    const it = await about(mediaType, tmdbId);
+    if (it.subject) return it;
+    const title = titleOf(mediaType, tmdbId);
+    if (title) return { ...it, subject: title };
+    const subject = `${NAMELESS[type] ?? 'a'} ${mediaType === 'tv' ? 'show' : 'movie'}`;
+    return { ...it, subject, untitled: true };
+  }
 
   /** The subject, message and image of a movie or show, as Seerr's notifications word them. */
   async function about(mediaType, tmdbId) {
@@ -71,7 +87,7 @@ export function payloads({ seerr }) {
       return {
         notification_type: type,
         event: EVENT[type](mediaType === 'tv' ? 'Series' : 'Movie'),
-        ...(await about(mediaType, media.tmdbId)),
+        ...(await named(type, mediaType, media.tmdbId)),
         media: mediaFields(media, mediaType),
         request: {
           request_id: String(r.id),
@@ -89,13 +105,14 @@ export function payloads({ seerr }) {
       const media = issue.media ?? {};
       const by = issue.createdBy;
       const type = ISSUE_TYPE[issue.issueType] ?? 'OTHER';
-      const { subject, image } = await about(media.mediaType, media.tmdbId);
+      const { subject, image, untitled } = await named('ISSUE_CREATED', media.mediaType, media.tmdbId);
       return {
         notification_type: 'ISSUE_CREATED',
         event: `New ${capitalized(type)} Issue Reported`,
         subject,
         message: issue.comments?.[0]?.message ?? '',
         image,
+        ...(untitled && { untitled }),
         media: mediaFields(media, media.mediaType ?? ''),
         request: null,
         issue: {

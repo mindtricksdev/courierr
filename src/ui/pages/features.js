@@ -1,6 +1,6 @@
 // Settings → Features: what Courierr does, each part on or off.
 import { api, attempt, saveSettings, toast } from '../lib/api.js';
-import { saveBar, show } from '../lib/frame.js';
+import { redraw, saveBar } from '../lib/frame.js';
 import { esc, field, label, section } from '../lib/html.js';
 
 const GROUPS = [
@@ -11,25 +11,25 @@ const NEEDS = { bazarr: 'Bazarr', downloadClient: 'a download client' };
 
 export async function featuresPage(el) {
   const { features, featureInfo } = await api('/settings');
-  saveBar(false);
-  const draft = { ...features };
+  saveBar(el, false);
+  // Only what's changed here: the rest may have been changed in another tab, or on another device
+  const changed = {};
   const save = () =>
     attempt(async () => {
-      await saveSettings({ features: draft });
+      await saveSettings({ features: changed });
       toast('Settings saved: applied now');
-      show();
+      await redraw(el);
     });
   el.innerHTML = GROUPS.map(([title, names]) =>
     section(title, names.map((name) => featureField(name, featureInfo[name], features[name])).join('')),
   ).join('');
   for (const box of el.querySelectorAll('input[data-feature]')) {
     box.onchange = () => {
-      draft[box.dataset.feature] = box.checked;
+      const name = box.dataset.feature;
+      if (box.checked === features[name]) delete changed[name];
+      else changed[name] = box.checked;
       box.parentElement.lastChild.textContent = box.checked ? ' On' : ' Off';
-      saveBar(
-        Object.keys(draft).some((name) => draft[name] !== features[name]),
-        save,
-      );
+      saveBar(el, Object.keys(changed).length > 0, save);
     };
   }
 }

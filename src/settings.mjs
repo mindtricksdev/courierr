@@ -6,7 +6,7 @@
 // This file: the settings kept, used and shown. In settings/: the features (features.mjs) and how what's given is
 // checked (clean.mjs).
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, renameSync } from 'node:fs';
 import { httpUrl, mqttTarget } from './config.mjs';
 import { saveJson } from './files.mjs';
 import {
@@ -52,6 +52,8 @@ const defaults = () => ({
   seerr: null,
   bazarr: null,
   mqtt: null,
+  // Those taken out on the page: never connected again by themselves (auto.mjs)
+  disconnected: [],
 });
 
 /** `features` with those `given` (true or false) changed. */
@@ -97,6 +99,8 @@ export function settingsStore({
       .map((f) => `general.${f}`),
   ];
   const listeners = [];
+  // The file is there and can't be read, or something in it was left out: the next save would lose it
+  let losesSome = false;
   let current = read();
 
   // ---- the file
@@ -106,8 +110,8 @@ export function settingsStore({
       if (initial) return load(initial);
       if (file) return load(JSON.parse(readFileSync(file, 'utf8')));
     } catch (error) {
-      if (error.code !== 'ENOENT')
-        log(`settings: ${file} can't be read (${error.message}): the defaults until it's saved again`);
+      losesSome = !!file && error.code !== 'ENOENT';
+      if (losesSome) log(`settings: ${file} can't be read (${error.message}): the defaults until it's saved again`);
     }
     return defaults();
   }
@@ -119,6 +123,7 @@ export function settingsStore({
         return make();
       } catch (error) {
         log(`settings: ${what} left out (${error.message})`);
+        losesSome = true;
         return otherwise;
       }
     };
@@ -147,17 +152,37 @@ export function settingsStore({
       seerr: section('seerr'),
       bazarr: section('bazarr'),
       mqtt: section('mqtt'),
+      disconnected: CONNECTIONS.filter((k) => saved?.disconnected?.includes?.(k)),
     };
   }
 
-  function write() {
-    if (!file || readOnly) return;
-    try {
-      saveJson(file, current, { pretty: true, mode: 0o600 });
-    } catch (error) {
-      log(`settings: couldn't keep ${file} (${error.message})`);
-      throw error;
+  /** Keeps `next`, then uses it: what can't be kept (throws) isn't used either. */
+  function keep(next) {
+    if (file && !readOnly) {
+      try {
+        if (losesSome) setAside();
+        saveJson(file, next, { pretty: true, mode: 0o600 });
+      } catch (error) {
+        log(`settings: couldn't keep ${file} (${error.message})`);
+        throw error;
+      }
     }
+    current = next;
+  }
+
+  /** The file that couldn't be read whole is kept next to the new one, for a person to look at; so are earlier ones. */
+  function setAside() {
+    let aside = `${file}.bad`;
+    for (let n = 2; existsSync(aside); n++) aside = `${file}.bad${n}`;
+    try {
+      copyFileSync(file, aside);
+    } catch (error) {
+      // Not Courierr's to read: moved, then. Whatever else went wrong (a full disk), the file stays where it is
+      if (error.code !== 'EACCES') throw error;
+      renameSync(file, aside);
+    }
+    losesSome = false;
+    log(`settings: the file that couldn't be read is kept as ${aside}`);
   }
 
   /** A new install, or a settings file without an API key: one is made and kept now. */
@@ -165,10 +190,10 @@ export function settingsStore({
     if (!file) return;
     try {
       const saved = JSON.parse(readFileSync(file, 'utf8'));
-      if (saved?.general?.apiKey !== current.general.apiKey) write();
+      if (saved?.general?.apiKey !== current.general.apiKey) keep(current);
     } catch (error) {
-      // Only a missing file is made: an unreadable one is left for a person to look at
-      if (error.code === 'ENOENT') write();
+      // Only a missing file is made: an unreadable one stays until something is saved
+      if (error.code === 'ENOENT') keep(current);
     }
   }
 
@@ -218,7 +243,7 @@ export function settingsStore({
   function build(next, base = current) {
     const given = next || {};
     const savedConnection = (c) => base.notifications.find((o) => o.id === c.id);
-    return {
+    const made = {
       general: buildGeneral(given.general ?? {}, base),
       features: withFeatures(base.features, given.features),
       notifications: given.notifications?.map((c) => cleanConnection(c, savedConnection(c))) ?? base.notifications,
@@ -227,6 +252,8 @@ export function settingsStore({
       bazarr: buildFields('bazarr', given, base),
       mqtt: buildWhole('mqtt', given, base),
     };
+    const isOut = (k) => !made[k] && (!!base[k] || base.disconnected.includes(k));
+    return { ...made, disconnected: CONNECTIONS.filter(isOut) };
   }
 
   function buildGeneral(given, base) {
@@ -346,8 +373,7 @@ export function settingsStore({
      */
     save(next) {
       const before = current;
-      current = build(next);
-      write();
+      keep(build(next));
       sayChanges(before);
       for (const fn of listeners) fn(current, before);
       return current;
@@ -355,8 +381,7 @@ export function settingsStore({
     apiKey: () => current.general.apiKey,
     /** A new API key (the old one stops working at once). */
     regenerateKey() {
-      current = { ...current, general: { ...current.general, apiKey: newApiKey() } };
-      write();
+      keep({ ...current, general: { ...current.general, apiKey: newApiKey() } });
       log('settings: a new API key was made');
       return current.general.apiKey;
     },

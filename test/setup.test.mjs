@@ -200,6 +200,52 @@ test('connecting by itself: waits quietly for an app that starts later, never se
   keys.bazarr = 'b';
   await auto.look();
   assert.deepEqual(store.connections().bazarr, { url: 'http://elsewhere:6767', key: 'typed' });
+  assert.equal(tested.length, 1);
+});
+
+test('an app taken out on the page is never connected again by itself, also after a restart; one set there again is', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-auto-'));
+  const file = join(dir, 'settings.json');
+  const seerr = { url: 'http://seerr:5055', apiKey: 'k' };
+  writeFileSync(file, JSON.stringify({ seerr, bazarr: { url: 'http://bazarr:6767', apiKey: '' } }));
+  const tested = [];
+  const started = () => {
+    const store = settingsStore({ file, keys: { bazarr: () => 'b' } });
+    const auto = autoConnect({
+      store,
+      find: async () => ({ bazarr: { url: 'http://bazarr:6767' } }),
+      test: async (k) => void tested.push(k),
+      log: () => {},
+      now: () => 0,
+    });
+    return { store, look: auto.look };
+  };
+  try {
+    const first = started();
+    first.store.save({ bazarr: null });
+    await first.look();
+    const second = started();
+    await second.look();
+    second.store.save({ features: { trimTracks: true } });
+    await second.look();
+    assert.equal(second.store.connections().bazarr, null);
+    assert.deepEqual(tested, [], 'not even asked');
+    second.store.save({ bazarr: { url: 'http://bazarr:6767', apiKey: '' } });
+    assert.deepEqual(started().store.get().disconnected, []);
+    // Nor along with Seerr, found again (its saved part was damaged, say)
+    writeFileSync(file, JSON.stringify({ disconnected: ['mqtt', 'downloadClient'] }));
+    const store = settingsStore({ file, keys: { seerr: () => 'k' } });
+    const found = {
+      seerr: { url: 'http://seerr:5055' },
+      mqtt: { url: 'mqtt://broker:1883' },
+      downloadClient: { type: 'transmission', url: 'http://transmission:9091' },
+    };
+    await autoConnect({ store, find: async () => found, test: async () => {}, log: () => {}, now: () => 0 }).look();
+    const { seerr: isThere, mqtt, downloadClient } = store.connections();
+    assert.deepEqual([!!isThere, mqtt, downloadClient], [true, null, null]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a Seerr that's still starting counts as away, one that refuses the key doesn't", async () => {
@@ -282,6 +328,11 @@ test('Settings → Connections is offered what is not set yet, the client from R
       bazarr: { url: 'http://bazarr:6767', keyFromFile: false },
       downloadClient: { type: 'qbittorrent', url: 'http://qb:8080', username: 'me', needsLogin: true, from: 'Radarr' },
     });
+    // One whose API doesn't hide the password
+    list[0].fields.push({ name: 'password', value: 'in-the-clear' });
+    const found = await t.app.page.api['GET /api/v1/connections/found']();
+    assert.ok(!JSON.stringify(found).includes('in-the-clear'));
+    assert.equal(found.downloadClient.needsLogin, true, 'it has to be typed');
   } finally {
     await t.stop();
   }
@@ -354,6 +405,33 @@ test("the download client's login from Radarr's own database, while it runs and 
     assert.match(logs[0], /radarr\.db can't be read/);
   } finally {
     chmodSync(dir, 0o755);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Radarr's database busy just now: the login as it was last read, nothing said", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-'));
+  const file = join(dir, 'radarr.db');
+  const logs = [];
+  const keys = mountedKeys({ seerr: [], bazarr: [], radarr: [file], sonarr: [] }, (l) => logs.push(l));
+  const db = arrDb(file, { host: 'transmission', port: 9091, username: 'me', password: 'pw' });
+  const locked = (work) => {
+    db.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; UPDATE DownloadClients SET Priority = 2; COMMIT');
+    const seen = work();
+    db.exec('PRAGMA locking_mode = NORMAL; UPDATE DownloadClients SET Priority = 1');
+    return seen;
+  };
+  try {
+    assert.equal(
+      locked(() => keys.downloadClient()),
+      null,
+      'never read yet',
+    );
+    assert.equal(keys.downloadClient().password, 'pw');
+    assert.equal(locked(() => keys.downloadClient()).password, 'pw');
+    assert.deepEqual(logs, []);
+  } finally {
+    db.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

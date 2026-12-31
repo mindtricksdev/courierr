@@ -2,7 +2,8 @@
 // page itself; the settings are kept and their secrets never shown; the activity and the log stay bounded.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setup, USER_TOKEN } from './fakes.mjs';
@@ -10,8 +11,10 @@ import { settingsStore } from '../src/settings.mjs';
 import { MASK } from '../src/settings/clean.mjs';
 import { journal } from '../src/journal.mjs';
 import { outbox } from '../src/outbox.mjs';
-import { newer } from '../src/page/latest.mjs';
+import { connectionChecks } from '../src/page/connections.mjs';
+import { latestVersion, newer } from '../src/page/latest.mjs';
 import { NOTIFIERS } from '../src/notifiers.mjs';
+import { esc, input, select, statusIcon } from '../src/ui/lib/html.js';
 
 async function withPage(opts = {}) {
   const t = await setup({ port: 0, ...opts });
@@ -69,8 +72,8 @@ test('the page: five wrong passwords and that address waits; a script gets in wi
   try {
     for (let i = 0; i < 5; i++) assert.equal((await signIn('admin', `no${i}`)).r.status, 401);
     assert.equal((await signIn('admin', 'right')).r.status, 429);
-    // That address can't try keys either
-    assert.equal((await call('/api/v1/status', { headers: { 'X-Api-Key': t.jellyfin.key } })).status, 401);
+    // Keys are counted apart
+    assert.equal((await call('/api/v1/status', { headers: { 'X-Api-Key': t.jellyfin.key } })).status, 200);
   } finally {
     await t.app.page.close();
     await t.stop();
@@ -85,6 +88,52 @@ test('the page: five wrong passwords and that address waits; a script gets in wi
   } finally {
     await again.t.app.page.close();
     await again.t.stop();
+  }
+});
+
+test("the page: a widget's old key doesn't keep a person with the right password out", async () => {
+  const { t, call, signIn } = await withPage();
+  const withKey = async (key) => (await call('/api/v1/status', { headers: { 'X-Api-Key': key } })).status;
+  try {
+    for (let i = 0; i < 6; i++) assert.equal(await withKey('an-old-key-of-courierr'), 401);
+    assert.equal(await withKey(t.jellyfin.key), 200, 'nor another widget with a good one: the old one counts once');
+    assert.equal((await signIn()).r.status, 200);
+    // As if it had none
+    t.store.save({ general: { authRequired: 'disabledForLocalAddresses' } });
+    assert.equal(await withKey('an-old-key-of-courierr'), 200);
+  } finally {
+    await t.app.page.close();
+    await t.stop();
+  }
+});
+
+test('the page: five keys Jellyfin refuses and that address waits with its keys, not with a password', async () => {
+  const { t, call, signIn } = await withPage();
+  const withKey = async (key) => (await call('/api/v1/status', { headers: { 'X-Api-Key': key } })).status;
+  try {
+    for (let i = 0; i < 5; i++) assert.equal(await withKey(`an-old-key-of-courierr-${i}`), 401);
+    assert.equal(await withKey(t.jellyfin.key), 401);
+    assert.equal(await withKey(t.store.apiKey()), 200, "Courierr's own opens");
+    assert.equal((await signIn()).r.status, 200);
+  } finally {
+    await t.app.page.close();
+    await t.stop();
+  }
+});
+
+test('the page: many keys guessed at once count before Jellyfin answers; one good key sent many times at once is asked once', async () => {
+  const { t, call } = await withPage();
+  const withKey = async (key) => (await call('/api/v1/status', { headers: { 'X-Api-Key': key } })).status;
+  const asked = () =>
+    t.jellyfin.calls.filter((c) => c.endsWith('/System/ActivityLog/Entries?startIndex=0&limit=1')).length;
+  try {
+    const good = await Promise.all(Array.from({ length: 12 }, () => withKey(t.jellyfin.key)));
+    assert.deepEqual([new Set(good), asked()], [new Set([200]), 1]);
+    const guesses = await Promise.all(Array.from({ length: 30 }, (_, i) => withKey(`a-guessed-key-${i}`)));
+    assert.deepEqual([new Set(guesses), asked()], [new Set([401]), 6]);
+  } finally {
+    await t.app.page.close();
+    await t.stop();
   }
 });
 
@@ -143,6 +192,16 @@ test('the page: a local visitor changes what the jobs do, not where Courierr con
     await isRefused({ general: { authRequired: 'enabled' } }, 'who may sign in');
     const spy = { type: 'ntfy', name: 'Spy', enabled: true, fields: { server: evil, topic: 'x' } };
     await isRefused({ notifications: [spy] }, 'notifications');
+    // Nor may they have it connect somewhere, or confirm deletions
+    for (const [path, body, what] of [
+      ['connections/test', { kind: 'bazarr', value: { url: evil, apiKey: 'x' } }, 'test a connection'],
+      ['notifications/test', { connection: spy }, 'test a connection'],
+      ['deletions/confirm', {}, 'confirm deletions'],
+      ['settings/apikey', {}, 'make a new API key'],
+    ]) {
+      const r = await call(`/api/v1/${path}`, { method: 'POST', body });
+      assert.deepEqual([r.status, (await r.json()).error], [403, `Sign in to ${what}`]);
+    }
     // The rest is theirs too, sent with the guarded ones as they are
     const view = await (await call('/api/v1/settings')).json();
     const same = { notifications: view.notifications, general: { authRequired: view.general.authRequired } };
@@ -243,6 +302,13 @@ test('the page: a change must be JSON from the page itself (no form from another
     });
     assert.equal(here.status, 200);
     assert.equal(t.store.feature('notifications'), false, 'applied at once');
+    // What isn't a request it knows is the visitor's mistake, not Courierr's
+    for (const body of ['null', '3', '{'])
+      assert.equal((await call('/api/v1/login', { method: 'POST', body })).status, 400);
+    const { port } = new URL(base);
+    const raw = await new Promise((done, fail) => get({ port, path: '//' }, done).on('error', fail));
+    raw.resume();
+    assert.equal(raw.statusCode, 400);
   } finally {
     await t.app.page.close();
     await t.stop();
@@ -286,6 +352,50 @@ test('settings: kept in settings.json, defaults for a new install, secrets maske
   );
   assert.match(readFileSync(file, 'utf8'), /"trimTracks": true/);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("settings: a file that can't be read is kept aside before a new one is written; what can't be kept isn't used", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-settings-'));
+  const file = join(dir, 'settings.json');
+  try {
+    writeFileSync(file, '{ "seerr": { "url": "http://seerr:5055", ');
+    const logs = [];
+    const store = settingsStore({ file, log: (l) => logs.push(l) });
+    assert.match(readFileSync(file, 'utf8'), /http:\/\/seerr:5055/, 'only started: not touched');
+    store.save({ features: { trimTracks: true } });
+    assert.match(readFileSync(`${file}.bad`, 'utf8'), /http:\/\/seerr:5055/);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).features.trimTracks, true);
+    assert.match(logs.join('\n'), /the file that couldn't be read is kept as .*settings\.json\.bad/);
+    store.save({ features: { trimTracks: false } });
+    assert.match(readFileSync(`${file}.bad`, 'utf8'), /seerr/, 'the next saves leave it alone');
+    // One with a part that's left out would lose it at the next save: kept too, next to the first
+    const odd = { type: 'carrier-pigeon', name: 'Loft', fields: { coop: 'north' } };
+    writeFileSync(file, JSON.stringify({ ...store.get(), notifications: [odd] }));
+    const again = settingsStore({ file });
+    again.save({ features: { trimTracks: true } });
+    assert.match(readFileSync(`${file}.bad`, 'utf8'), /seerr:5055/);
+    assert.match(readFileSync(`${file}.bad2`, 'utf8'), /carrier-pigeon/);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).notifications, []);
+    // One Courierr may not even read
+    writeFileSync(file, '{ "seerr": ');
+    chmodSync(file, 0o000);
+    settingsStore({ file }).save({ features: { trimTracks: true } });
+    assert.ok(existsSync(`${file}.bad3`));
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).features.trimTracks, true);
+    // The copy can't be made (as on a full disk): the file stays as it was, nothing is saved
+    writeFileSync(file, '{ "mqtt": ');
+    symlinkSync(join(dir, 'nowhere', 'copy'), `${file}.bad4`);
+    assert.throws(() => settingsStore({ file }).save({ features: { trimTracks: false } }), { code: 'ENOENT' });
+    assert.equal(readFileSync(file, 'utf8'), '{ "mqtt": ');
+    // Nowhere to keep it
+    rmSync(dir, { recursive: true });
+    const key = store.apiKey();
+    assert.throws(() => store.save({ features: { trimTracks: true } }));
+    assert.throws(() => store.regenerateKey());
+    assert.deepEqual([store.feature('trimTracks'), store.apiKey()], [false, key]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('notifications: each message goes to MQTT and every enabled connection, and to the activity list; off: nowhere', async () => {
@@ -511,6 +621,47 @@ test('sign-in: attempts count before Jellyfin answers; too many at once wait', a
   );
 });
 
+test('sign-in: ten at once in all; a session lasts 30 days, what Jellyfin said of a key 5 minutes', async () => {
+  const { authGate } = await import('../src/auth.mjs');
+  const w = { at: 1e12, isAdmin: true, asked: 0, wait: null };
+  const gate = authGate({
+    jellyfin: () => ({ base: 'http://j' }),
+    now: () => w.at,
+    fetchImpl: async (url) => {
+      await w.wait;
+      if (url.includes('/ActivityLog/')) return ((w.asked += 1), new Response('{}', { status: w.isAdmin ? 200 : 403 }));
+      return Response.json({ User: { Name: 'admin', Policy: { IsAdministrator: true } } });
+    },
+  });
+  let release;
+  w.wait = new Promise((done) => (release = done));
+  const many = Array.from({ length: 11 }, (_, i) =>
+    gate.signIn('admin', 'right', `10.0.0.${i}`).then(
+      () => 200,
+      (error) => error.status,
+    ),
+  );
+  release();
+  assert.deepEqual(
+    (await Promise.all(many)).filter((status) => status !== 200),
+    [429],
+  );
+
+  const { token } = await gate.signIn('admin', 'right', '10.0.0.1');
+  const signedIn = () => gate.who({ headers: { cookie: gate.cookie(token).split(';')[0] } });
+  w.at += 30 * 86400000 - 1000;
+  assert.equal(await signedIn(), 'admin');
+  w.at += 2000;
+  assert.equal(await signedIn(), null);
+
+  const withKey = () => gate.who({ headers: { 'x-api-key': 'a-key-of-jellyfin' } });
+  assert.deepEqual([await withKey(), await withKey(), w.asked], ['API key', 'API key', 1]);
+  // Taken back in Jellyfin
+  w.isAdmin = false;
+  w.at += 5 * 60000 + 1000;
+  assert.deepEqual([await withKey(), await withKey(), w.asked], [null, null, 2]);
+});
+
 test('settings: the environment wins and is locked; its secrets never land in settings.json; Seerr, Bazarr and MQTT secrets masked and kept only for the same address', () => {
   const dir = mkdtempSync(join(tmpdir(), 'courierr-'));
   const file = join(dir, 'settings.json');
@@ -709,7 +860,7 @@ test('the setup token: five wrong ones and that address waits; Seerr set by the 
 
 test('Settings → Connections: a new Seerr must answer before it is saved; locked fields shown; the broker followed live', async () => {
   const { t, call, signIn, base } = await withPage({
-    env: { COURIERR__DOWNLOADCLIENT__URL: 'transmission://pi:pw@transmission:9091' },
+    env: { COURIERR__DOWNLOADCLIENT__URL: 'transmission://pi:pw@127.0.0.1:9' },
   });
   try {
     const { cookie } = await signIn();
@@ -718,7 +869,7 @@ test('Settings → Connections: a new Seerr must answer before it is saved; lock
     assert.deepEqual(s.locked, ['downloadClient']);
     assert.deepEqual(s.downloadClient, {
       type: 'transmission',
-      url: 'http://transmission:9091',
+      url: 'http://127.0.0.1:9',
       username: 'pi',
       password: MASK,
     });
@@ -769,4 +920,97 @@ test('Settings → Connections: a new Seerr must answer before it is saved; lock
   link.set(null);
   await new Promise((d) => setImmediate(d));
   assert.deepEqual([link.configured(), made[1].closed, link.downSince()], [false, true, null]);
+});
+
+test("the newest version is asked in the background: the page never waits for GitHub, and what's known stays", async () => {
+  const clock = { at: 1e12 };
+  const github = { answers: [] };
+  const latest = latestVersion({
+    wanted: () => true,
+    now: () => clock.at,
+    fetchImpl: () => new Promise((answer, fail) => github.answers.push({ answer, fail })),
+  });
+  const settled = () => new Promise((done) => setImmediate(done));
+  assert.equal(latest(), null);
+  latest();
+  assert.equal(github.answers.length, 1, 'asked once');
+  github.answers[0].answer({ ok: true, json: async () => [{ name: 'v9.1.0' }, { name: 'v9.10.0' }, { name: 'next' }] });
+  await settled();
+  assert.equal(latest(), '9.10.0');
+  clock.at += 7 * 3600000;
+  assert.equal(latest(), '9.10.0', 'asked again meanwhile');
+  github.answers[1].fail(new Error('no internet'));
+  await settled();
+  assert.equal(latest(), '9.10.0');
+});
+
+test("the connection checks: an app that doesn't answer isn't waited for; asked anew once the settings changed", async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const world = { asked: 0, at: 1e12, version: () => new Promise(() => {}) };
+  const checks = connectionChecks({
+    store: { connections: () => ({ seerr: { url: 'http://seerr:5055' } }) },
+    svc: {
+      current: () => ({}),
+      seerr: { get: () => (world.asked++, world.version()) },
+      sonarrs: () => [],
+      radarrs: () => [],
+    },
+    mqtt: { configured: () => false },
+    hasBazarr: () => false,
+    client: () => null,
+    now: () => world.at,
+  });
+  const seerr = async (list) => (await list).find((c) => c.name === 'Seerr');
+  const [first, second] = [checks.list(), checks.list()];
+  t.mock.timers.tick(5000);
+  assert.deepEqual(await seerr(first), {
+    name: 'Seerr',
+    configured: true,
+    ok: false,
+    detail: 'no answer in 5 seconds',
+    where: 'http://seerr:5055',
+  });
+  await second;
+  assert.equal(world.asked, 1, 'two pages at once: asked once');
+  // Another address saved while the old one is still asked: its answer isn't kept
+  world.at += 31000;
+  const old = checks.list({ isFresh: true });
+  checks.forget();
+  world.version = async () => ({ version: '3.1.0' });
+  assert.equal((await seerr(checks.list())).version, '3.1.0');
+  t.mock.timers.tick(5000);
+  assert.equal((await seerr(old)).ok, false);
+  assert.equal((await seerr(checks.list())).version, '3.1.0');
+  assert.equal(world.asked, 3);
+  // Not answering any more: the last answer meanwhile, the new one for whoever waits for it
+  world.version = () => new Promise(() => {});
+  world.at += 31000;
+  assert.equal((await seerr(checks.list())).version, '3.1.0');
+  const fresh = checks.list({ isFresh: true });
+  t.mock.timers.tick(5000);
+  assert.equal((await seerr(fresh)).ok, false);
+  assert.equal(world.asked, 4);
+  // After a long while nothing old is given
+  world.at += 31000;
+  world.version = async () => ({ version: '3.1.0' });
+  assert.equal((await seerr(checks.list({ isFresh: true }))).ok, true);
+  world.version = () => new Promise(() => {});
+  world.at += 3600000;
+  const late = checks.list();
+  world.version = null;
+  t.mock.timers.tick(5000);
+  assert.equal((await seerr(late)).ok, false);
+});
+
+test("the page's HTML: text from outside is never markup", () => {
+  const evil = `"><img src=x onerror='alert(1)'>&`;
+  const safe = '&quot;&gt;&lt;img src=x onerror=&#39;alert(1)&#39;&gt;&amp;';
+  assert.equal(esc(evil), safe);
+  assert.equal(esc(null), '');
+  for (const html of [
+    input('a', { value: evil, placeholder: evil }),
+    select('b', { x: evil }),
+    statusIcon('x', '', evil),
+  ])
+    assert.ok(html.includes(safe) && !html.includes('<img'), html);
 });

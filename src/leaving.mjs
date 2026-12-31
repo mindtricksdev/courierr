@@ -1,16 +1,17 @@
 // What Janitorr put in Leaving Soon (library.mjs marks its copies `leaving`), told once per movie or show season, by
-// day, what came together in one message: when it goes (Janitorr's own setting), unless someone watches it. Whoever
+// day, what came together in one message: when it goes (Janitorr's own settings), unless someone watches it. Whoever
 // asked for it in Seerr gets it on WhatsApp too (the text rides along, outbox.mjs), unless they've watched it all:
 // they're the one who can keep it, by playing it.
 //
-// /config/leaving.json: { "<movie or season>": { since, seen, told } } (ms: when its copy was first and last there,
-// when it was told). One whose copy is gone for KEPT is forgotten: watched (it may leave again months later) or
-// deleted. No file yet: what's there already is taken as told.
+// /config/leaving.json: { "<movie or season>": { since, seen, told, isLate } } (ms: when its copy was first and last
+// there, when it was told; isLate: Courierr hadn't looked for a while, so it was there before `since`). One whose copy is
+// gone for KEPT is forgotten: watched (it may leave again months later) or deleted. No file yet: what's there already is
+// taken as told.
 import { readFileSync } from 'node:fs';
 import { saveJson } from './files.mjs';
 import { matchKeys } from './library/item.mjs';
 import { REQUEST } from './seerr/payload.mjs';
-import { ago, duration, listed, person, withLink, poster } from './text.mjs';
+import { ago, duration, listed, person, seasonsText, withLink, poster } from './text.mjs';
 
 // Janitorr rebuilds Leaving Soon from scratch: a copy can be away for a moment
 const KEPT = 3 * 86400000;
@@ -20,15 +21,17 @@ const GATHER = 5 * 60000;
 const GIVE_UP = 86400000;
 // How often "still there" is written down
 const SEEN_EVERY = 3600000;
+// Looking at least this often, what's new entered it that day
+const OFTEN = 86400000;
 const DAY = { from: 10, to: 21 };
 
 const capital = (text) => text[0].toUpperCase() + text.slice(1);
 const canLeave = (record) => ['Movie', 'Season'].includes(record.type);
 
 /**
- * { jellyfin, seerr, library, notify, log, jellyfinUrl(), ahead() (how long before its deletion something gets there,
- * ms; null: not known, janitorr.mjs), file, now } → { check() }: every minute; throws when an app it needs doesn't
- * answer (tried again).
+ * { jellyfin, seerr, library, notify, log, jellyfinUrl(), hasWhatsApp() (whether its text goes anywhere), ahead(items)
+ * (how long before their deletion they got there: janitorr.mjs), file, now } → { check() }: every minute; throws when an
+ * app it needs doesn't answer (tried again).
  */
 export function leavingSoon({
   jellyfin,
@@ -37,7 +40,8 @@ export function leavingSoon({
   notify,
   log,
   jellyfinUrl = () => '',
-  ahead = () => null,
+  hasWhatsApp = () => true,
+  ahead = async () => null,
   file = null,
   now = () => Date.now(),
 }) {
@@ -71,7 +75,7 @@ export function leavingSoon({
         it.type === 'Movie'
           ? `movie:${it.tmdb || it.name}`
           : `show:${show.tvdb || show.tmdb || show.name}:${it.season}`;
-      out.set(key, { key, it, show, title: show ? `${show.name} season ${it.season}` : it.name });
+      out.set(key, { key, it, show, title: show ? `${show.name} ${seasonsText([it.season])}` : it.name });
     }
     return [...out.values()];
   }
@@ -136,9 +140,22 @@ export function leavingSoon({
     return { done: false, where: `you're on episode ${next.episode} of ${list.at(-1).episode}` };
   }
 
-  /** The WhatsApp text for whoever asked for these; left: how long they have, in words ('': not known). */
-  function reminder(list, left) {
-    const when = left ? `in about ${left}` : 'soon';
+  /**
+   * When they go: { title: "in 2 weeks", text: "in about 2 weeks" }, "within" it when some may go sooner, "soon" when
+   * it isn't known; null: never (Janitorr only rehearses).
+   */
+  async function whenGone(list) {
+    const known = await ahead(list.map(({ key, show }) => ({ isMovie: !show, since: state[key].since })));
+    if (known?.never) return null;
+    if (!known) return { title: 'soon', text: 'soon' };
+    const time = duration(known.ms / 1000);
+    return known.isExact && !list.some(({ key }) => state[key].isLate)
+      ? { title: `in ${time}`, text: `in about ${time}` }
+      : { title: `within ${time}`, text: `within ${time}` };
+  }
+
+  /** The WhatsApp text for whoever asked for these; when: whenGone()'s, in a text. */
+  function reminder(list, when) {
     if (list.length === 1) {
       const [{ title, it, asked, where }] = list;
       const text = [
@@ -187,12 +204,12 @@ export function leavingSoon({
   function requestedBy({ name, done, asked, watched, them }) {
     if (done && asked && asked === watched) return `Requested and watched ${asked} by ${name}.`;
     const by = `Requested ${asked && `${asked} `}by ${name}`;
-    if (!done) return `${by}, who gets a WhatsApp reminder.`;
+    if (!done) return hasWhatsApp() ? `${by}, who gets a WhatsApp reminder.` : `${by}.`;
     return watched ? `${by}, who watched ${them} ${watched}.` : `${by}, who has watched ${them}.`;
   }
 
-  /** The message about one person's titles (or nobody's); left: reminder()'s. */
-  function leavingNote({ who, done, mine }, left) {
+  /** The message about one person's titles (or nobody's); when: whenGone()'s. */
+  function leavingNote({ who, done, mine }, when) {
     const one = mine.length === 1 ? mine[0] : null;
     // When, said once if it's the same for all. If not, each title says when it was requested, none when it was watched
     const shared = (field) => (mine.every((x) => x[field] === mine[0][field]) ? mine[0][field] : '');
@@ -204,7 +221,7 @@ export function leavingSoon({
       who && requestedBy({ name: who.name, done, asked, watched, them: one ? 'it' : 'them' }),
     ];
     return {
-      title: `${one ? `${one.title} is` : `${mine.length} titles are`} leaving ${left ? `in ${left}` : 'soon'}`,
+      title: `${one ? `${one.title} is` : `${mine.length} titles are`} leaving ${when.title}`,
       message: message.filter(Boolean).join(' '),
       icon: 'mdi:clock-alert-outline',
       color: '#FF9800',
@@ -212,27 +229,36 @@ export function leavingSoon({
       group: 'jellyfin_leaving',
       channel: 'Media library',
       ...(one ? { image: poster(one.it, jellyfinUrl()) } : {}),
-      ...(who && !done ? { whatsapp_to: who.to, whatsapp_message: reminder(mine, left) } : {}),
+      ...(who && !done ? { whatsapp_to: who.to, whatsapp_message: reminder(mine, when.text) } : {}),
     };
   }
 
   async function tell(list) {
+    const when = await whenGone(list);
+    // (not marked as told: they are once it's for real)
+    if (!when) return;
     const groups = await byPerson(list);
-    const time = ahead();
-    const left = time ? duration(time / 1000) : '';
+    for (const group of groups) group.when = groups.length > 1 ? await whenGone(group.mine) : when;
+    if (groups.some((group) => !group.when)) return;
     // Saved first: a crash mid-way never tells it twice
     for (const x of list) state[x.key].told = now();
     save();
-    for (const group of groups) await notify(leavingNote(group, left));
+    for (const group of groups) await notify(leavingNote(group, group.when));
   }
+
+  /** The library's read before the last one looked at (ms). */
+  let lastRead = null;
 
   /** Writes down what's there now and forgets what's long gone. */
   function track(list, t) {
+    const read = library.lastOk();
+    const isLate = !(lastRead && read - lastRead < OFTEN);
+    lastRead = read;
     const isFirst = !state;
     state ??= {};
     let changed = isFirst;
     for (const { key } of list) {
-      if (!state[key]) state[key] = { since: t, seen: t, told: isFirst ? t : null };
+      if (!state[key]) state[key] = { since: t, seen: t, told: isFirst ? t : null, ...(isLate && { isLate }) };
       else if (t - state[key].seen > SEEN_EVERY) state[key].seen = t;
       else continue;
       changed = true;

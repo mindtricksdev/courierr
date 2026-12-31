@@ -53,6 +53,10 @@ export const select = (id, options, { value, isLocked = false } = {}) =>
     .map(([k, text]) => `<option value="${k}" ${k === value ? 'selected' : ''}>${esc(text)}</option>`)
     .join('')}</select>`;
 
+/** What's typed and chosen in `root`, to compare with what it said before. */
+export const typedIn = (root) =>
+  JSON.stringify([...root.querySelectorAll('input, select')].map((i) => (i.type === 'checkbox' ? i.checked : i.value)));
+
 /** What `selector` finds in `root` calls `handler(element)` when clicked. */
 export function onClick(root, selector, handler) {
   for (const el of root.querySelectorAll(selector)) el.onclick = () => handler(el);

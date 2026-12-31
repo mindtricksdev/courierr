@@ -39,6 +39,7 @@ const SAME = {
   zht: 'zho',
   zhs: 'zho',
   pob: 'por',
+  spl: 'spa',
   fil: 'tgl',
   scr: 'hrv',
   scc: 'srp',
@@ -51,7 +52,7 @@ const SAME = {
   lvs: 'lav',
 };
 // Bazarr's own 639-1-like codes for variants, and the ones ISO replaced (old files have them)
-const CODE2 = { pb: 'por', zt: 'zho', ze: 'zho', iw: 'heb', in: 'ind', ji: 'yid', mo: 'ron' };
+const CODE2 = { pb: 'por', ea: 'spa', zt: 'zho', ze: 'zho', iw: 'heb', in: 'ind', ji: 'yid', mo: 'ron' };
 // Untagged: no language at all, or a code that says so
 const NONE = new Set(['', 'und', 'unk', 'mis', 'mul', 'zxx', 'qaa', 'none', 'unknown']);
 // Radarr's and Sonarr's names that Bazarr spells differently

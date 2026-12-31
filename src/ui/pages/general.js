@@ -1,6 +1,6 @@
 // Settings → General: who has to sign in, the API key, updates, the theme, where things are, the messages' links.
 import { api, attempt, post, saveSettings, toast } from '../lib/api.js';
-import { saveBar, show } from '../lib/frame.js';
+import { redraw, saveBar } from '../lib/frame.js';
 import { esc, field, input, section, select } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
 import { linkField, LINKS, readLinks } from './connection-forms.js';
@@ -18,7 +18,7 @@ const HELP = {
 
 export async function generalPage(el) {
   const settings = await api('/settings');
-  saveBar(false);
+  saveBar(el, false);
   const { general } = settings;
   const frames = (general.frameFrom ?? []).join(', ');
   el.innerHTML = `
@@ -46,14 +46,16 @@ export async function generalPage(el) {
     frameFrom: control('frames').value,
     ...readLinks(settings),
   });
-  const before = JSON.stringify(typed());
+  const before = typed();
+  // Only what's changed here: the rest may have been changed in another tab, or on another device
+  const changes = () => Object.fromEntries(Object.entries(typed()).filter(([key, value]) => value !== before[key]));
   const save = () =>
     attempt(async () => {
-      await saveSettings({ general: typed() });
+      await saveSettings({ general: changes() });
       toast('Settings saved');
-      show();
+      await redraw(el);
     });
-  const changed = () => saveBar(JSON.stringify(typed()) !== before, save);
+  const changed = () => saveBar(el, Object.keys(changes()).length > 0, save);
   for (const id of ['auth', 'updates']) control(id).onchange = changed;
   for (const id of ['frames', ...Object.keys(LINKS).map((key) => `link-${key}`)]) control(id).oninput = changed;
 

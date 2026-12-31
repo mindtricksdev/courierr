@@ -8,7 +8,7 @@ const SOURCE = 'github.com/mindtricksdev/courierr';
 const LEVEL_ICONS = { notice: 'info', error: 'error' };
 
 export async function statusPage(el) {
-  toolbar(REFRESH);
+  toolbar(el, REFRESH);
   const status = await api('/status');
   keepStatus(status);
   const connections = status.connections.filter((c) => c.configured);

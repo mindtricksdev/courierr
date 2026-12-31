@@ -21,6 +21,8 @@ import { dirname, join } from 'node:path';
 import { trimmer } from '../src/tracks.mjs';
 import { chooseStreams, externalLanguages, keptEndFrom, verifyRemux } from '../src/tracks/rules.mjs';
 import { dropped } from '../src/tracks/words.mjs';
+import { videoTools } from '../src/tracks/ffmpeg.mjs';
+import { languageIntent } from '../src/tracks/intent.mjs';
 import { languages } from '../src/languages.mjs';
 import { jellyfinCode, preferenceChanges, subtitlePreference } from '../src/subtitles.mjs';
 import { decide } from '../src/downloads/rules.mjs';
@@ -143,8 +145,8 @@ test('tracks: no track in the original language, whatever code it has → all au
       [0, 1, 2],
     );
   assert.deepEqual(
-    ['scr', 'mol', 'pes', 'iw', 'in'].map((c) => list.code(c)),
-    ['hrv', 'ron', 'fas', 'heb', 'ind'],
+    ['scr', 'mol', 'pes', 'iw', 'in', 'ea', 'spl'].map((c) => list.code(c)),
+    ['hrv', 'ron', 'fas', 'heb', 'ind', 'spa', 'spa'],
   );
   // The original one tagged with a code nobody knows, next to a track in a profile language
   const odd = probe([video(0), audio(1, 'xqz'), audio(2, 'eng'), audio(3, 'rus')]);
@@ -190,7 +192,7 @@ test('tracks: the copy is checked: duration, exactly the streams kept, the video
   assert.match(verifyRemux(before, { ...good, format: { duration: '5300' } }, keep, { code }), /duration/);
   assert.match(
     verifyRemux(before, probe([good.streams[0], good.streams[1]], '5400'), keep, { code }),
-    /2 streams instead of 3/,
+    /it has 2 streams, not 3/,
   );
   assert.match(
     verifyRemux(
@@ -218,6 +220,87 @@ test('tracks: the copy is checked: duration, exactly the streams kept, the video
     }),
     /channels/,
   );
+});
+
+test("tracks: the copy keeps each track's flags as they were: ffmpeg marks none as default by itself", async () => {
+  const flagged = (index, language, disposition) => ({ ...sub(index, language), disposition });
+  const none = { default: 0, forced: 0 };
+  const before = {
+    ...probe([
+      video(0, { disposition: { default: 1 } }),
+      audio(1, 'eng'),
+      flagged(2, 'rus', none),
+      flagged(3, 'eng', none),
+      flagged(4, 'spa', { default: 1, forced: 1, hearing_impaired: 0 }),
+    ]),
+    format: { duration: '5400', format_name: 'matroska,webm' },
+  };
+  const keep = [0, 1, 3, 4];
+  let args;
+  const tools = videoTools({ run: async (_, given) => ((args = given), { status: 0 }) });
+  await tools.remux('in.mkv', 'out.mkv', { keep, format: 'matroska', probed: before });
+  const given = args.flatMap((a, i) => (a.startsWith('-disposition') ? [`${a.split(':')[1]} ${args[i + 1]}`] : []));
+  assert.deepEqual(given, ['0 default', '1 0', '2 0', '3 default+forced']);
+
+  const copy = (english, spanish) => ({
+    ...before,
+    streams: [before.streams[0], before.streams[1], flagged(2, 'eng', english), flagged(3, 'spa', spanish)],
+  });
+  const both = { default: 1, forced: 1 };
+  assert.equal(verifyRemux(before, copy(none, both), keep, { code }), null);
+  assert.match(verifyRemux(before, copy({ default: 1 }, both), keep, { code }), /stream 2 is now marked default/);
+  assert.match(verifyRemux(before, copy(none, { default: 1 }), keep, { code }), /stream 3 is no longer marked forced/);
+  // An mp4 always has a default track of each kind
+  const mp4 = { ...before, format: { duration: '5400', format_name: 'mov,mp4,m4a' } };
+  assert.equal(verifyRemux(mp4, copy({ default: 1 }, both), keep, { code }), null);
+});
+
+test("tracks: an mp4's chapter track is neither copied (ffmpeg writes it again) nor compared; the chapters must be there", () => {
+  const chapters = [{ id: 0, start_time: '0.0', end_time: '60.0' }];
+  const text = (index) => ({ index, codec_type: 'data', codec_name: 'bin_data', codec_tag_string: 'text' });
+  const before = { ...probe([video(0), audio(1, 'eng'), audio(2, 'rus'), text(3)]), chapters };
+  const { keep, drop } = chooseStreams(before, { wanted: ES_EN, original: 'eng', code });
+  assert.deepEqual([keep, drop.map((d) => d.index)], [[0, 1], [2]]);
+  const copy = { ...probe([video(0), audio(1, 'eng'), text(2)]), chapters };
+  assert.equal(verifyRemux(before, copy, keep, { code }), null);
+  assert.match(
+    verifyRemux(before, { ...copy, chapters: [], streams: copy.streams.slice(0, 2) }, keep, { code }),
+    /chapters are gone/,
+  );
+  // Without chapters it's a track like any other
+  assert.deepEqual(
+    chooseStreams({ ...before, chapters: [] }, { wanted: ES_EN, original: 'eng', code }).keep,
+    [0, 1, 3],
+  );
+});
+
+test("tracks: a file's profile in Bazarr goes by its IMDb or TVDB id; by Radarr's own only when one of them has none", async () => {
+  const profile = (id, language) => ({ profileId: id, items: [{ language }] });
+  const intent = languageIntent({
+    client: () => null,
+    bazarr: {
+      profiles: async () => [profile(1, 'es'), profile(2, 'en')],
+      languages: async () => LIST,
+      assigned: async () => ({
+        series: [{ id: 4, ref: '900201', profile: 2 }],
+        movies: [
+          { id: 7, ref: 'tt0000099', profile: 2 },
+          { id: 12, ref: 'tt0000001', profile: 1 },
+          { id: 13, ref: '', profile: 1 },
+          { id: 14, ref: 'tt0000014', profile: null },
+        ],
+      }),
+    },
+  });
+  await intent.refresh();
+  const wanted = (f) => intent.profileOf(f).wanted;
+  assert.deepEqual(wanted({ kind: 'movie', id: 7, imdb: 'tt0000001' }), ['spa'], "Bazarr's 7 is another movie");
+  assert.deepEqual(wanted({ kind: 'movie', id: 7, imdb: 'tt0000055' }), [], 'and none is this one');
+  assert.deepEqual(wanted({ kind: 'movie', id: 7 }), ['eng']);
+  assert.deepEqual(wanted({ kind: 'movie', id: 13, imdb: 'tt0000013' }), ['spa']);
+  assert.deepEqual(wanted({ kind: 'movie', id: 13, imdb: 'tt0000013', primary: false }), [], "another instance's id");
+  assert.deepEqual(wanted({ kind: 'movie', id: 14, imdb: 'tt0000014' }), []);
+  assert.deepEqual(wanted({ kind: 'show', id: 9, tvdb: 900201 }), ['eng']);
 });
 
 /** A fake Bazarr, Radarr, Sonarr, Jellyfin; a fake ffmpeg/ffprobe that "remuxes" by writing a smaller file. */
@@ -259,7 +342,7 @@ function trimSetup({
   const bazarr = {
     profiles: async () => [{ profileId: 1, name: 'Default ES EN', items: [{ language: 'es' }, { language: 'en' }] }],
     languages: async () => LIST,
-    assigned: async () => ({ series: new Map(), movies: new Map([[7, 1]]) }),
+    assigned: async () => ({ series: [], movies: [{ id: 7, ref: '', profile: 1 }] }),
   };
   const client = () => ({ torrents: async () => torrents });
   const ran = [];
@@ -343,7 +426,7 @@ test('tracks: a file is remuxed, checked and swapped in (mode kept); Radarr resc
   assert.equal(st.size, 2500);
   assert.equal(st.mode & 0o777, 0o640);
   assert.ok(!existsSync(join(s.dir, 'movies', 'Stone Orchard (2003)', '.Stone Orchard (2003).mkv.courierr.partial~')));
-  assert.ok(s.calls.includes('radarr POST /api/v3/command {"name":"RescanMovie","movieIds":[7]}'));
+  assert.ok(s.calls.includes('radarr POST /api/v3/command {"name":"RescanMovie","movieId":7}'));
   assert.ok(s.calls.some((c) => c.startsWith('jellyfin POST /Items/abc/Refresh?MetadataRefreshMode=Default')));
   assert.equal(s.t.status().trimmed, 1);
   assert.equal(s.t.status().freed, 1500);
@@ -524,7 +607,7 @@ test('tracks: a file still seeding (hardlinked, or a file the download client ha
     bazarr: {
       profiles: async () => [{ profileId: 1, items: [{ language: 'es' }] }],
       languages: async () => LIST,
-      assigned: async () => ({ series: new Map(), movies: new Map([[7, 1]]) }),
+      assigned: async () => ({ series: [], movies: [{ id: 7, ref: '', profile: 1 }] }),
     },
     client: () => ({
       torrents: async () => {
@@ -594,6 +677,7 @@ test("subtitles: Bazarr's first language in Jellyfin's own code (spa, not the B 
   assert.equal(jellyfinCode(cultures, 'xx'), null);
   // Bazarr's own variant codes: pb is Brazilian Portuguese
   assert.equal(jellyfinCode(cultures, 'pb', code), 'por');
+  const ASKED = { SubtitleLanguagePreference: 'spa', SubtitleMode: 'Smart', RememberSubtitleSelections: false };
   const users = [
     {
       Id: 'a',
@@ -601,7 +685,7 @@ test("subtitles: Bazarr's first language in Jellyfin's own code (spa, not the B 
       Configuration: { SubtitleLanguagePreference: 'eng', SubtitleMode: 'Always', AudioLanguagePreference: 'eng' },
     },
     { Id: 'b', Name: 'sam', Configuration: { SubtitleLanguagePreference: '', SubtitleMode: 'Default' } },
-    { Id: 'c', Name: 'kid', Configuration: { SubtitleLanguagePreference: 'spa', SubtitleMode: 'Smart' } },
+    { Id: 'c', Name: 'kid', Configuration: ASKED },
   ];
   const first = preferenceChanges(users, 'spa', null);
   assert.deepEqual(
@@ -616,35 +700,46 @@ test("subtitles: Bazarr's first language in Jellyfin's own code (spa, not the B 
       ['b', 'spa', 'Smart', undefined],
     ],
   );
-  const done = { lang: 'spa', users: ['a', 'b', 'c'] };
+  const done = { lang: 'spa', users: ['a', 'b', 'c', 'e'] };
   // ana picked English herself afterwards: her language stays; someone set Default again: Smart; a new user: both
   const later = [
-    { Id: 'a', Name: 'ana', Configuration: { SubtitleLanguagePreference: 'eng', SubtitleMode: 'Smart' } },
-    { Id: 'b', Name: 'sam', Configuration: { SubtitleLanguagePreference: 'spa', SubtitleMode: 'Default' } },
+    { Id: 'a', Name: 'ana', Configuration: { ...ASKED, SubtitleLanguagePreference: 'eng' } },
+    { Id: 'b', Name: 'sam', Configuration: { ...ASKED, SubtitleMode: 'Default' } },
     users[2],
     { Id: 'd', Name: 'new', Configuration: { SubtitleLanguagePreference: '', SubtitleMode: '' } },
+    { Id: 'e', Name: 'tv', Configuration: { ...ASKED, RememberSubtitleSelections: true } },
   ];
   assert.deepEqual(
     preferenceChanges(later, 'spa', done).map((c) => [
       c.id,
       c.config.SubtitleLanguagePreference,
       c.config.SubtitleMode,
+      c.config.RememberSubtitleSelections,
     ]),
     [
-      ['b', 'spa', 'Smart'],
-      ['d', 'spa', 'Smart'],
+      ['b', 'spa', 'Smart', false],
+      ['d', 'spa', 'Smart', false],
+      ['e', 'spa', 'Smart', false],
     ],
   );
   // The profile's language changed: everyone again
   assert.deepEqual(
     preferenceChanges(later, 'eng', done).map((c) => c.id),
-    ['b', 'c', 'd'],
+    ['b', 'c', 'd', 'e'],
   );
 
   const posts = [];
+  // What someone changes between the list and their turn stays
+  const meanwhile = (id) => ({
+    Configuration: { ...users.find((u) => u.Id === id).Configuration, HidePlayedInLatest: id },
+  });
+  const kept = [];
   const jellyfin = {
-    get: async (p) => (p === '/Users' ? users : cultures),
-    post: async (p, body) => posts.push([p, body.SubtitleLanguagePreference, body.SubtitleMode]),
+    get: async (p) => (p === '/Users' ? users : p.startsWith('/Users/') ? meanwhile(p.slice(7)) : cultures),
+    post: async (p, body) => (
+      kept.push(body.HidePlayedInLatest),
+      posts.push([p, body.SubtitleLanguagePreference, body.SubtitleMode])
+    ),
   };
   const bazarr = {
     defaultProfile: async () => 1,
@@ -658,11 +753,60 @@ test("subtitles: Bazarr's first language in Jellyfin's own code (spa, not the B 
     ['/Users/Configuration?userId=a', 'spa', 'Smart'],
     ['/Users/Configuration?userId=b', 'spa', 'Smart'],
   ]);
-  users[0].Configuration = { ...users[0].Configuration, SubtitleLanguagePreference: 'spa', SubtitleMode: 'Smart' };
-  users[1].Configuration = { ...users[1].Configuration, SubtitleLanguagePreference: 'spa', SubtitleMode: 'Smart' };
+  assert.deepEqual(kept, ['a', 'b']);
+  users[0].Configuration = { ...users[0].Configuration, ...ASKED };
+  users[1].Configuration = { ...users[1].Configuration, ...ASKED };
   await subtitlePreference({ jellyfin, bazarr, log: () => {}, file: join(dir, 'subtitles.json') }).run();
   assert.equal(posts.length, 2, 'remembered across restarts');
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("subtitles: a user's own language stays: picked just now, while another user can't be changed, or after an empty answer", async () => {
+  const cultures = [{ TwoLetterISOLanguageName: 'es', ThreeLetterISOLanguageName: 'spa' }];
+  const users = ['ana', 'sam', 'kid'].map((Name) => ({ Id: Name, Name, Configuration: { SubtitleMode: 'Default' } }));
+  const language = (name) => users.find((u) => u.Id === name).Configuration.SubtitleLanguagePreference;
+  const w = { list: users, refused: 'sam', onRead: () => {} };
+  const job = subtitlePreference({
+    jellyfin: {
+      get: async (path) => {
+        if (path === '/Localization/Cultures') return cultures;
+        if (path === '/Users') return structuredClone(w.list);
+        const user = users.find((u) => path === `/Users/${u.Id}`);
+        w.onRead(user);
+        return structuredClone(user);
+      },
+      post: async (path, body) => {
+        const user = users.find((u) => path.endsWith(`userId=${u.Id}`));
+        if (user.Id === w.refused) throw new Error('Jellyfin: 500');
+        user.Configuration = body;
+      },
+    },
+    bazarr: {
+      defaultProfile: async () => 1,
+      languages: async () => LIST,
+      profiles: async () => [{ profileId: 1, name: 'ES', items: [{ language: 'es' }] }],
+    },
+    log: () => {},
+  });
+  await assert.rejects(job.run(), /Jellyfin: 500/);
+  assert.deepEqual(['ana', 'sam', 'kid'].map(language), ['spa', undefined, 'spa'], 'the others are set');
+  // ana picks English, and sam's still can't be changed
+  users[0].Configuration.SubtitleLanguagePreference = 'eng';
+  await assert.rejects(job.run());
+  assert.equal(language('ana'), 'eng');
+  w.refused = null;
+  await job.run();
+  assert.deepEqual(['ana', 'sam'].map(language), ['eng', 'spa']);
+  for (const nobody of [null, []]) {
+    w.list = nobody;
+    await assert.rejects(job.run(), /doesn't list its users/);
+  }
+  // Picked between the two reads, while only the mode is to be set
+  w.list = users;
+  users[2].Configuration.SubtitleMode = 'Default';
+  w.onRead = (user) => (user.Configuration.SubtitleLanguagePreference = 'fra');
+  await job.run();
+  assert.deepEqual([language('ana'), language('kid'), users[2].Configuration.SubtitleMode], ['eng', 'fra', 'Smart']);
 });
 
 test('downloads: removed only when stopped, complete, in an arr folder, every video (extras aside) in the library and no file shared with another torrent; never-imported ones told after 2 days', () => {
@@ -843,6 +987,16 @@ test('downloads: removed only when stopped, complete, in an arr folder, every vi
     library,
     now: NOW,
   });
+  // Whatever its video is, one that isn't in the library isn't imported
+  for (const ext of ['mpg', 'ISO', 'ogm', 'divx', 'vob', 'flv', 'rmvb', 'mk3d']) {
+    const folder = '/d/complete/sonarr';
+    files[`${folder}/Mixed/e2.${ext}`] = alone();
+    files[`${folder}/Mixed/e1.mkv`] = lib(20);
+    const mixed = ['Mixed/e1.mkv', `Mixed/e2.${ext}`].map((name) => ({ name, size: big }));
+    const torrent = { id: 'm', name: 'Mixed', active: false, complete: true, folder, files: mixed, done: 1 };
+    const [d] = decide([torrent], { folders: [folder], stat, library, now: NOW });
+    assert.equal(`${d.action}: ${d.why}`, 'report: partly imported', ext);
+  }
   const by = Object.fromEntries(out.map((d) => [d.torrent.name, `${d.action}: ${d.why}`]));
   assert.deepEqual(by, {
     'Show.S01': 'remove: imported',
@@ -977,6 +1131,39 @@ test('downloads: removed only when stopped, complete, in an arr folder, every vi
     fromRadarr.message,
     'Not in the library, finished 5 days ago. Import it in Radarr, or remove it from Transmission.',
   );
+});
+
+test('tracks: a Matroska file with a cover is left as it is (its copy would have the cover as a video track); an mp4 keeps its own', async () => {
+  const cover = { ...video(3, { codec_name: 'mjpeg' }), disposition: { attached_pic: 1 } };
+  const streams = [video(0), audio(1, 'kor'), audio(2, 'rus'), cover];
+  const s = trimSetup({ streams });
+  await s.t.refresh();
+  assert.equal(await s.t.handle(s.file), 'failed');
+  assert.ok(!s.ran.includes('ffmpeg'), 'not copied for nothing');
+  assert.match(s.logs.join('\n'), /it has a cover image/);
+  // One with nothing to drop is as good as any
+  const clean = trimSetup({ streams: [video(0), audio(1, 'kor'), cover] });
+  await clean.t.refresh();
+  assert.equal(await clean.t.handle(clean.file), 'kept');
+  for (const x of [s, clean]) rmSync(x.dir, { recursive: true, force: true });
+  // The cover, still one or not in the copy of an mp4
+  const before = { streams, format: { duration: '5400', format_name: 'mov,mp4,m4a' } };
+  const copy = (disposition) => probe([streams[0], streams[1], { ...cover, index: 2, disposition }], '5400');
+  assert.equal(verifyRemux(before, copy({ attached_pic: 1 }), [0, 1, 3], { code }), null);
+  assert.match(verifyRemux(before, copy({}), [0, 1, 3], { code }), /no longer marked attached_pic/);
+});
+
+test('tracks: an mp4 refused before 3.16 for its chapter track is tried again; any other failure stays', () => {
+  const s = trimSetup({ streams: [video(0)] });
+  const why = "the copy didn't check out: 3 streams instead of 4";
+  const failed = {
+    '/m/Chapters.mp4': { key: '1:1', why },
+    '/m/Chapters.mkv': { key: '1:1', why },
+    '/m/Broken.mp4': { key: '1:1', why: 'ffmpeg failed (Invalid data)' },
+  };
+  writeFileSync(s.stateFile, JSON.stringify({ done: {}, waiting: {}, failed }));
+  assert.equal(s.again().status().failed, 2);
+  rmSync(s.dir, { recursive: true, force: true });
 });
 
 test("Bazarr's key is read from its config.yaml's auth section", () => {

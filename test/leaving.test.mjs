@@ -2,13 +2,15 @@
 // it.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { janitorrAhead, leavingAhead } from '../src/janitorr.mjs';
+import { gzipSync } from 'node:zlib';
+import { freeSpaceIn, janitorrAhead, leavingAhead } from '../src/janitorr.mjs';
 import { setup, jf } from './fakes.mjs';
 
 const MIN = 60000;
+const DAY = 86400000;
 const at = (id) => `\nhttps://watch.example/web/#/details?id=${id}`;
 const noon = () => new Date().setHours(12, 0, 0, 0);
 const PEOPLE = {
@@ -37,26 +39,51 @@ const showLeaving = [
 const folder = mkdtempSync(join(tmpdir(), 'courierr-janitorr-'));
 after(() => rmSync(folder, { recursive: true, force: true }));
 const settingsFile = join(folder, 'application.yml');
-/** Janitorr's application.yml, with these lines under `application:` (null: not mounted). */
-const janitorrSays = (lines) =>
-  lines ? writeFileSync(settingsFile, ['application:', ...lines].join('\n  ')) : rmSync(settingsFile, { force: true });
+/** Janitorr's application.yml, with these lines under `application:` (null: not mounted), as changed at `changedAt`. */
+function janitorrSays(lines, changedAt) {
+  if (!lines) return rmSync(settingsFile, { force: true });
+  writeFileSync(settingsFile, ['application:', ...lines, ...LEVELS].join('\n  '));
+  utimesSync(settingsFile, changedAt / 1000, changedAt / 1000);
+}
+const LEVELS = [
+  'media-deletion:',
+  '  movie-expiration:',
+  '    15: 60d',
+  '    60: 90d',
+  '  season-expiration:',
+  '    10: 20d',
+  '    60: 120d',
+];
+/** What its log says at each run: the free space (%), by how many days before `now`. */
+const runsLog = (now, free) =>
+  Object.entries(free)
+    .map(([days, percent]) => [now - days * DAY, percent])
+    .sort(([a], [b]) => a - b)
+    .map(
+      ([ms, percent]) =>
+        `${new Date(ms).toISOString()}  INFO 1 --- [scheduling-1] c.g.s.j.cleanup.AbstractCleanupSchedule  : Free disk space: ${percent}%\n`,
+    )
+    .join('');
+const ALWAYS = { 3: 36.1, 2: 36, 1: 35.96273844614417, 0: 35.9 };
 
 /**
  * movie, tv: who asked for the movie and for season 1 (their number in PEOPLE); days: how long ago, for each; janitorr:
- * janitorrSays()'s.
+ * janitorrSays()'s lines; free: the disk's free space, runsLog()'s.
  */
 async function world({
   movie = 1,
   tv = 1,
   days = { movie: 122, tv: 122 },
   janitorr = ['leaving-soon: 14d'],
+  free = ALWAYS,
   clock = { at: noon() },
   dataDir,
   items = [comet, ...show],
 } = {}) {
   const w = { clock, down: false };
-  janitorrSays(janitorr);
   const start = clock.at;
+  janitorrSays(janitorr, start - 30 * DAY);
+  writeFileSync(join(folder, 'janitorr.log'), runsLog(start, free));
   const asked = (id, by, ago, more = {}) => {
     const createdAt = ago && new Date(start - ago * 86400000).toISOString();
     return { mediaInfo: { requests: by ? [{ id, status: 5, createdAt, ...more }] : [] } };
@@ -187,12 +214,32 @@ for (const [when, janitorr, leaving, removed] of [
     for (const n of w.told()) assert.ok(n.whatsapp_message.includes(` will be removed ${removed} because `));
   });
 
+for (const [when, free, movie, tv] of [
+  ['the disk filled past a level', { 3: 16, 1.1: 16, 0.9: 14.9, 0: 14.8 }, 'within', 'in'],
+  ['it was past it, and back since', { 3: 16, 1.1: 14.9, 0.9: 14.9, 0: 16 }, 'within', 'in'],
+  ['long past it', { 4: 16, 3: 14, 2: 14, 1: 13, 0: 14 }, 'in', 'in'],
+  ['too little of its log', { 0.5: 36, 0: 36 }, 'within', 'within'],
+])
+  run(`some may go sooner: ${when}`, { free }, async (w) => {
+    await w.leave(cometLeaving);
+    await w.check(6);
+    await w.leave(...showLeaving);
+    await w.check(6);
+    assert.deepEqual(
+      w.told().map((n) => n.title),
+      [`Glass Comet is leaving ${movie} 2 weeks`, `Copper Lane season 1 is leaving ${tv} 2 weeks`],
+    );
+    const said = { in: 'removed in about 2 weeks', within: 'removed within 2 weeks' };
+    assert.ok(w.told()[0].whatsapp_message.includes(said[movie]));
+    assert.ok(w.told()[1].whatsapp_message.includes(said[tv]));
+  });
+
 run('its settings changed meanwhile: followed; several titles', {}, async (w) => {
-  janitorrSays(['leaving-soon: 7d']);
+  janitorrSays(['leaving-soon: 7d'], w.clock.at);
   await w.leave(cometLeaving, ...showLeaving);
   await w.check(6);
-  assert.equal(w.told()[0].title, '2 titles are leaving in 7 days');
-  assert.match(w.told()[0].whatsapp_message, /^These will be removed in about 7 days because /);
+  assert.equal(w.told()[0].title, '2 titles are leaving within 7 days', 'some may have had less left');
+  assert.match(w.told()[0].whatsapp_message, /^These will be removed within 7 days because /);
 });
 
 test("Janitorr's settings, however they're written", () => {
@@ -230,29 +277,54 @@ test("Janitorr's settings, however they're written", () => {
     'leaving-soon: 30',
     'leaving-soon: ${AHEAD}',
     'leaving-soon:',
+    'leaving-soon: ""',
+    'leaving-soon: *days',
+    'leaving-soon: >',
+    'leaving-soon:\n    30d',
+    'leaving-soon-threshold-offset-percent:\n    5',
+    'leaving-soon: 14d\n  leavingSoon: 30d',
+    '<<: *ours',
+    '? leaving-soon\n  : 30d',
+    'media-deletion: { enabled: true }',
+    'exclusion-tags: [{ a: b }]',
   ])
     assert.equal(own(line), NaN, `not sure: ${line}`);
+  assert.equal(own('exclusion-tags:', '  - "keep: it" # a list', "  - 'x'", '  - keep too', 'leaving-soon: 30d'), 30);
+  assert.equal(own('exclusion-tags: [keep, "it"]', 'leaving-soon: 30d'), 30);
+  assert.equal(days('application: { leaving-soon: 30d }'), NaN);
+  const theirs = [
+    'clients:',
+    '  sonarr: &arr { url: x }',
+    '  radarr:',
+    '    <<: *arr',
+    '    note: |',
+    '      any text',
+  ];
+  assert.equal(days(...theirs, 'application:', '  leaving-soon: 30d'), 30, "other sections' own business");
   assert.equal(days('"application":', '  leaving-soon: 30d'), 30);
   assert.equal(days('clients:', '  leaving-soon: 4d'), NaN, 'not its settings');
   assert.equal(days(''), NaN);
+  assert.equal(days('---', 'application:', '  leaving-soon: 30d'), 30);
+  assert.equal(days('application:', '  leaving-soon: 30d', '---', 'application:', '  leaving-soon: 7d'), NaN, 'which?');
 });
 
-test("Janitorr's settings, wherever they are in its folder; not there or not to be read: the log says why", () => {
+test("Janitorr's settings, wherever they are in its folder; not there or not to be read: the log says why", async () => {
   const dir = mkdtempSync(join(tmpdir(), 'courierr-janitorr-'));
   const lines = [];
-  const ahead = janitorrAhead(dir, (line) => lines.push(line.replaceAll(dir, '/janitorr')));
+  const read = janitorrAhead({ dir, log: (line) => lines.push(line.replaceAll(dir, '/janitorr')) });
+  const ahead = async () => (await read([]))?.ms;
   try {
-    assert.equal(ahead(), null);
+    assert.equal(await ahead(), undefined);
     mkdirSync(join(dir, 'config'));
     writeFileSync(join(dir, 'config', 'application.yml'), 'application:\n  leaving-soon: 30d');
-    assert.equal(ahead(), 30 * 86400000);
+    assert.equal(await ahead(), 30 * 86400000);
     writeFileSync(join(dir, 'application.yml'), 'application:\n  leaving-soon: 7d');
-    assert.equal(ahead(), 7 * 86400000);
+    assert.equal(await ahead(), 7 * 86400000);
     rmSync(join(dir, 'config'), { recursive: true });
     rmSync(join(dir, 'application.yml'));
     // What Docker makes of a file that isn't there: a folder
     mkdirSync(join(dir, 'application.yml'));
-    assert.equal(ahead(), null);
+    assert.equal(await ahead(), undefined);
     assert.deepEqual(lines, [
       "leaving soon: can't say when, no application.yml in /janitorr",
       "leaving soon: can't say when, /janitorr/application.yml can't be read (EISDIR)",
@@ -260,6 +332,76 @@ test("Janitorr's settings, wherever they are in its folder; not there or not to 
   } finally {
     rmSync(dir, { recursive: true });
   }
+});
+
+test('how sure the time is, from its log of the days before, its settings and the tags it goes by', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'courierr-janitorr-'));
+  const now = Date.now();
+  const logs = join(dir, 'data', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const tagRules = (...lines) => ['tag-based-deletion:', ...lines.map((line) => `  ${line}`)];
+  const schedules = ['schedules:', '  - tag: Short', '    expiration: 7d'];
+  const always = 'minimum-free-disk-percent: 100';
+  const tags = tagRules('enabled: true', always, ...schedules);
+  let tagged = [];
+  const arrs = () => [{ get: async (path) => (assert.equal(path, '/api/v3/tag/detail'), tagged) }];
+  const ahead = janitorrAhead({ dir, arrs });
+  const isExact = async (isMovie = true) => (await ahead([{ isMovie, since: now }]))?.isExact;
+  const say = (lines, days = 30, top = '') => {
+    const file = join(dir, 'application.yml');
+    writeFileSync(file, `${top}${['application:', ...lines].join('\n  ')}\n`);
+    utimesSync(file, (now - days * DAY) / 1000, (now - days * DAY) / 1000);
+  };
+  try {
+    say([...LEVELS, ...tags]);
+    writeFileSync(join(logs, 'janitorr.log'), runsLog(now, { 0.1: 36, 0: 36 }));
+    assert.equal(await isExact(), false, 'only today');
+    const before = (day, free) =>
+      writeFileSync(join(logs, `janitorr.log.2026-01-0${day}.0.gz`), gzipSync(runsLog(now, free)));
+    before(1, { 4: 14 });
+    before(2, { 2: 36, 1.5: 36 });
+    before(3, { 1: 36, 0.5: 36 });
+    assert.equal(await isExact(), true);
+    before(3, { 1: 36, 0.5: 14 });
+    assert.equal(await isExact(), false);
+    assert.equal(await isExact(false), true, 'its own levels');
+    before(3, { 1: 36, 0.5: 61 });
+    assert.equal(await isExact(), false, 'nothing went for a while');
+    before(3, { 0.5: 36 });
+    assert.equal(await isExact(), true, 'once a day');
+    before(2, { 2: 36 });
+    assert.equal(await isExact(), false, 'it did not run for longer than a day');
+    before(2, { 2: 36, 1.5: 36 });
+    before(3, { 1: 36, 0.5: 36 });
+    writeFileSync(join(logs, 'janitorr.log.2026-01-04.0.gz'), 'not gzip');
+    say([...LEVELS, ...tags]);
+    assert.equal(await isExact(), false, 'a log that cannot be read');
+    rmSync(join(logs, 'janitorr.log.2026-01-04.0.gz'));
+
+    tagged = [
+      { label: 'short', seriesIds: [] },
+      { label: 'other', movieIds: [1] },
+    ];
+    assert.equal(await isExact(), true, 'a tag nothing has');
+    tagged = [{ label: 'short', movieIds: [1] }];
+    assert.equal(await isExact(), false, 'may go by its tag, sooner');
+    say([...LEVELS, ...tagRules(always, ...schedules)]);
+    assert.equal(await isExact(), false, 'on unless turned off');
+    say([...LEVELS, ...tagRules(...schedules)]);
+    assert.equal(await isExact(), undefined, 'by its tag only once the disk is fuller (20% unless set): no known day');
+    say([...LEVELS, ...tagRules(...schedules)], 30, 'file-system:\n  access: no\n');
+    assert.equal(await isExact(), false, 'the disk is not looked at');
+    say([...LEVELS, ...tags.map((line) => line.replace('true', 'false'))]);
+    assert.equal(await isExact(), true, 'tags not used');
+    tagged = Promise.reject(new Error('down'));
+    say([...LEVELS, ...tags]);
+    assert.equal(await isExact(), false, "an app that doesn't answer");
+    say(LEVELS, 0.5);
+    assert.equal(await isExact(), false, 'changed today');
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+  assert.deepEqual(freeSpaceIn('2026-01-01T00:00:00.000Z  INFO x : Deleting movie (Free disk space: 3%)'), []);
 });
 
 run('two people: each only what they asked for', { tv: 2 }, async (w) => {
@@ -397,6 +539,73 @@ run(
     assert.equal(w.told().length, 2);
   },
 );
+
+run('Janitorr only rehearses: not told, until it deletes for real', { janitorr: ['dry-run: true'] }, async (w) => {
+  await w.leave(cometLeaving);
+  const asked = w.t.seerr.calls.length;
+  await w.check(6);
+  await w.check(6);
+  assert.deepEqual(w.told(), []);
+  assert.equal(w.t.seerr.calls.length, asked, 'nobody is asked about it meanwhile');
+  assert.equal(w.t.logs.filter((l) => l.includes('dry-run')).length, 1);
+  // Even with something else there that isn't read
+  janitorrSays(['dry-run: "true"', 'episode-deletion: { enabled: false }'], w.clock.at);
+  await w.check(6);
+  assert.deepEqual(w.told(), []);
+  janitorrSays(['dry-run: false'], w.clock.at);
+  await w.check();
+  assert.deepEqual(
+    w.told().map((n) => n.title),
+    ['Glass Comet is leaving within 2 weeks'],
+  );
+});
+
+test("came while Courierr wasn't looking: it may go sooner; no MQTT, no word of WhatsApp", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'courierr-leaving-'));
+  const items = [comet, ...show];
+  let w = await world({ dataDir, items });
+  try {
+    await w.leave();
+    await w.t.stop();
+    w.clock.at += 5 * DAY;
+    w = await world({ dataDir, items: [...items, cometLeaving], clock: w.clock });
+    w.t.app.mqtt.configured = () => false;
+    await w.check(6);
+    assert.deepEqual(
+      w.told().map((n) => [n.title, n.message]),
+      [['Glass Comet is leaving within 2 weeks', 'It stays if someone watches it. Requested 4 months ago by Ana.']],
+    );
+    await w.leave(...showLeaving);
+    await w.check(6);
+    assert.equal(w.told()[1].title, 'Copper Lane season 1 is leaving in 2 weeks', 'looking again');
+  } finally {
+    await w.t.stop();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('told is written down before the message goes: a crash in between never tells it twice', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'courierr-leaving-'));
+  const w = await world({ dataDir, items: [comet] });
+  try {
+    const written = [];
+    const { publish } = w.t.mqtt;
+    w.t.mqtt.publish = (topic, ...rest) => {
+      if (topic === 'arr/notify') written.push(JSON.parse(readFileSync(join(dataDir, 'leaving.json'), 'utf8')));
+      return publish.call(w.t.mqtt, topic, ...rest);
+    };
+    await w.leave(cometLeaving);
+    await w.check(6);
+    assert.equal(w.told().length, 1);
+    assert.deepEqual(
+      written.map((state) => Object.values(state).map((x) => x.told)),
+      [[w.clock.at]],
+    );
+  } finally {
+    await w.t.stop();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
 
 test('there at the very first start: not told; told ones stay told after a restart', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'courierr-leaving-'));

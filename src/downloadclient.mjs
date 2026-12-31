@@ -13,7 +13,7 @@
 //   categoryFolder(category)   the folder a category's downloads go to (Radarr's and Sonarr's folders)
 //   remove(id)       removes the torrent and its data
 //   test()           its version, or throws
-import { trimSlash } from './files.mjs';
+import { loginIn, trimSlash } from './files.mjs';
 
 export const CLIENTS = { transmission: 'Transmission', qbittorrent: 'qBittorrent' };
 // The name Radarr and Sonarr give each in their download client settings (implementation)
@@ -31,8 +31,7 @@ export function fromUrl(text) {
   return {
     type,
     url: `http://${u.host}${u.pathname.replace(/\/+$/, '')}`,
-    username: decodeURIComponent(u.username),
-    password: decodeURIComponent(u.password),
+    ...loginIn(u),
   };
 }
 
@@ -212,8 +211,9 @@ function qbittorrent({ url, username, password }, timeout) {
     } catch (error) {
       throw noAnswer('qBittorrent', error);
     }
+    // "Ok." until 5.1; since 5.2 nothing at all (204)
     const text = await r.text();
-    if (!r.ok || !/^Ok/i.test(text.trim())) throw new Error('qBittorrent refused the login');
+    if (r.status !== 204 && !(r.ok && /^Ok/i.test(text.trim()))) throw new Error('qBittorrent refused the login');
     cookie = (r.headers.get('set-cookie') ?? '').split(';')[0];
   }
   async function call(path, { form } = {}) {

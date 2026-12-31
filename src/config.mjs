@@ -4,7 +4,7 @@
 // are read from Seerr's own settings (services.mjs).
 import { readFileSync } from 'node:fs';
 import { fromUrl } from './downloadclient.mjs';
-import { trimSlash } from './files.mjs';
+import { loginIn, trimSlash } from './files.mjs';
 import { KEY_FILES } from './keys.mjs';
 import { JANITORR_DIR } from './janitorr.mjs';
 
@@ -60,11 +60,11 @@ export function parseMqttUrl(text, what = 'MQTT') {
   }
   if (u.protocol !== 'mqtt:') throw new ConfigError(`${what}: ${u.protocol} isn't supported, only mqtt://`);
   if (!u.hostname) throw new ConfigError(`${what}: no host`);
-  return {
-    url: `mqtt://${u.host}`,
-    username: decodeURIComponent(u.username),
-    password: decodeURIComponent(u.password),
-  };
+  try {
+    return { url: `mqtt://${u.host}`, ...loginIn(u) };
+  } catch (error) {
+    throw new ConfigError(`${what}: ${error.message}`);
+  }
 }
 
 /** { url: 'mqtt://host:port', username, password } → what the MQTT client takes. */

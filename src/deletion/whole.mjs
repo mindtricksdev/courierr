@@ -1,7 +1,7 @@
 // A movie or a whole show gone from Jellyfin: removed from each Radarr or Sonarr instance that no longer has a file of
 // it, kept in each that still has one; its Seerr entry goes only when no instance still has it.
 import { listed, person, size } from '../text.mjs';
-import { NotYet } from './errors.mjs';
+import { NotYet, Stopped } from './errors.mjs';
 import { GREEN, GREY, UNWATCHED, rehearsal } from './words.mjs';
 
 /** The name of its folder on the disk, from its path in Jellyfin (a movie's is its file's); else "Name (Year)". */
@@ -11,33 +11,41 @@ function folderName({ type, name, year, path }) {
 }
 
 /**
- * { arr (arr.mjs), seerr (api.mjs), limits (limits.mjs), dryRun(), changed(), told(item, outcome, extra, test), log }.
+ * { arr (arr.mjs), seerr (api.mjs), limits (limits.mjs), dryRun(), isOff(item, what, test) and cleanupOn() (whether the
+ *   cleanup was turned off meanwhile: ../deletion.mjs), changed(), told(item, outcome, extra, test), log }.
  * Returns removeWhole({
  *   kind        MOVIE or SERIES (kinds.mjs),
  *   item        its record in the library's index,
  *   apps        every instance of its kind,
- *   found       those that have it: [{ app, record, again (arr.askAgain()) }],
+ *   found       those that have it: [{ app, record, again (look()'s answer) }],
+ *   look(f)     asks one of `found` again (arr.askAgain()),
+ *   isBack()    whether Jellyfin has it again,
  *   janitorr    whether Janitorr removed it,
  *   indexed     its size in the library's index, for when no instance says one,
  *   what        how the log calls this check,
  *   test, entry (the check: state.mjs),
  *   send(by, color, lines)   sends the message }).
  */
-export function wholeRemover({ arr, seerr, limits, dryRun, changed, told, log }) {
-  return async function removeWhole({ kind, item, apps, found, janitorr, indexed, what, test, entry, send }) {
-    if (found.length && found.every((f) => f.again.keep)) {
-      const why = found.map((f) => f.again.keep).join('; ');
-      const copy = found.every((f) => f.again.copy);
+export function wholeRemover({ arr, seerr, limits, dryRun, isOff, cleanupOn, changed, told, log }) {
+  return async function removeWhole(check) {
+    const { kind, item, apps, found, janitorr, indexed, what, test, entry, send } = check;
+    const keptEverywhere = (answers) => {
+      const why = answers.map((a) => a.keep).join('; ');
+      const copy = answers.every((a) => a.copy);
       log(`${what}: ${why}: ${copy ? 'only a copy went' : 'not a deletion'}, nothing removed`);
       told(item, copy ? 'copy' : 'not_deleted', { detail: why }, test);
       return null;
-    }
+    };
+    if (found.length && found.every((f) => f.again.keep)) return keptEverywhere(found.map((f) => f.again));
+
+    if (isOff(item, what, test)) return null;
 
     const tmdb = item.tmdb || found.find((f) => f.record.tmdbId)?.record.tmdbId;
     if (entry.triesLeft) await seerrAnswers(kind, tmdb);
-    const result = found.length
-      ? await removeFromEach({ kind, found, janitorr, test, entry })
-      : await alreadyGone({ kind, item, apps, janitorr });
+    const result = found.length ? await removeFromEach(check) : await alreadyGone({ kind, item, apps, janitorr });
+    // Every one of them kept it after all, when its turn came
+    if (found.length && result.keptIn.length === found.length)
+      return isOff(item, what, test) ? null : keptEverywhere(result.keptIn);
     const request = result.stillThere
       ? { state: 'kept', why: result.stillThere }
       : await forgetInSeerr(kind, tmdb, test);
@@ -85,16 +93,17 @@ export function wholeRemover({ arr, seerr, limits, dryRun, changed, told, log })
   }
 
   /** Removes it from each instance that has it without a file (a test or a rehearsal only says so). */
-  async function removeFromEach({ kind, found, janitorr, test, entry }) {
+  async function removeFromEach({ kind, found, look, isBack, janitorr, test, entry }) {
     const result = emptyResult();
     const real = !test && !dryRun();
     const toRemove = found.filter((f) => !f.again.keep && !f.again.gone);
     // Within the cap for all of them together, before any goes (else held: nothing removed)
     if (real && toRemove.length) limits.allow(entry, toRemove.length);
     for (const f of found) {
-      const { app, record, again } = f;
+      const { app, record } = f;
+      const again = real && toRemove.includes(f) ? await onceMore(f, look, isBack) : f.again;
       if (again.keep) {
-        result.keptIn.push({ name: app.name, why: again.keep, copy: again.copy });
+        result.keptIn.push({ name: app.name, keep: again.keep, copy: again.copy });
         result.facts.push(`kept in ${app.name} (${again.keep})`);
         result.stillThere ??= `${app.name} still has it`;
       } else if (again.gone) {
@@ -106,8 +115,8 @@ export function wholeRemover({ arr, seerr, limits, dryRun, changed, told, log })
         result.wouldGoFrom.push(app.name);
         result.facts.push(`would be removed from ${app.name} (${rehearsal(test).toLowerCase()})`);
       } else {
-        await limits.pace();
         try {
+          if (again.error) throw again.error;
           await app.del(kind.removal(record.id));
           result.removed = true;
           result.by = 'courierr';
@@ -121,6 +130,23 @@ export function wholeRemover({ arr, seerr, limits, dryRun, changed, told, log })
       }
     }
     return result;
+  }
+
+  /**
+   * Its turn to go: waits for it, then looks again right before (minutes can have passed: a new file imported, the
+   * cleanup turned off): look()'s answer, or { error }.
+   */
+  async function onceMore(f, look, isBack) {
+    await limits.pace();
+    try {
+      const again = (await isBack()) ? { keep: 'Jellyfin has it again' } : await look(f);
+      // Asked last: a rescan takes a while
+      if (!cleanupOn()) return { keep: `The cleanup was turned off before ${f.app.name}'s turn` };
+      return dryRun() ? { keep: `A dry run was turned on before ${f.app.name}'s turn` } : again;
+    } catch (error) {
+      if (error instanceof Stopped) throw error;
+      return { error };
+    }
   }
 
   /** What Seerr knows of it (throws when it doesn't answer; 404: nothing). */
@@ -211,8 +237,8 @@ function messageLines(kind, result, request, freed, test) {
     const andRequest = request.state === 'would' ? ', and its request cleared' : '';
     lines.push(`${rehearsal(test)}: would be removed from ${listed(wouldGoFrom)}${andRequest}.`);
   }
-  for (const { name, why, copy } of keptIn)
-    lines.push(`${copy ? `${name} still has ${kind.files}` : why}, so it stays there.`);
+  for (const { name, keep, copy } of keptIn)
+    lines.push(`${copy ? `${name} still has ${kind.files}` : keep}, so it stays there.`);
   for (const { name, error } of failedIn) lines.push(`${name} couldn't remove it (${error}).`);
   if (request.state === 'cleared')
     lines.push(`${request.requester ? `${person(request.requester)} can` : 'You can'} request it again.`);

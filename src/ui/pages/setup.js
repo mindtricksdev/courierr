@@ -73,12 +73,16 @@ const finish = (body) =>
 
 function confirmFound(token, settings) {
   const found = settings.found ?? {};
-  const isSet = (name) => isAllLocked(settings, name) || !!(name === 'seerr' ? settings.seerr?.url : settings[name]);
+  // Seerr with only its address set still needs its key
+  const seerr = settings.seerr?.url ? { url: settings.seerr.url } : found.seerr;
+  const hasSeerrKey = settings.keyFiles?.seerr || !!settings.seerr?.apiKey;
+  const isSet = (name) =>
+    isAllLocked(settings, name) || !!(name === 'seerr' ? settings.seerr?.url && hasSeerrKey : settings[name]);
   const missing = OPTIONAL.filter((name) => !found[name] && !isSet(name)).map((name) => NAMES[name]);
   const them = missing.length > 1 ? 'them' : 'it';
   const screen = wide(
     'Found on your network',
-    `${isSet('seerr') ? foundBox('seerr', 'Already set (the environment or a saved value).') : seerrBox(settings, found.seerr)}
+    `${isSet('seerr') ? foundBox('seerr', 'Already set (the environment or a saved value).') : seerrBox(settings, seerr)}
     ${found.bazarr ? bazarrBox(found.bazarr) : ''}
     ${found.downloadClient ? clientBox(found.downloadClient, settings.clientTypes) : ''}
     ${found.mqtt ? brokerBox(found.mqtt) : ''}
@@ -91,34 +95,33 @@ function confirmFound(token, settings) {
     <button class="btn primary" id="good">Looks good</button>`,
   );
   const typed = (id) => document.getElementById(id)?.value ?? '';
-  const isUsed = (name) => found[name] && document.getElementById(`use-${name}`).checked;
+  const isUsed = (name) => document.getElementById(`use-${name}`).checked;
 
-  // The forms, filled with what was found
+  /** What was found, with what's typed next to it: { seerr, bazarr, downloadClient, mqtt }, those there are. */
+  function given() {
+    const all = {};
+    if (!isSet('seerr')) all.seerr = { url: seerr?.url ?? typed('found-seerr-url'), apiKey: typed('found-seerr-key') };
+    if (found.bazarr) all.bazarr = { url: found.bazarr.url, apiKey: typed('found-bazarr-key') };
+    if (found.downloadClient) {
+      const { type, url } = found.downloadClient;
+      const login = { username: typed('found-client-user'), password: typed('found-client-password') };
+      all.downloadClient = { type, url, ...login };
+    }
+    if (found.mqtt) {
+      const login = { username: typed('found-mqtt-user'), password: typed('found-mqtt-password') };
+      all.mqtt = { url: found.mqtt.url, ...login };
+    }
+    return all;
+  }
+
+  // The forms, filled with it
   screen.querySelector('#manual').onclick = () => {
-    const fill = (name, { type, url }) => {
-      settings[name] = { ...settings[name], ...(type ? { type } : {}), url };
-    };
-    if (found.seerr && !isSet('seerr')) fill('seerr', found.seerr);
-    for (const name of OPTIONAL) if (found[name]) fill(name, found[name]);
+    for (const [name, value] of Object.entries(given())) settings[name] = { ...settings[name], ...value };
     askSeerr(token, settings);
   };
   screen.querySelector('#good').onclick = () => {
-    const body = { token };
-    if (!isSet('seerr'))
-      body.seerr = { url: found.seerr?.url ?? typed('found-seerr-url'), apiKey: typed('found-seerr-key') };
-    if (isUsed('bazarr')) body.bazarr = { url: found.bazarr.url, apiKey: typed('found-bazarr-key') };
-    if (isUsed('downloadClient')) {
-      const { type, url } = found.downloadClient;
-      body.downloadClient = {
-        type,
-        url,
-        username: typed('found-client-user'),
-        password: typed('found-client-password'),
-      };
-    }
-    if (isUsed('mqtt'))
-      body.mqtt = { url: found.mqtt.url, username: typed('found-mqtt-user'), password: typed('found-mqtt-password') };
-    finish(body);
+    const used = Object.entries(given()).filter(([name]) => name === 'seerr' || isUsed(name));
+    finish({ token, ...Object.fromEntries(used) });
   };
 }
 
@@ -137,7 +140,8 @@ const ask = (id, title, { isSecret = false, placeholder } = {}) =>
 const askLogin = (id) => ask(`${id}-user`, 'Username') + ask(`${id}-password`, 'Password', { isSecret: true });
 const askKey = (id, app) => ask(id, 'API Key', { isSecret: true, placeholder: `${app} → Settings → General` });
 
-function seerrBox({ keyFiles }, found) {
+function seerrBox({ keyFiles, seerr }, found) {
+  const isKnown = !!seerr?.url;
   const key = keyFiles?.seerr ? '' : askKey('found-seerr-key', 'Seerr');
   if (!found) {
     const url = ask('found-seerr-url', 'URL', { placeholder: 'http://seerr:5055' });
@@ -145,7 +149,7 @@ function seerrBox({ keyFiles }, found) {
   }
   const version = found.version ? ` (version ${esc(found.version)})` : '';
   const itsKey = keyFiles?.seerr ? ' Its API key is read from its settings.json.' : '';
-  return foundBox('seerr', `Found at <b>${esc(found.url)}</b>${version}.${itsKey}`, key);
+  return foundBox('seerr', `${isKnown ? 'It’s' : 'Found'} at <b>${esc(found.url)}</b>${version}.${itsKey}`, key);
 }
 
 const bazarrBox = ({ url, keyFromFile }) =>

@@ -46,7 +46,8 @@ export const FEATURES = {
     needs: 'bazarr',
     help:
       'Set every Jellyfin user’s preferred subtitle language to the first language of Bazarr’s default profile, and ' +
-      'keep every user on the Smart subtitle mode: those subtitles come on whenever the audio is in another language.',
+      'keep every user on the Smart subtitle mode: those subtitles come on whenever the audio is in another ' +
+      'language, on every title, whatever was playing on it before.',
   },
   cleanupDownloads: {
     label: 'Clean up finished downloads',

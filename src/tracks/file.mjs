@@ -15,7 +15,7 @@ import {
 import { basename, dirname, extname, join } from 'node:path';
 import { size } from '../format.mjs';
 import { lastLine } from './ffmpeg.mjs';
-import { chooseStreams, externalLanguages, isDurationChange, languageTag, verifyRemux } from './rules.mjs';
+import { chooseStreams, externalLanguages, isCover, isDurationChange, languageTag, verifyRemux } from './rules.mjs';
 import { dropped, nameOf, plainReason, removedSummary } from './words.mjs';
 
 /** The files it trims, and ffmpeg's name for each kind. */
@@ -70,6 +70,9 @@ export function fileTrimmer(parts) {
       save();
       return 'kept';
     }
+    // ffmpeg would make its cover an ordinary video track (in an mp4 it stays a cover)
+    if (format === 'matroska' && probe.streams.some((s) => isCover(s) && keep.includes(s.index)))
+      return failed(f, key, { failure: "it has a cover image, which a copy wouldn't keep", permanent: true });
     if (await isPlaying(f)) return 'playing';
     if (!hasRoomFor(f.path, before.size)) {
       log(`${nameOf(f)}: waits, not enough free space for its copy`);
@@ -160,7 +163,7 @@ export function fileTrimmer(parts) {
    */
   async function replace(f, { format, before, key, probe, keep, copy }) {
     const failure = (why, permanent = false) => ({ failure: why, permanent });
-    const r = await tools.remux(f.path, copy, { keep, format });
+    const r = await tools.remux(f.path, copy, { keep, format, probed: probe });
     if (stopped()) return { leave: 'stopped' };
     // A signal (status null) is the machine's; anything else ffmpeg says is about this file
     if (r.status !== 0) return failure(`ffmpeg failed (${lastLine(r.stderr)})`, r.status > 0);
@@ -280,7 +283,7 @@ export function fileTrimmer(parts) {
   async function tellApps(f) {
     const isMovie = f.kind === 'movie';
     const app = f.app ?? (isMovie ? radarrs() : sonarrs())[0];
-    const command = isMovie ? { name: 'RescanMovie', movieIds: [f.id] } : { name: 'RescanSeries', seriesId: f.id };
+    const command = isMovie ? { name: 'RescanMovie', movieId: f.id } : { name: 'RescanSeries', seriesId: f.id };
     await app.post('/api/v3/command', command);
     const item = itemOf(f.path);
     if (!item) {

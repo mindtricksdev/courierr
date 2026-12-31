@@ -1,8 +1,8 @@
 // Something gone from Jellyfin's library (library.mjs tells it). With the cleanup ticked on the page, a real deletion
 // removes it from the whole system: the movie from Radarr, the show from Sonarr (with whatever files are left, no
 // import exclusion), and its Seerr entry, so it can be requested again; a season or an episode (the show stays) is
-// unmonitored in Sonarr, so it isn't downloaded again. Never a copy, and never a guess (README.md, "Never a copy, never
-// a guess"):
+// unmonitored in Sonarr, so it isn't downloaded again. Never a copy, and never a guess (README.md, "Cleanup after a
+// deletion in Jellyfin"):
 //
 //   - a copy in Janitorr's Leaving Soon libraries going away is never a deletion;
 //   - it must still be gone after its settle time (30 s, config.mjs), and Jellyfin must not have it again by then (an
@@ -10,7 +10,11 @@
 //   - Radarr/Sonarr rescan that one movie or show (RescanMovie / RescanSeries, waited for) and are asked again: still
 //     has a file → nothing removed (only a copy went); can't tell (no answer, the rescan failed or timed out, its root
 //     folder unreachable) → nothing removed, and the message says so;
-//   - imported, upgraded or renamed in its history in the last 10 minutes → nothing removed;
+//   - Radarr's/Sonarr's own history must say that the file it had is missing from the disk (or Janitorr's log that it
+//     was Janitorr). Imported, upgraded or renamed in the last 10 minutes, on its way again (grabbed since, or in the
+//     queue), deleted by someone in Radarr/Sonarr itself, or never there (a 4K one still awaited) → nothing removed;
+//   - a show that goes with no episode left in it (its empty folder went) stays while Sonarr still gets others of it;
+//   - all of it is looked at once more right before each removal: minutes can pass before its turn;
 //   - the Seerr entry goes only with Radarr's/Sonarr's: they had it and don't now, or (not there: Janitorr removes from
 //     Radarr/Sonarr first, then Jellyfin drops it) their log says they removed it in the last 24 hours.
 //
@@ -35,7 +39,7 @@
 // done about a movie or a whole show (whole.mjs) or some seasons and episodes (parts.mjs).
 import { eventItem } from './text.mjs';
 import { janitorrLog } from './janitorr.mjs';
-import { arrQuestions, LATELY } from './deletion/arr.mjs';
+import { arrQuestions, LATELY, wentThroughIt } from './deletion/arr.mjs';
 import { CantTell, Held, NotYet, Stopped } from './deletion/errors.mjs';
 import { MOVIE, SERIES } from './deletion/kinds.mjs';
 import { removalLimits } from './deletion/limits.mjs';
@@ -43,7 +47,7 @@ import { partsRemover } from './deletion/parts.mjs';
 import { deletionState, CAP, WINDOW } from './deletion/state.mjs';
 import { stopSwitch } from './deletion/stopper.mjs';
 import { wholeRemover } from './deletion/whole.mjs';
-import { LOOK, RED, namesOf } from './deletion/words.mjs';
+import { LOOK, RED, isJanitorrs, namesOf } from './deletion/words.mjs';
 
 export { CAP, WINDOW, CantTell, Held, Stopped };
 
@@ -113,8 +117,16 @@ export function deletions({
   const stopper = stopSwitch(sleep);
   const limits = removalLimits({ state, stopper, now });
   const arr = arrQuestions({ stopper, now, recentMs, commandMs, commandPollMs });
-  const removeWhole = wholeRemover({ arr, seerr, limits, dryRun: isDryRun, changed, told, log });
-  const removeParts = partsRemover({ arr, janitorr, settle, currentItems, dryRun: isDryRun, changed, told, log, now });
+  /** The cleanup is off, or was turned off while this was being checked: told and done (true). */
+  function isOff(subject, what, test) {
+    if (cleanupOn() || test) return false;
+    log(`${what}: removed from Jellyfin (the cleanup is off: nothing else done)`);
+    told(subject, 'cleanup_off', {}, test);
+    return true;
+  }
+  const shared = { arr, dryRun: isDryRun, isOff, changed, told, log };
+  const removeWhole = wholeRemover({ ...shared, seerr, limits, cleanupOn });
+  const removeParts = partsRemover({ ...shared, janitorr, settle, currentItems });
   const startedAt = now();
   // The ids of the checks in hand, tests too
   const running = new Set();
@@ -348,12 +360,7 @@ export function deletions({
       told(subject, 'copy', { detail: 'a Leaving Soon copy' }, test);
       return true;
     }
-    if (!cleanupOn() && !test) {
-      log(`${what}: removed from Jellyfin (the cleanup is off: nothing else done)`);
-      told(subject, 'cleanup_off', {}, test);
-      return true;
-    }
-    return false;
+    return isOff(subject, what, test);
   }
 
   /** Runs `work`; when it throws CantTell, says so (`cantTell(why)`). */
@@ -407,7 +414,7 @@ export function deletions({
         found,
         isSame: (r) => (item.tmdb ? r.tmdb === item.tmdb : same(r.name, name) && r.year === year),
         againSaid: ', replaced',
-        byJanitorr: () => !!item.soon || janitorr.movie(item.path),
+        traces: () => ({ inLog: janitorr.movie(item.path), soon: !!item.soon, isSure: janitorr.hasLog() }),
         indexed: item.size ?? 0,
         what,
         test,
@@ -418,22 +425,32 @@ export function deletions({
   }
 
   /** A movie or a whole show: still gone from Jellyfin after the wait, and each instance that has it asked again. */
-  async function checkWhole({ isSame, againSaid = '', byJanitorr, send, ...subject }) {
+  async function checkWhole({ isSame, againSaid = '', traces, isOldNews = false, send, ...subject }) {
     const { item, kind, apps, found, what, test, entry } = subject;
     await settle(entry.at);
     // (back in the same place it has the same id; a test's item never went)
-    const again = (await currentItems()).find(
-      (r) => r.type === item.type && !(test && r.id === item.id) && isSame(r) && samePlace(r, item, apps.length),
-    );
+    const isBack = async () =>
+      (await currentItems()).find(
+        (r) => r.type === item.type && !(test && r.id === item.id) && isSame(r) && samePlace(r, item, apps.length),
+      );
+    const again = await isBack();
     if (again) {
       log(`${what}: Jellyfin has it again ("${again.name}"${againSaid}): not a deletion`);
       told(item, 'not_deleted', { detail: 'Jellyfin has it again' }, test);
       return null;
     }
-    for (const f of found) f.again = await arr.askAgain(f.app, kind, f.record);
+    const janitorrs = traces();
+    const look = async (f) => {
+      const answer = await arr.askAgain(f.app, kind, f.record, { since: entry.at, janitorr: janitorrs, isOldNews });
+      const isWaiting = !answer.gone && !answer.keep && isOldNews && (await arr.goesOn(f));
+      return isWaiting ? { keep: `${f.app.name} is still getting other episodes of it` } : answer;
+    };
+    for (const f of found) f.again = await look(f);
     return removeWhole({
       ...subject,
-      janitorr: byJanitorr(),
+      look,
+      isBack,
+      janitorr: isJanitorrs(janitorrs),
       send: (by, color, lines) =>
         send(by === 'janitorr' ? `Janitorr removed ${item.name}` : `${item.name} was deleted`, color, lines),
     });
@@ -465,15 +482,18 @@ export function deletions({
       log(`${what}: no single show in Sonarr by ${howLookedFor(known)}: nothing to do`);
       return null;
     }
-    return orCantTell(cantTell, () => {
-      if (!whole) return removeParts({ show: subject, items, found, what, test, at, send });
+    return orCantTell(cantTell, async () => {
+      const parts = items.filter((i) => i !== whole);
+      if (!whole || (!test && (await isKeptByJanitorr(whole, parts, found, at))))
+        return removeParts({ show: subject, items: parts, found, what, test, at, send });
       return checkWhole({
         kind: SERIES,
         item: whole,
         apps,
         found,
         isSame: (r) => (whole.tvdb ? r.tvdb === whole.tvdb : same(r.name, name) && r.year === whole.year),
-        byJanitorr: () => showByJanitorr(whole, items),
+        traces: () => tracesOfShow(whole, items),
+        isOldNews: isOnlyItsFolder(items),
         // Its size in the index, else its episodes' that went
         indexed: whole.size || episodesSize(items),
         what,
@@ -485,17 +505,39 @@ export function deletions({
   }
 
   /**
-   * Janitorr's doing only when every season that went was: its log says so, or it had its own copy in Leaving Soon (one
-   * season leaving soon doesn't make a show deleted by hand Janitorr's).
+   * Whether a show went only with the seasons Janitorr removed (their folder went too, when it was left empty): it
+   * leaves a show Sonarr still gets episodes of there on purpose.
    */
-  function showByJanitorr(show, items) {
+  async function isKeptByJanitorr(show, parts, found, at) {
+    if (isOnlyItsFolder(parts) || !isJanitorrs(tracesOfShow(show, parts))) return false;
+    await settle(at);
+    for (const f of found) {
+      // Sonarr notices what was deleted in Jellyfin only now: until then the last file that went is an older one
+      await arr.reachable(f.app, f.record.path);
+      await arr.rescan(f.app, SERIES, f.record.id);
+      const { events } = await arr.comingsAndGoings(f.app, SERIES, f.record.id);
+      if (wentThroughIt(events) && (await arr.goesOn(f))) return true;
+    }
+    return false;
+  }
+
+  /**
+   * What says that a whole show went by Janitorr's doing: its log, or a copy in Leaving Soon, for every season that went
+   * (one season leaving soon doesn't make a show deleted by hand Janitorr's).
+   */
+  function tracesOfShow(show, items) {
     const seasons = items.filter((i) => i.type === 'Season' && !i.leaving);
-    if (!seasons.length) return !!show.soon;
-    return seasons.every((i) => i.soon || janitorr.season(show.path, i.season));
+    const isSure = janitorr.hasLog();
+    if (!seasons.length) return { inLog: false, soon: !!show.soon, isSure };
+    const inLog = (i) => janitorr.season(show.path, i.season);
+    return { inLog: seasons.every(inLog), soon: seasons.every((i) => i.soon || inLog(i)), isSure };
   }
 
   return { hold, handle, resume, stop, heldList, confirm, dismiss };
 }
+
+/** A show that went from Jellyfin with no episode in it: they had gone before, and its empty folder now. */
+const isOnlyItsFolder = (items) => !items.some((i) => i.type === 'Episode' && i.path);
 
 const episodesSize = (items) => items.filter((i) => i.type === 'Episode').reduce((sum, i) => sum + (i.size ?? 0), 0);
 

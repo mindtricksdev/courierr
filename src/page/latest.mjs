@@ -12,13 +12,14 @@ export function newer(a, b) {
   return false;
 }
 
-/** { wanted() (the setting), now, fetchImpl } → a function resolving to the latest version, or null when not known. */
+/**
+ * { wanted() (the setting), now, fetchImpl } → a function giving the latest version, null when it isn't known (yet: it
+ * never waits for GitHub).
+ */
 export function latestVersion({ wanted, now, fetchImpl }) {
   const known = { at: 0, version: null };
-  return async function latest() {
-    if (!wanted()) return null;
-    if (now() - known.at < ASKED_EVERY) return known.version;
-    known.at = now();
+
+  async function ask() {
     try {
       const response = await fetchImpl(TAGS, {
         headers: { Accept: 'application/vnd.github+json' },
@@ -29,6 +30,14 @@ export function latestVersion({ wanted, now, fetchImpl }) {
       known.version = versions.reduce((best, v) => (!best || newer(v, best) ? v : best), null);
     } catch {
       // Not known: asked again later
+    }
+  }
+
+  return function latest() {
+    if (!wanted()) return null;
+    if (now() - known.at >= ASKED_EVERY) {
+      known.at = now();
+      ask();
     }
     return known.version;
   };

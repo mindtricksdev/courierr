@@ -1,8 +1,8 @@
 // A small MQTT 3.1.1 client, no packages (Courierr depends on nothing but Node). CONNECT with a username and password
 // (and a last will), PUBLISH at QoS 0 or 1 with retain, SUBSCRIBE (for scripts and tests), PINGREQ every keepalive, and
 // a reconnect with backoff. While the broker can't be reached, what's published waits in a queue (a retained topic
-// keeps only its newest value) and goes out, in order, once it's back; a QoS 1 message stays until the broker
-// acknowledges it.
+// keeps only its newest value) and goes out, in order, once it's back, unless it's too old by then; a QoS 1 message
+// stays until the broker acknowledges it.
 import { connect as tcp } from 'node:net';
 
 // The packets it sends or reads (SUBACK and PINGRESP only say that the broker is alive, as any packet does)
@@ -131,8 +131,8 @@ export function matches(filter, topic) {
 /**
  * Connects and stays connected: { host, port = 1883, username, password, clientId, keepalive = 30 (seconds),
  * will: { topic, payload, qos, retain }, onConnect() (after every CONNACK 0: publish what a fresh broker needs),
- * log(line), maxQueue = 1000 }.
- * Returns { publish(topic, payload, { qos, retain }), subscribe(filter, (topic, payload, { retain }) => …), close(),
+ * log(line), maxQueue = 1000, answerIn = 15000 (ms, the most a login takes: then it's tried again) }.
+ * Returns { publish(topic, payload, { qos, retain, keepFor }), subscribe(filter, (topic, payload, { retain }) => …), close(),
  * connected(), lastError(), downSince() }.
  */
 export function mqttClient({
@@ -147,6 +147,8 @@ export function mqttClient({
   log = () => {},
   maxQueue = 1000,
   backoff = [1, 2, 5, 10, 30, 60],
+  answerIn = 15000,
+  now = () => Date.now(),
 }) {
   let socket = null;
   let up = false;
@@ -183,8 +185,10 @@ export function mqttClient({
 
   function flush() {
     if (!up) return;
+    const isLate = (msg) => msg.until < now();
+    for (const [pid, msg] of unacked) if (isLate(msg)) unacked.delete(pid);
     for (const [pid, msg] of unacked) socket.write(publishPacket({ ...msg, id: pid, dup: true }));
-    const waiting = queue;
+    const waiting = queue.filter((msg) => !isLate(msg));
     queue = [];
     for (const msg of waiting) send(msg);
   }
@@ -203,6 +207,9 @@ export function mqttClient({
     socket = s;
     const feed = packetReader();
     s.setNoDelay(true);
+    // A port that's open with nobody behind it (a broker starting): no error comes by itself
+    const login = setTimeout(() => s.destroy(new Error('no answer to the login')), answerIn);
+    login.unref();
     s.on('connect', () => s.write(connectPacket({ clientId, username, password, keepalive, will })));
     s.on('data', (chunk) => {
       lastIn = Date.now();
@@ -213,12 +220,16 @@ export function mqttClient({
         lastError = error.message;
         return s.destroy();
       }
-      for (const p of packets) onPacket(p, s);
+      for (const p of packets) {
+        if (p.type === CONNACK) clearTimeout(login);
+        onPacket(p, s);
+      }
     });
     s.on('error', (error) => {
       lastError = error.code ?? error.message;
     });
     s.on('close', () => {
+      clearTimeout(login);
       if (socket !== s) return;
       const was = up;
       up = false;
@@ -281,10 +292,14 @@ export function mqttClient({
   open();
 
   return {
-    /** Sends now when connected, else queues it. A payload that isn't a string or Buffer is sent as JSON. */
-    publish(topic, payload, { qos = 0, retain = false } = {}) {
+    /**
+     * Sends now when connected, else queues it (keepFor: how long it's worth sending, ms; else always). A payload that
+     * isn't a string or Buffer is sent as JSON.
+     */
+    publish(topic, payload, { qos = 0, retain = false, keepFor = Infinity } = {}) {
       const isText = Buffer.isBuffer(payload) || typeof payload === 'string';
       const msg = { topic, payload: isText ? payload : JSON.stringify(payload), qos, retain };
+      msg.until = now() + keepFor;
       if (up) send(msg);
       else enqueue(msg);
     },
@@ -296,6 +311,8 @@ export function mqttClient({
     lastError: () => lastError,
     /** When it was last connected (or started), while it isn't; null while connected. */
     downSince: () => (up ? null : downSince),
+    /** What waits to be sent (not what's kept on the broker: that's told anew), given to the client that follows. */
+    handOver: () => queue.splice(0).filter((msg) => !msg.retain),
     /** How many messages wait to be sent or acknowledged. */
     pending: () => queue.length + unacked.size,
     /** Disconnects cleanly (sent what's queued first, when connected); the last will isn't sent. */
@@ -356,8 +373,9 @@ export function mqttProbe({
 /**
  * The broker as set on the page (or the environment), followed live: `set(conn)` with { host, port, username,
  * password } (null: none) makes a new client with `make(conn)` when it changed, and lets the old one go
- * (`farewell(old)` first, so the old broker doesn't keep saying Courierr is online). Returns { set, publish, connected,
- * downSince, configured, close }: publish() while there's no broker goes nowhere.
+ * (`farewell(old)` first, so the old broker doesn't keep saying Courierr is online). What still waited for the old one
+ * goes to the new. Returns { set, publish, connected, downSince, configured, close }: publish() while there's no broker
+ * goes nowhere.
  */
 export function mqttLink({ make, farewell = () => {} }) {
   let client = null;
@@ -370,6 +388,8 @@ export function mqttLink({ make, farewell = () => {} }) {
       const old = client;
       client = conn ? make(conn) : null;
       if (old) {
+        for (const { topic, payload, qos, until } of old.handOver?.() ?? [])
+          client?.publish(topic, payload, { qos, keepFor: until - Date.now() });
         farewell(old);
         old.close().catch(() => {});
       }

@@ -14,6 +14,10 @@ export const KEY_FILES = {
   sonarr: ['/sonarr/sonarr.db'],
 };
 
+/** The app writes to its database: how long to wait for it (ms), and how SQLite says that it still does. */
+const BUSY_FOR = 200;
+const SQLITE_BUSY = 5;
+
 /** In the order they're asked for the download client. */
 const ARRS = [
   ['radarr', 'Radarr'],
@@ -42,7 +46,8 @@ export function bazarrKey(text) {
  * on the read-only mount: then the file is read as it is (immutable).
  */
 export function arrClient(file) {
-  const db = new DatabaseSync(existsSync(`${file}-wal`) ? file : `file:${file}?immutable=1`, { readOnly: true });
+  const path = existsSync(`${file}-wal`) ? file : `file:${file}?immutable=1`;
+  const db = new DatabaseSync(path, { readOnly: true, timeout: BUSY_FOR });
   try {
     const rows = db.prepare('SELECT Enable, Priority, Implementation, Settings FROM DownloadClients').all();
     return fromArr(
@@ -60,10 +65,12 @@ export function arrClient(file) {
 
 /**
  * { seerr(), bazarr(), downloadClient() }: each app's key now, or null; the client as { type, url, username, password,
- * from: 'Radarr' }. A key file is read again only when it changed; one that's there but not ours to read is said once.
+ * from: 'Radarr' }. A key file is read again only when it changed; one that's there but not ours to read is said once;
+ * a database busy just now is as it was last read.
  */
 export function mountedKeys(files = KEY_FILES, log = () => {}) {
   const read = new Map();
+  const clients = new Map();
   const said = new Set();
   function sayOnce(file, line) {
     if (said.has(file)) return;
@@ -91,8 +98,11 @@ export function mountedKeys(files = KEY_FILES, log = () => {}) {
   function clientIn(file) {
     try {
       accessSync(file, constants.R_OK);
-      return arrClient(file);
+      const client = arrClient(file);
+      clients.set(file, client);
+      return client;
     } catch (error) {
+      if (error.errcode === SQLITE_BUSY) return clients.get(file) ?? null;
       if (error.code === 'EACCES') refused(file);
       else if (error.code !== 'ENOENT')
         sayOnce(file, `can't be read (${error.message}): the download client's login has to be typed`);

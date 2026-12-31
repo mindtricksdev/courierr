@@ -31,6 +31,8 @@ export function dropped(drop) {
 
 /** Why a file was skipped, in plain words (the page's Library), from what went wrong. */
 export function plainReason(why) {
+  if (/cover image/.test(why))
+    return "It has a cover image that a new copy wouldn't keep, so the file was left as it was.";
   if (/didn't check out|can't be read/.test(why))
     return "The new copy didn't match the original, so the file was left as it was.";
   if (/couldn't be replaced/.test(why)) return "The file couldn't be replaced, so it was left as it was.";

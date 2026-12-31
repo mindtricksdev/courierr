@@ -79,7 +79,7 @@ export function seerrEvents({
       message: `Requested by ${person(ev.username) || 'someone'}, approved automatically.`,
       icon: 'mdi:download-circle',
       color: '#4CAF50',
-      tag: 'jellyseerr_approved',
+      tag: `jellyseerr_approved ${ev.tmdb || ev.subject}`,
       logbook: logbook(`${titleCase(ev.mediaType)} '${ev.subject}' requested by ${person(ev.username)}`),
       facts: { requester: ev.email || ev.username },
     }),
@@ -96,7 +96,7 @@ export function seerrEvents({
         message: story || 'Ready to watch.',
         icon: 'mdi:check-circle',
         color: '#2196F3',
-        tag: 'jellyseerr_available',
+        tag: `jellyseerr_available ${ev.tmdb || ev.subject}`,
         ...whatsapp,
         logbook: logbook(`${titleCase(ev.mediaType)} '${ev.subject}' is now available. ${story}`.trim()),
         facts: { requester, took_seconds: seconds || undefined, took: took(seconds) },
@@ -110,7 +110,7 @@ export function seerrEvents({
         message: `${arr} didn't take it. Request it again, or check ${arr}.`,
         icon: 'mdi:alert-circle',
         color: '#F44336',
-        tag: 'jellyseerr_failed',
+        tag: `jellyseerr_failed ${ev.tmdb || ev.subject}`,
       };
     },
 
@@ -122,7 +122,7 @@ export function seerrEvents({
         message: comment ? `"${comment}"` : 'No details given.',
         icon: 'mdi:alert-octagon',
         color: '#FF9800',
-        tag: 'jellyseerr_issue',
+        tag: `jellyseerr_issue ${ev.tmdb || ev.subject}`,
       };
     },
   };

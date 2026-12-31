@@ -3,6 +3,66 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.16.0] - 2026-12-31
+
+### Added
+- **Jellyfin subtitles follow Bazarr** also turns off Jellyfin's **Remember subtitle selections** for every user. It
+  remembers a track's number, not its language, so it showed the wrong subtitles once a file got better ones or lost
+  some. Each title now starts with the right ones; others picked while watching aren't remembered for the next time.
+- A notification that couldn't be sent, because the service wasn't reached or asked to slow down, is sent again for up
+  to an hour, in order.
+
+### Changed
+- The cleanup after a deletion in Jellyfin removes something only when Radarr's or Sonarr's own history says that its
+  file went missing from the disk (or it was Janitorr), and asks everything again right before each removal.
+- An `.mkv` with a cover image in it keeps its unused languages: its copy had the cover as a second video track.
+- "Is leaving **within** 2 weeks" when Janitorr can delete it sooner, for example when the disk just filled past one of
+  its free space levels. While Janitorr only rehearses (`dry-run`), nothing is said.
+- "sam finished ..." comes for whoever plays something to its end. It almost never did with Jellyfin 12.
+- **Confirm** on a held deletion says what happened.
+- Wrong API keys are counted apart from wrong passwords, each once: a widget with an old key keeps nobody else out.
+- Playback messages that waited over 10 minutes for the broker aren't sent any more.
+
+### Fixed
+- Cleanup after a deletion in Jellyfin:
+  - A file deleted in Radarr or Sonarr to get a better one could be taken for a deletion, and the movie or show removed
+    with its request while the new file was on its way.
+  - A show left with no episode could be removed while Sonarr waits for others of it, or downloads them.
+  - A season someone deleted while it was in Leaving Soon was told as removed by Janitorr.
+  - Unticking the cleanup didn't stop a removal that waited its turn.
+- Unused languages:
+  - The first subtitle left in an `.mkv` could be marked as the default one. Its tracks keep their flags as they were.
+  - Bazarr's "Spanish (Latino)" and tracks tagged `spl` weren't taken for Spanish, so wanted ones could be removed.
+  - After a movie was cleaned up Radarr rescanned every movie, not only that one.
+  - A 4K movie could get the Bazarr profile of another title with the same number.
+  - An mp4 with chapters was never cleaned up. Those skipped until now are tried again.
+- Downloads:
+  - qBittorrent 5.2 and later couldn't connect.
+  - A video Radarr and Sonarr import but Courierr didn't know as one (`.mpg`, `.iso` and others) wasn't looked for in the
+    library before its torrent was removed.
+- Messages:
+  - A season that was deleted could be announced as "now available".
+  - A request deleted in Seerr could keep other seasons' messages from coming.
+  - A new Seerr, its requests numbered from 1 again, was taken for the old one.
+  - A request for a 4K copy could be announced when the other copy arrived.
+  - A movie or show whose title Seerr didn't know yet came without one.
+  - A failed sign-in named the wrong user when Jellyfin's language isn't English.
+  - Season 0 is "Specials", and one title's message doesn't replace another's any more.
+- The page:
+  - A Settings page left open on another device could put old settings back, or bring back a deleted connection.
+  - Saving one connection cleared what was typed in the others, and opened details closed at every refresh.
+  - The connections and the buttons of Notifications work with a keyboard, and leaving a page with unsaved changes asks
+    first, also with the browser's Back, Escape in a box, or signing out.
+  - A task that ended after you had moved to another page cleared what was typed there.
+  - It doesn't wait at every visit for an app that doesn't answer.
+  - When Courierr can't be reached, what's on the page stays, with what was opened or scrolled to, and it says that it
+    isn't up to date until it is.
+- A `settings.json` that can't be read, or only in part, is kept as `settings.json.bad` before a new one is written.
+- An app disconnected on the page could be connected again by itself, also after a restart.
+- **Jellyfin subtitles follow Bazarr** could set a user's language again after they picked their own, while another user's
+  couldn't be changed.
+- A `%` in the MQTT address's or the download client's password stopped Courierr without saying why. It says so now.
+
 ## [3.15.1] - 2026-12-31
 
 ### Fixed
@@ -474,6 +534,7 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.16.0]: https://github.com/mindtricksdev/courierr/compare/v3.15.1...v3.16.0
 [3.15.1]: https://github.com/mindtricksdev/courierr/compare/v3.15.0...v3.15.1
 [3.15.0]: https://github.com/mindtricksdev/courierr/compare/v3.14.0...v3.15.0
 [3.14.0]: https://github.com/mindtricksdev/courierr/compare/v3.13.0...v3.14.0

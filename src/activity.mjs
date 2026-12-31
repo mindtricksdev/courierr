@@ -16,6 +16,8 @@ import { itemTitle, watching, eventItem, pad, ago } from './text.mjs';
 
 /** A play read this late (Courierr was stopped, the socket down) is followed but not told: old news on the phones. */
 const STALE = 10 * 60000;
+/** Jellyfin marks what's played just before it logs its start. */
+const SAME_MOMENT = 5000;
 
 /**
  * { jellyfin (api), library (library.mjs), notify, event, log, file, publicUrl() (Jellyfin's public address, for
@@ -125,8 +127,8 @@ export function activityLog({
   }
 
   /**
-   * The item (from the index, else from Jellyfin) and the user's data for it ({ PlayCount, PlaybackPositionTicks,
-   * Played }).
+   * The item (from the index, else from Jellyfin) and the user's data for it ({ PlaybackPositionTicks, Played,
+   * LastPlayedDate }).
    */
   async function itemFor(itemId, userId) {
     const it = await jellyfin.get(`/Items/${itemId}?userId=${userId}&Fields=ProviderIds,Path`).catch(() => null);
@@ -147,7 +149,7 @@ export function activityLog({
 
   async function started(e) {
     const user = await userName(e.UserId);
-    const { item, data } = await itemFor(e.ItemId, e.UserId);
+    const { item } = await itemFor(e.ItemId, e.UserId);
     const sessions = (await jellyfin.get('/Sessions').catch(() => [])) ?? [];
     const session = sessions.find((s) => s.UserId === e.UserId && s.NowPlayingItem?.Id === e.ItemId);
     const play = {
@@ -158,7 +160,7 @@ export function activityLog({
       positionTicks: session?.PlayState?.PositionTicks ?? 0,
     };
     const key = `${e.UserId}|${e.ItemId}`;
-    const start = plays.start(key, { device: play.device, client: play.client, playCount: data?.PlayCount ?? null });
+    const start = plays.start(key, { device: play.device, client: play.client, date: Date.parse(e.Date) });
     if (start) await tell(play, start.kind, e);
     else log(`jellyfin: ${user} started ${watching(item)} again: the same start`);
   }
@@ -171,9 +173,10 @@ export function activityLog({
     const key = `${e.UserId}|${e.ItemId}`;
     const start = plays.started(key);
     const position = data?.PlaybackPositionTicks ?? 0;
-    // Played to the end: its play count went up since the start; without a start seen, played with no resume point
-    const hasCounts = start?.playCount != null && data?.PlayCount != null;
-    const finished = hasCounts ? data.PlayCount > start.playCount : !!data?.Played && position === 0;
+    // Played to the end: played, with no resume point. Played before that start says nothing about this time: Jellyfin
+    // 12 leaves it so until it's played to the end again
+    const isFromBefore = Date.parse(data?.LastPlayedDate) < start?.date - SAME_MOMENT;
+    const finished = !!data?.Played && position === 0 && !isFromBefore;
     const play = {
       user,
       item,
@@ -197,8 +200,22 @@ export function activityLog({
     if (note) await notify(note);
   }
 
+  /** Who a failed login was for: the text is in the server's language, the name mostly at its end. */
+  async function nameIn(text) {
+    const known = ((await jellyfin.get('/Users').catch(() => null)) ?? [])
+      .map((u) => u.Name)
+      .sort((a, b) => b.length - a.length);
+    const said = text.toLowerCase();
+    return (
+      known.find((name) => said.endsWith(` ${name.toLowerCase()}`)) ??
+      known.find((name) => said.startsWith(`${name.toLowerCase()} `)) ??
+      text.match(/^Failed login attempt from (.+)$/i)?.[1] ??
+      text.split(' ').at(-1)
+    );
+  }
+
   async function authFailed(e) {
-    const user = (e.Name ?? '').replace(/^.*\bfrom\s+/i, '') || 'unknown';
+    const user = (await nameIn((e.Name ?? '').trim())) || 'unknown';
     const address = (e.ShortOverview ?? '').replace(/^[^:]*:\s*/, '');
     const from = address ? ` from ${address}` : '';
     log(`jellyfin: failed login for ${user}${from}`);

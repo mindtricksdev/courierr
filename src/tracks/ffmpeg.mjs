@@ -31,6 +31,15 @@ function isInstalled(tool) {
   return existsSync(`/bin/${tool}`) || existsSync(`/usr/bin/${tool}`);
 }
 
+/**
+ * A stream's flags ("default+forced", "0": none) as ffmpeg's -disposition takes them. Always given: by itself ffmpeg
+ * marks the first track of a kind as the default one when none is.
+ */
+function flagsOf(stream) {
+  const set = Object.entries(stream?.disposition ?? {}).filter(([, on]) => on);
+  return set.map(([name]) => name).join('+') || '0';
+}
+
 /** What went wrong, from a command's stderr: its last line. */
 export const lastLine = (stderr) => stderr.trim().split('\n').pop();
 
@@ -41,22 +50,26 @@ export function videoTools({ run, signal }) {
     return run(first, rest, { signal });
   }
 
-  /** ffprobe's JSON for a file: its streams and format. */
+  /** ffprobe's JSON for a file: its streams, chapters and format. */
   async function probe(path) {
-    const args = ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', path];
+    const args = ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_chapters', '-show_format', path];
     const r = await low('ffprobe', args);
     if (r.status !== 0) throw new Error(`ffprobe: ${lastLine(r.stderr) || r.status}`);
     return JSON.parse(r.stdout);
   }
 
-  /** Copies the streams of `keep` (their indexes), the chapters and the metadata, as they are: run()'s result. */
-  function remux(from, to, { keep, format }) {
+  /**
+   * Copies the streams of `keep` (their indexes), the chapters and the metadata, as they are: run()'s result. `probed`:
+   * probe()'s of the original.
+   */
+  function remux(from, to, { keep, format, probed }) {
     return low('ffmpeg', [
       ...['-nostdin', '-hide_banner', '-v', 'error', '-y'],
       ...['-i', from],
       ...keep.flatMap((i) => ['-map', `0:${i}`]),
       ...['-map_metadata', '0', '-map_chapters', '0'],
       ...['-c', 'copy', '-max_muxing_queue_size', '9999'],
+      ...keep.flatMap((i, n) => [`-disposition:${n}`, flagsOf(probed.streams.find((s) => s.index === i))]),
       ...['-f', format, to],
     ]);
   }

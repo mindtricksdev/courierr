@@ -6,7 +6,9 @@
 //     refused counts, not a Jellyfin that didn't answer.
 //   A script: X-Api-Key with Courierr's own API key (Settings → General, like the *arr apps), or a Jellyfin API key
 //     (Jellyfin is asked whether it opens its activity log, which only an administrator may read: a plain user's own
-//     token is refused; the answer is kept 5 minutes).
+//     token is refused; the answer is kept 5 minutes). Refused keys are counted like wrong passwords, but apart, and
+//     the same one once: a widget with an old key must not keep a person with the right password out, nor another
+//     widget with a good key. A request with one is let in as if it had none.
 //   Settings → General → Authentication Required "Disabled for Local Addresses": a request from a private address
 //     (10/8, 172.16/12, 192.168/16, loopback, fc00::/7, fe80::/10) needs no sign-in, like the *arr apps, when the page
 //     was opened by its address or a local name (hostIsLocal).
@@ -16,6 +18,7 @@ export const COOKIE = 'courierr_session';
 const SESSION_MS = 30 * 86400000;
 const FAIL_WINDOW = 15 * 60000;
 const FAIL_MAX = 5;
+/** How long a key Jellyfin took isn't asked about again (one it refused: as long as it counts as a failure). */
 const KEY_MS = 5 * 60000;
 /** What only an administrator may ask of Jellyfin, and little to read. */
 const ADMIN_ONLY = '/System/ActivityLog/Entries?startIndex=0&limit=1';
@@ -90,6 +93,28 @@ const keyId = (key) => createHash('sha256').update(key).digest('hex');
 const cameFromHere = (req) =>
   isLocal(req.socket?.remoteAddress) && !PROXIED.some((h) => req.headers[h]) && hostIsLocal(req.headers.host);
 
+/** The failures of each address in the last 15 minutes: five, and it has to wait. */
+function failureCount(now) {
+  const byAddress = new Map();
+  const lately = (ip) => (byAddress.get(ip) ?? []).filter((at) => now() - at < FAIL_WINDOW);
+  return {
+    isOver: (ip) => lately(ip).length >= FAIL_MAX,
+    add(ip, at = now()) {
+      byAddress.set(ip, [...lately(ip), at]);
+    },
+    /** Takes back one counted at `at`. */
+    forgive(ip, at) {
+      const list = lately(ip);
+      const i = list.indexOf(at);
+      if (i >= 0) byAddress.set(ip, list.toSpliced(i, 1));
+    },
+    clear: (ip) => byAddress.delete(ip),
+    prune() {
+      for (const ip of byAddress.keys()) if (!lately(ip).length) byAddress.delete(ip);
+    },
+  };
+}
+
 /**
  * `jellyfin()` → { base } (where Jellyfin is, from Seerr's settings); `apiKey()`: Courierr's own key; `localOk()`:
  * whether local addresses may skip the sign-in.
@@ -103,8 +128,11 @@ export function authGate({
   fetchImpl = fetch,
 }) {
   const sessions = new Map();
-  const failures = new Map();
+  const failures = failureCount(now);
+  const refusedKeys = failureCount(now);
+  /** What Jellyfin said of a key, by its keyId(): { isGood, until (when it's asked again) }. */
   const keys = new Map();
+  const asking = new Map();
   const inflight = new Map();
   let inflightAll = 0;
   let pruned = 0;
@@ -115,8 +143,9 @@ export function authGate({
     if (t - pruned < PRUNE_EVERY) return;
     pruned = t;
     for (const [k, s] of sessions) if (s.expires <= t) sessions.delete(k);
-    for (const [k, list] of failures) if (!list.some((x) => t - x < FAIL_WINDOW)) failures.delete(k);
-    for (const [k, until] of keys) if (until <= t) keys.delete(k);
+    failures.prune();
+    refusedKeys.prune();
+    for (const [k, { until }] of keys) if (until <= t) keys.delete(k);
   }
 
   const base = () => {
@@ -125,43 +154,29 @@ export function authGate({
     return b;
   };
 
-  /** Whether this address has to wait: too many wrong passwords or keys lately. */
-  function limited(ip) {
-    const t = now();
-    const list = (failures.get(ip) ?? []).filter((x) => t - x < FAIL_WINDOW);
-    failures.set(ip, list);
-    return list.length >= FAIL_MAX;
-  }
-
   async function signIn(username, password, ip = '') {
     prune();
-    if (limited(ip)) throw new AuthError(429, 'Too many failed sign-ins: try again in 15 minutes');
+    if (failures.isOver(ip)) throw new AuthError(429, 'Too many failed sign-ins: try again in 15 minutes');
     if (!username || typeof username !== 'string' || typeof (password ?? '') !== 'string')
       throw new AuthError(400, 'Username and password, please');
     if ((inflight.get(ip) ?? 0) >= INFLIGHT_PER_IP || inflightAll >= INFLIGHT_ALL)
       throw new AuthError(429, 'Too many sign-ins at once: try again in a moment');
     // Counted before Jellyfin is asked, so a burst of guesses all count; taken back when it didn't refuse this one
     const at = now();
-    failures.get(ip).push(at);
+    failures.add(ip, at);
     inflight.set(ip, (inflight.get(ip) ?? 0) + 1);
     inflightAll++;
     try {
       return await ask(username, password, ip);
     } catch (error) {
-      if (![401, 403].includes(error.status)) forgive(ip, at);
+      // Jellyfin never said the password was wrong
+      if (![401, 403].includes(error.status)) failures.forgive(ip, at);
       throw error;
     } finally {
       inflightAll--;
       inflight.set(ip, inflight.get(ip) - 1);
       if (!inflight.get(ip)) inflight.delete(ip);
     }
-  }
-
-  /** Takes back a failure counted at `at`: Jellyfin never said the password was wrong. */
-  function forgive(ip, at) {
-    const list = failures.get(ip) ?? [];
-    const i = list.indexOf(at);
-    if (i >= 0) list.splice(i, 1);
   }
 
   async function ask(username, password, ip) {
@@ -196,7 +211,7 @@ export function authGate({
     const token = randomBytes(32).toString('base64url');
     const user = plain(body.User.Name);
     sessions.set(token, { user, expires: now() + SESSION_MS });
-    failures.delete(ip);
+    failures.clear(ip);
     log(`page: ${user} signed in`);
     return { token, user };
   }
@@ -212,12 +227,7 @@ export function authGate({
     const key = req.headers['x-api-key'] ?? new URL(req.url ?? '/', 'http://x').searchParams.get('apikey');
     if (typeof key === 'string') {
       if (apiKey() && same(key, apiKey())) return 'API key';
-      if (key.length >= 8 && key.length <= 256) {
-        const ip = req.socket?.remoteAddress ?? '';
-        const isKnown = keys.get(keyId(key)) > now();
-        if (!isKnown && limited(ip)) return null;
-        if (isKnown || (await opensJellyfin(key, ip))) return 'API key';
-      }
+      if (key.length >= 8 && key.length <= 256 && (await opens(key, req.socket?.remoteAddress ?? ''))) return 'API key';
     }
     return localOk() && cameFromHere(req) ? LOCAL : null;
   }
@@ -232,12 +242,29 @@ export function authGate({
     return null;
   }
 
+  /** Whether a key opens Jellyfin: as last said, else asked, once for several requests at the same time. */
+  function opens(key, ip) {
+    const id = keyId(key);
+    const known = keys.get(id);
+    if (known?.until > now()) return known.isGood;
+    if (refusedKeys.isOver(ip)) return false;
+    if (!asking.has(id))
+      asking.set(
+        id,
+        opensJellyfin(key, ip).finally(() => asking.delete(id)),
+      );
+    return asking.get(id);
+  }
+
   /**
-   * Whether it's a Jellyfin API key (or an administrator's token), asked of Jellyfin: a good one is remembered, one it
-   * refuses counts as a failure. Jellyfin not answering: not let in, and not counted.
+   * Whether it's a Jellyfin API key (or an administrator's token), asked of Jellyfin: its answer is remembered, a
+   * refusal counts as a failure. Jellyfin not answering: not let in, and neither.
    */
   async function opensJellyfin(key, ip) {
     const where = `${base()}${ADMIN_ONLY}`;
+    // Counted before Jellyfin is asked, as a password is (signIn)
+    const at = now();
+    refusedKeys.add(ip, at);
     let status = 0;
     try {
       const r = await fetchImpl(where, {
@@ -249,9 +276,11 @@ export function authGate({
     } catch {
       // It doesn't answer
     }
-    if (status === 200) keys.set(keyId(key), now() + KEY_MS);
-    else if (status === 401 || status === 403) failures.get(ip)?.push(now());
-    return status === 200;
+    const isGood = status === 200;
+    const isRefused = [401, 403].includes(status);
+    if (!isRefused) refusedKeys.forgive(ip, at);
+    if (isGood || isRefused) keys.set(keyId(key), { isGood, until: now() + (isGood ? KEY_MS : FAIL_WINDOW) });
+    return isGood;
   }
 
   return {
@@ -260,9 +289,9 @@ export function authGate({
     /** For other secrets typed by hand (the setup token): throws while `ip` waits; `failed(ip)` counts a wrong one. */
     guard(ip = '') {
       prune();
-      if (limited(ip)) throw new AuthError(429, 'Too many failed attempts: try again in 15 minutes');
+      if (failures.isOver(ip)) throw new AuthError(429, 'Too many failed attempts: try again in 15 minutes');
     },
-    failed: (ip = '') => failures.get(ip)?.push(now()) ?? failures.set(ip, [now()]),
+    failed: (ip = '') => failures.add(ip),
     signOut(req) {
       const m = (req.headers.cookie ?? '').match(new RegExp(`${COOKIE}=([^;]+)`));
       if (m) sessions.delete(m[1]);

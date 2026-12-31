@@ -5,6 +5,12 @@ import { trimSlash } from './files.mjs';
 
 const field = (name, label, more = {}) => ({ name, label, ...more });
 
+/** Telegram takes 4096 characters, title and message together. */
+const TELEGRAM_MOST = { title: 256, message: 3800 };
+
+/** A text's first `most` characters, never half of one. */
+const cut = (text, most) => (text.length > most ? `${text.slice(0, most - 1).replace(/[\uD800-\uDBFF]$/, '')}…` : text);
+
 /** Each type: its label, its fields (secret ones are never shown back), and how a message is sent. */
 export const NOTIFIERS = {
   ntfy: {
@@ -31,8 +37,8 @@ export const NOTIFIERS = {
         username: 'Courierr',
         embeds: [
           {
-            title: n.title.slice(0, 256),
-            description: n.message.slice(0, 4000),
+            title: cut(n.title, 256),
+            description: cut(n.message, 4000),
             ...(n.color ? { color: parseInt(n.color.replace('#', ''), 16) || undefined } : {}),
             ...(n.image ? { thumbnail: { url: n.image } } : {}),
             ...(n.url ? { url: n.url } : {}),
@@ -49,7 +55,7 @@ export const NOTIFIERS = {
     send: (f, n) =>
       post(`https://api.telegram.org/bot${f.token}/sendMessage`, {
         chat_id: f.chat,
-        text: `<b>${html(n.title)}</b>\n${html(n.message)}`,
+        text: `<b>${html(cut(n.title, TELEGRAM_MOST.title))}</b>\n${html(cut(n.message, TELEGRAM_MOST.message))}`,
         parse_mode: 'HTML',
         disable_web_page_preview: true,
       }),
@@ -95,6 +101,25 @@ const html = (s) =>
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
 
+/** What a request fails at before anything is sent: finding the server, or connecting to it. */
+const BEFORE_SENDING = ['getaddrinfo', 'connect'];
+/** Whether the server never got it, so it's safe to send again (a server with several addresses: at none of them). */
+const neverSent = (cause) =>
+  (cause?.errors ?? [cause]).every((e) => BEFORE_SENDING.includes(e?.syscall) || e?.code === 'UND_ERR_CONNECT_TIMEOUT');
+/** Not now: too many at once, or what's behind a proxy is starting. */
+const NOT_NOW = [429, 502, 503, 504];
+
+/** What went wrong; isTemporary: worth sending again, in retryIn ms when the server says it. */
+const failed = (message, more = {}) => Object.assign(new Error(message), more);
+
+/** How long a server asks to wait (ms): its Retry-After (seconds, or a date), Telegram's in its answer; else undefined. */
+async function askedToWait(r) {
+  const { parameters } = (await r.json().catch(() => null)) ?? {};
+  const said = r.headers.get('retry-after') ?? parameters?.retry_after;
+  const seconds = Number(said) || (Date.parse(said) - Date.now()) / 1000;
+  return seconds > 0 ? Math.min(seconds, 3600) * 1000 : undefined;
+}
+
 async function post(url, body, headers = {}) {
   let r;
   try {
@@ -102,12 +127,20 @@ async function post(url, body, headers = {}) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...headers },
       body: JSON.stringify(body),
+      // Followed, a POST turns into a GET: it would look sent
+      redirect: 'manual',
       signal: AbortSignal.timeout(15000),
     });
   } catch (error) {
-    throw new Error(`no answer (${error.cause?.code ?? error.name})`);
+    const why = error.cause?.code ?? error.name;
+    throw failed(`no answer (${why})`, { isTemporary: neverSent(error.cause) });
   }
-  if (!r.ok) throw new Error(`answered ${r.status}`);
+  if (r.ok) return;
+  const to = r.status < 400 && URL.parse(r.headers.get('location') ?? '', url);
+  // (only its host: the rest can hold the connection's secret)
+  if (to) throw failed(`answered ${r.status}: it's at ${to.origin} now, set that address`);
+  if (!NOT_NOW.includes(r.status)) throw failed(`answered ${r.status}`);
+  throw failed(`answered ${r.status}`, { isTemporary: true, retryIn: await askedToWait(r) });
 }
 
 /** A notify call ({ title, message, data }) → what the senders use. */
@@ -120,13 +153,13 @@ export const plain = (call) => ({
   call,
 });
 
-/** Sends one message through one connection; throws with what went wrong (never the connection's secrets). */
+/** Sends one message through one connection; throws failed()'s, with its name (never the connection's secrets). */
 export async function sendTo(connection, call) {
   const kind = NOTIFIERS[connection.type];
   if (!kind) throw new Error(`unknown type ${connection.type}`);
   try {
     await kind.send(connection.fields, plain(call));
   } catch (error) {
-    throw new Error(`${connection.name}: ${error.message}`);
+    throw failed(`${connection.name}: ${error.message}`, { isTemporary: error.isTemporary, retryIn: error.retryIn });
   }
 }

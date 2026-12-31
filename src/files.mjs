@@ -15,3 +15,12 @@ export const trimSlash = (p) => String(p ?? '').replace(/\/+$/, '');
 
 /** A file's identity: its device and inode (two hardlinks share it). */
 export const inode = (st) => `${st.dev}:${st.ino}`;
+
+/** The login in a URL: { username, password }; throws when it can't be read. */
+export function loginIn({ username, password }) {
+  try {
+    return { username: decodeURIComponent(username), password: decodeURIComponent(password) };
+  } catch {
+    throw new Error('a % in the username or password is written %25');
+  }
+}

@@ -1,11 +1,14 @@
 // Settings → Notifications: where the readable messages go besides MQTT, one tile per connection.
 import { api, attempt, post, saveSettings, toast } from '../lib/api.js';
-import { show, toolbar } from '../lib/frame.js';
-import { esc, field, input, label, note, onClick, section } from '../lib/html.js';
+import { keepUnsaved, mayLeave, redraw, toolbar } from '../lib/frame.js';
+import { esc, field, input, label, note, onClick, section, typedIn } from '../lib/html.js';
 import { icon } from '../lib/icons.js';
+import { sayLostSecret } from './connection-forms.js';
+
+const DELETED = 'This connection was deleted somewhere else meanwhile.';
 
 export async function notificationsPage(el) {
-  toolbar();
+  toolbar(el);
   const settings = await api('/settings');
   const { notifications, notifierTypes, features } = settings;
   const hasMqtt = !!settings.general.mqtt;
@@ -19,72 +22,119 @@ export async function notificationsPage(el) {
     `${note(about.join(''))}
     <div class="tiles">
       ${hasMqtt ? mqttTile(features) : ''}
-      ${notifications.map((c, i) => connectionTile(c, i, notifierTypes)).join('')}
-      <div class="tile add" id="add" tabindex="0" role="button" aria-label="Add a connection">${icon('plus')}</div>
+      ${notifications.map((c) => connectionTile(c, notifierTypes)).join('')}
+      <button class="tile add" id="add" aria-label="Add a connection">${icon('plus')}</button>
     </div>`,
   );
-  onClick(el, '.tile[data-index]', (tile) => editConnection(settings, Number(tile.dataset.index)));
-  onClick(el, '#add', () => chooseType(settings));
+  let isOpening = false;
+  onClick(el, '.tile[data-id]', async ({ dataset: { id } }) => {
+    if (isOpening) return;
+    isOpening = true;
+    await attempt(async () => {
+      // As it is now: it may have been changed in another tab, or on another device
+      const connection = (await api('/settings')).notifications.find((c) => c.id === id);
+      if (!el.isConnected) return;
+      if (connection) editConnection(el, notifierTypes, connection);
+      else {
+        toast(DELETED, 'error');
+        await redraw(el);
+      }
+    });
+    isOpening = false;
+  });
+  onClick(el, '#add', () => chooseType(el, notifierTypes));
 }
 
 const mqttTile = ({ notifications, haSensors }) => `
   <div class="tile" style="cursor:default">
     <div class="name">MQTT · Home Assistant</div>
-    ${label('arr/notify', notifications ? 'success' : 'ghost')} ${label('sensors', haSensors ? 'success' : 'ghost')}
+    <div>
+      ${label('arr/notify', notifications ? 'success' : 'ghost')} ${label('sensors', haSensors ? 'success' : 'ghost')}
+    </div>
     <div class="small muted" style="margin-top:6px">Settings → Connections</div>
   </div>`;
 
-const connectionTile = ({ name, type, enabled }, index, types) => `
-  <div class="tile" data-index="${index}" tabindex="0" role="button">
-    <div class="name">${esc(name)}</div>
-    ${enabled ? label('Enabled', 'success') : label('Disabled')} ${label(esc(types[type]?.label ?? type), 'info')}
-  </div>`;
+const connectionTile = ({ id, name, type, enabled }, types) => `
+  <button class="tile" data-id="${esc(id)}">
+    <span class="name">${esc(name)}</span>
+    <span>
+      ${enabled ? label('Enabled', 'success') : label('Disabled')} ${label(esc(types[type]?.label ?? type), 'info')}
+    </span>
+  </button>`;
 
-/** A box over the page; returns { el, close() }. */
-function modal(title, body, footer = '') {
-  const overlay = document.createElement('div');
-  overlay.className = 'overlay';
-  overlay.innerHTML = `
-    <div class="modal" role="dialog" aria-label="${esc(title)}">
+/**
+ * A box over the page in `el`, gone with it; returns { el, close() }. Something typed in it that isn't saved: asked
+ * before it's closed, and before the page is left.
+ */
+function modal(el, title, body, footer = '') {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'modal';
+  dialog.setAttribute('aria-label', title);
+  dialog.innerHTML = `
+    <div class="box">
       <header><span>${esc(title)}</span><button aria-label="Close">×</button></header>
       <div class="body">${body}</div>
       ${footer && `<footer>${footer}</footer>`}
     </div>`;
-  const close = () => overlay.remove();
-  overlay.querySelector('header button').onclick = close;
-  overlay.onclick = (e) => {
-    if (e.target === overlay) close();
+  const close = () => dialog.close();
+  const leave = () => mayLeave() && close();
+  dialog.querySelector('header button').onclick = leave;
+  // Pressed and let go outside the box: a text selected from inside it can end outside
+  let isPressedOutside = false;
+  dialog.onpointerdown = (e) => {
+    isPressedOutside = e.target === dialog;
   };
-  document.body.append(overlay);
-  return { el: overlay, close };
+  dialog.onclick = (e) => {
+    if (isPressedOutside && e.target === dialog) leave();
+  };
+  // As a key: a browser lets a page refuse only the first of two cancel events
+  dialog.onkeydown = (e) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    leave();
+  };
+  // A phone's Back
+  dialog.oncancel = (e) => {
+    if (!e.cancelable) return;
+    e.preventDefault();
+    leave();
+  };
+  dialog.onclose = () => {
+    keepUnsaved(el, false);
+    dialog.remove();
+  };
+  el.append(dialog);
+  dialog.showModal();
+  const drawn = typedIn(dialog);
+  dialog.oninput = () => keepUnsaved(el, typedIn(dialog) !== drawn);
+  return { el: dialog, close };
 }
 
-function chooseType(settings) {
-  const tiles = Object.entries(settings.notifierTypes).map(
+function chooseType(el, types) {
+  const tiles = Object.entries(types).map(
     ([type, { label: name }]) => `
-      <div class="tile" data-type="${type}" tabindex="0" role="button" style="width:200px;min-height:60px">
-        <div class="name">${esc(name)}</div>
-      </div>`,
+      <button class="tile" data-type="${type}" style="width:200px;min-height:60px">
+        <span class="name">${esc(name)}</span>
+      </button>`,
   );
   const box = modal(
+    el,
     'Add Connection',
     `<div class="tiles">${tiles.join('')}</div>
     ${note('Apprise’s API server reaches e-mail and many more services through one connection.')}`,
   );
   onClick(box.el, '.tile[data-type]', ({ dataset: { type } }) => {
     box.close();
-    editConnection(settings, settings.notifications.length, type);
+    editConnection(el, types, { type, name: types[type].label, enabled: true, fields: {} });
   });
 }
 
-/** The connection at `index` in the list, or a new one of `type` at its end. */
-function editConnection({ notifications, notifierTypes }, index, type) {
-  const isNew = index === notifications.length;
-  const connection = isNew
-    ? { type, name: notifierTypes[type].label, enabled: true, fields: {} }
-    : notifications[index];
-  const { label: typeName, fields } = notifierTypes[connection.type];
+/** A connection as it's saved, or a new one (no id yet). */
+function editConnection(el, types, connection) {
+  const isNew = !connection.id;
+  const { label: typeName, fields } = types[connection.type];
   const box = modal(
+    el,
     `${isNew ? 'Add' : 'Edit'} Connection - ${typeName}`,
     connectionFields(connection, fields),
     `<div class="left">${isNew ? '' : '<button class="btn danger" id="c-delete">Delete</button>'}</div>
@@ -100,10 +150,24 @@ function editConnection({ notifications, notifierTypes }, index, type) {
     enabled: control('on').checked,
     fields: Object.fromEntries(fields.map((f) => [f.name, control(`field-${f.name}`).value])),
   });
-  async function saveAll(list) {
-    await saveSettings({ notifications: list });
+  const isThis = (c) => !isNew && c.id === connection.id;
+  /** `now`, this connection as it is by now, with only what was changed here over it. */
+  function withChanges(now) {
+    const { fields: values, ...rest } = typed();
+    const changed = (given, before) => Object.entries(given).filter(([key, value]) => value !== (before[key] ?? ''));
+    return {
+      ...now,
+      ...Object.fromEntries(changed(rest, connection)),
+      fields: { ...now.fields, ...Object.fromEntries(changed(values, connection.fields)) },
+    };
+  }
+  /** `change(list)`: the connections as they are now (another tab may have changed them) → as they should be. */
+  async function save(change) {
+    const { notifications } = await api('/settings');
+    const saved = await saveSettings({ notifications: change(notifications) });
     box.close();
-    show();
+    await redraw(el);
+    return saved.notifications;
   }
   onClick(box.el, '#c-cancel', box.close);
   onClick(box.el, '#c-test', () =>
@@ -114,12 +178,20 @@ function editConnection({ notifications, notifierTypes }, index, type) {
   );
   onClick(box.el, '#c-save', () =>
     attempt(async () => {
-      await saveAll(notifications.toSpliced(index, 1, typed()));
+      const given = typed();
+      const saved = await save((list) => {
+        if (isNew) return [...list, given];
+        if (!list.some(isThis)) throw new Error(DELETED);
+        return list.map((c) => (isThis(c) ? withChanges(c) : c));
+      });
       toast('Connection saved');
+      const secrets = fields.filter((f) => f.secret);
+      const after = saved.find(isThis)?.fields;
+      if (!isNew) sayLostSecret(given.name, secrets, { before: connection.fields, given: given.fields, after });
     }),
   );
   onClick(box.el, '#c-delete', () => {
-    if (confirm(`Delete ${connection.name}?`)) attempt(() => saveAll(notifications.toSpliced(index, 1)));
+    if (confirm(`Delete ${connection.name}?`)) attempt(() => save((list) => list.filter((c) => !isThis(c))));
   });
 }
 
