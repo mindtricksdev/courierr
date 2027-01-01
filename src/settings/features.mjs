@@ -38,7 +38,8 @@ export const FEATURES = {
     needs: 'bazarr',
     help:
       'Remove audio and subtitles in languages you don’t use: subtitles stay in Bazarr’s languages, audio in the ' +
-      'original language plus those. The new copy is checked before it replaces the file.',
+      'original language plus those. An .mkv with no default audio track gets one, for sound in browsers. ' +
+      'The new copy is checked before it replaces the file.',
   },
   setSubtitles: {
     label: 'Jellyfin subtitles follow Bazarr',

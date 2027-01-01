@@ -5,7 +5,9 @@
 //   audio      the original language (Radarr's movie / Sonarr's show), the profile's languages, and untagged audio;
 //              other dubs go. Original language unknown, or no track in it: all of it stays
 //   the rest   video, cover art, fonts (attachments), chapters, metadata: all of it
-// A file with something to drop is remuxed losslessly (ffmpeg, -c copy) next to itself under a name Radarr, Sonarr and
+// A Matroska file with no audio track marked as default gets the mark on its original one: without it Jellyfin may send a
+// browser sound it can't play. With nothing to drop either, that alone is worth the copy (unless the sound is AAC).
+// A file with something to change is remuxed losslessly (ffmpeg, -c copy) next to itself under a name Radarr, Sonarr and
 // Jellyfin ignore (.<name>.courierr.partial~), checked (ffprobe: the same duration within 1 s, or, when a dropped track
 // was the longest, the copy as long as the kept tracks really are in the original, measured from its last packets;
 // exactly the streams kept, the video untouched), and swapped in atomically with the original's owner, group and mode.
@@ -197,7 +199,7 @@ export function trimmer({
       if (outcome === 'done') progress.bytes -= f.size ?? 0;
       else progress.bytesDone += f.size ?? 0;
       if (outcome === 'seeding') progress.waiting++;
-      if (outcome === 'trimmed') await sleep(pauseMs);
+      if (outcome === 'trimmed' || outcome === 'marked') await sleep(pauseMs);
     }
     return counts;
   }
@@ -329,17 +331,18 @@ export function trimmer({
 /**
  * tracks.json: { done and failed (every file looked at, by path: its size and mtime, and why it failed), waiting (done
  * but for its foreign subtitles, which wait for one in the profile's languages: the same as done), files (what was
- * trimmed in each, by path: the page's Library), firstPass, trimmed, freed, passes, current (the copy being made) }.
+ * trimmed in each, by path: the page's Library), firstPass, trimmed, freed, passes, current (the copy being made), marks
+ * (whether the files done were looked at for a default audio track too) }.
  */
 function loadState(file) {
-  const state = { done: {}, waiting: null, failed: {}, files: {}, firstPass: null, trimmed: 0, freed: 0, passes: 0 };
+  const state = { done: {}, waiting: {}, failed: {}, files: {}, firstPass: null, trimmed: 0, freed: 0, passes: 0 };
   try {
     if (file) Object.assign(state, JSON.parse(readFileSync(file, 'utf8')));
   } catch {
     // None yet
   }
-  // From before the waiting ones were told apart: any of them may be one
-  if (!state.waiting) Object.assign(state, { waiting: state.done, done: {} });
+  // Before 3.18 a file without a default audio track was done: each one is looked at once more
+  if (!state.marks) Object.assign(state, { done: {}, waiting: {}, marks: true });
   // Before 3.16 the chapters of an mp4 were taken for a missing track: worth another try
   for (const [path, { why }] of Object.entries(state.failed))
     if (/\.(mp4|m4v)$/i.test(path) && /streams instead of/.test(why)) delete state.failed[path];

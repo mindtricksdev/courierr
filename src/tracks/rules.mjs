@@ -61,7 +61,7 @@ export function externalLanguages(videoPath, { code, list = readdirSync }) {
  * profile language (in it, or next to it), every subtitle in it stays. No audio track in the original language, nor an
  * untagged one that may be it: all audio stays (it may be there under a code this doesn't know).
  * Returns { keep: [stream index], drop: [{ index, type, language }], waits (whether subtitles would go too once there's
- * a subtitle file in a profile language next to it) }.
+ * a subtitle file in a profile language next to it), mark (the audio track to mark as default, or null: audioToMark()) }.
  */
 export function chooseStreams(probe, { wanted, original, code, externalWanted = false }) {
   const streams = (probe.streams ?? []).filter((s) => !isChapterTrack(probe, s));
@@ -84,6 +84,7 @@ export function chooseStreams(probe, { wanted, original, code, externalWanted = 
     return true;
   };
   return {
+    mark: audioToMark(probe, ofType('audio').filter(keeps), { original, languageOf }),
     keep: streams.filter(keeps).map((s) => s.index),
     drop: streams
       .filter((s) => !keeps(s))
@@ -91,6 +92,28 @@ export function chooseStreams(probe, { wanted, original, code, externalWanted = 
     waits: profile.size > 0 && allSubtitles && ofType('subtitle').some((s) => !keepSubtitle(s)),
   };
 }
+
+/**
+ * The audio track to mark as the default one, when none of a Matroska file's kept ones (`audio`) is: its index, or null.
+ * Without that mark Jellyfin may send a browser Dolby or DTS as it is, instead of converting it: no sound. The first one
+ * in the original language, else an untagged one (it may be it), else the first; a commentary or an audio description
+ * only when there's nothing else. (An mp4 always has a default one.)
+ */
+function audioToMark(probe, audio, { original, languageOf }) {
+  if (!/matroska/.test(probe.format?.format_name) || audio.some((s) => s.disposition?.default)) return null;
+  const isExtra = (s) =>
+    s.disposition?.comment || s.disposition?.visual_impaired || /comment|descri/i.test(s.tags?.title ?? '');
+  const main = audio.filter((s) => !isExtra(s));
+  const inLanguage = (language) => main.find((s) => languageOf(s) === language);
+  const track = inLanguage(original) ?? inLanguage('') ?? main[0] ?? audio[0];
+  return track?.index ?? null;
+}
+
+/** ffprobe's JSON as it should be once the stream `index` is marked as default: what the copy is made and checked by. */
+export const withDefault = (probe, index) => ({
+  ...probe,
+  streams: probe.streams.map((s) => (s.index === index ? { ...s, disposition: { ...s.disposition, default: 1 } } : s)),
+});
 
 /**
  * Whether a remux kept what it should: `before` and `after` ffprobe's JSON, `keep` the indexes kept. A file's duration

@@ -312,6 +312,7 @@ function trimSetup({
   duration = '5400.0',
   copyDuration = duration,
   packets = undefined,
+  formatName = undefined,
 }) {
   const dir = mkdtempSync(join(tmpdir(), 'courierr-tracks-'));
   const movieDir = join(dir, 'movies', 'Stone Orchard (2003)');
@@ -346,7 +347,8 @@ function trimSetup({
   };
   const client = () => ({ torrents: async () => torrents });
   const ran = [];
-  const before = probe(streams, duration);
+  const named = (p) => ({ ...p, format: { ...p.format, format_name: formatName } });
+  const before = named(probe(streams, duration));
   const logs = [];
   const run = async (cmd, args) => {
     const all = [cmd, ...args];
@@ -360,21 +362,18 @@ function trimSetup({
           ? { status: 1, stdout: '', stderr: 'Invalid data' }
           : { status: 0, stdout: JSON.stringify(packets ?? { packets: [] }), stderr: '' };
       if (target === path && !ran.includes('ffmpeg')) return { status: 0, stdout: JSON.stringify(before), stderr: '' };
-      const kept = all.length && JSON.parse(readFileSync(`${target}.keep`, 'utf8'));
-      return {
-        status: 0,
-        stdout: JSON.stringify(
-          probe(
-            kept.map((i, n) => ({ ...before.streams.find((s) => s.index === i), index: n })),
-            copyDuration,
-          ),
-        ),
-        stderr: '',
-      };
+      const kept = JSON.parse(readFileSync(`${target}.keep`, 'utf8'));
+      const copied = kept.map(({ i, flags }, n) => ({
+        ...before.streams.find((s) => s.index === i),
+        index: n,
+        disposition: Object.fromEntries(flags.split('+').map((flag) => [flag, 1])),
+      }));
+      return { status: 0, stdout: JSON.stringify(named(probe(copied, copyDuration))), stderr: '' };
     }
     if (ffmpeg) return ffmpeg(target);
     const keep = [];
-    for (let i = 0; i < args.length; i++) if (args[i] === '-map') keep.push(Number(args[i + 1].split(':')[1]));
+    for (let i = 0; i < args.length; i++) if (args[i] === '-map') keep.push({ i: Number(args[i + 1].split(':')[1]) });
+    keep.forEach((k, n) => (k.flags = args[args.indexOf(`-disposition:${n}`) + 1]));
     writeFileSync(target, Buffer.alloc(2500));
     writeFileSync(`${target}.keep`, JSON.stringify(keep));
     // The copy's "probe" follows it when it's renamed
@@ -521,15 +520,18 @@ test("tracks: foreign subtitles kept for want of one in the profile's languages 
   assert.equal(await s.t.handle(s.file), 'trimmed');
   assert.match(s.logs.join('\n'), /removed 2 subtitles/);
   assert.equal(await s.t.handle(s.file), 'done');
-  // A tracks.json from before this was kept apart: looked at again, once, only with such a file next to it
+  // A tracks.json from before 3.18: everything done is looked at once more
   const old = trimSetup({ streams });
   const st = statSync(old.path);
   const kept = { done: { [old.path]: `${st.size}:${Math.round(st.mtimeMs)}` } };
   writeFileSync(old.stateFile, JSON.stringify(kept));
   const t = old.again();
   await t.refresh();
-  assert.equal(await t.handle(old.file), 'done');
-  assert.deepEqual(old.ran, []);
+  assert.equal(await t.handle(old.file), 'kept');
+  const later = old.again();
+  await later.refresh();
+  assert.equal(await later.handle(old.file), 'done', 'remembered after a restart too');
+  assert.deepEqual(old.ran, ['ffprobe']);
   writeFileSync(`${old.path.replace(/mkv$/, '')}en.srt`, 'x');
   assert.equal(await t.handle(old.file), 'trimmed');
   for (const x of [s, old]) rmSync(x.dir, { recursive: true, force: true });
@@ -1151,6 +1153,83 @@ test('tracks: a Matroska file with a cover is left as it is (its copy would have
   const copy = (disposition) => probe([streams[0], streams[1], { ...cover, index: 2, disposition }], '5400');
   assert.equal(verifyRemux(before, copy({ attached_pic: 1 }), [0, 1, 3], { code }), null);
   assert.match(verifyRemux(before, copy({}), [0, 1, 3], { code }), /no longer marked attached_pic/);
+});
+
+const MKV = 'matroska,webm';
+
+test('tracks: no default audio track in an mkv → the original one is to be marked (no commentary nor audio description); an mp4 or a marked one is left', () => {
+  const marked = (streams, { format_name = MKV, original = 'kor' } = {}) =>
+    chooseStreams({ streams, format: { format_name } }, { wanted: ES_EN, original, code }).mark;
+  const flag = (name) => ({ disposition: { [name]: 1 } });
+  assert.equal(marked([video(0), audio(1, 'eng'), audio(2, 'kor')]), 2);
+  assert.equal(marked([video(0), audio(1, 'kor', flag('comment')), audio(2, 'kor')]), 2);
+  assert.equal(marked([video(0), audio(1, 'kor', flag('comment'))]), 1, 'the only one');
+  assert.equal(marked([video(0), audio(1, 'eng'), audio(2, 'rus')], { original: null }), 1, 'original unknown');
+  assert.equal(marked([video(0), audio(1, 'rus', flag('default')), audio(2, 'kor')]), 2, 'the default one is dropped');
+  assert.equal(marked([video(0), audio(1, 'eng', flag('default')), audio(2, 'kor')]), null);
+  assert.equal(marked([video(0), audio(1, 'kor', flag('visual_impaired')), audio(2, 'kor')]), 2);
+  const titled = audio(1, 'kor', { tags: { language: 'kor', title: "Director's Commentary" } });
+  assert.equal(marked([video(0), titled, audio(2, 'kor')]), 2);
+  assert.equal(marked([video(0), audio(1, 'eng'), audio(2)]), 2, 'an untagged one may be the original');
+  assert.equal(marked([video(0), audio(1, 'kor')], { format_name: 'mov,mp4,m4a' }), null);
+  assert.equal(marked([video(0)]), null, 'no audio');
+});
+
+test('tracks: an mkv with nothing to drop is copied only to mark its audio as default, checked, and not counted as cleaned up', async () => {
+  const s = trimSetup({ streams: [video(0), audio(1, 'kor'), sub(2, 'eng')], formatName: MKV });
+  await s.t.refresh();
+  assert.equal(await s.t.handle(s.file), 'marked');
+  assert.deepEqual(
+    JSON.parse(readFileSync(`${s.path}.keep`, 'utf8')).map((k) => k.flags),
+    ['0', 'default', '0'],
+  );
+  assert.equal(statSync(s.path).mode & 0o777, 0o640);
+  assert.ok(s.calls.some((c) => c.startsWith('jellyfin POST /Items/abc/Refresh')));
+  assert.equal(s.t.status().trimmed, 0);
+  assert.deepEqual(s.t.files().trimmed, []);
+  assert.match(s.logs.join('\n'), /audio marked as the default track/);
+  assert.equal(await s.t.handle(s.file), 'done');
+
+  // Together with a removal: one copy
+  const both = trimSetup({ streams: [video(0), audio(1, 'kor'), audio(2, 'rus')], formatName: MKV });
+  await both.t.refresh();
+  assert.equal(await both.t.handle(both.file), 'trimmed');
+  assert.equal(JSON.parse(readFileSync(`${both.path}.keep`, 'utf8'))[1].flags, 'default');
+
+  // AAC isn't worth a copy by itself; made anyway, it gets the mark
+  const aac = (...more) => [video(0), audio(1, 'kor', { codec_name: 'aac' }), ...more];
+  const fine = trimSetup({ streams: aac(), formatName: MKV });
+  await fine.t.refresh();
+  assert.equal(await fine.t.handle(fine.file), 'kept');
+  const copied = trimSetup({ streams: aac(audio(2, 'rus')), formatName: MKV });
+  await copied.t.refresh();
+  assert.equal(await copied.t.handle(copied.file), 'trimmed');
+  assert.equal(JSON.parse(readFileSync(`${copied.path}.keep`, 'utf8'))[1].flags, 'default');
+  // A Matroska file named .mp4 would be written as another format
+  const named = `${s.path.slice(0, -3)}mp4`;
+  writeFileSync(named, 'x');
+  writeFileSync(`${named}.keep`, JSON.stringify([0, 1].map((i) => ({ i, flags: '0' }))));
+  assert.equal(await s.t.handle({ ...s.file, path: named }), 'kept');
+
+  // A copy that didn't get the mark is refused; a cover isn't worth losing for it, nor a warning
+  const bad = trimSetup({
+    streams: [video(0), audio(1, 'kor')],
+    formatName: MKV,
+    ffmpeg: (target) => {
+      writeFileSync(target, 'x');
+      writeFileSync(`${target}.keep`, JSON.stringify([0, 1].map((i) => ({ i, flags: '0' }))));
+      return { status: 0, stdout: '', stderr: '' };
+    },
+  });
+  await bad.t.refresh();
+  assert.equal(await bad.t.handle(bad.file), 'failed');
+  assert.equal(statSync(bad.path).size, 4000);
+  const cover = { ...video(2, { codec_name: 'mjpeg' }), disposition: { attached_pic: 1 } };
+  const covered = trimSetup({ streams: [video(0), audio(1, 'kor'), cover], formatName: MKV });
+  await covered.t.refresh();
+  assert.equal(await covered.t.handle(covered.file), 'kept');
+  assert.ok(!covered.ran.includes('ffmpeg'));
+  for (const x of [s, both, fine, copied, bad, covered]) rmSync(x.dir, { recursive: true, force: true });
 });
 
 test('tracks: an mp4 refused before 3.16 for its chapter track is tried again; any other failure stays', () => {

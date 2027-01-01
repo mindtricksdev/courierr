@@ -15,7 +15,15 @@ import {
 import { basename, dirname, extname, join } from 'node:path';
 import { size } from '../format.mjs';
 import { lastLine } from './ffmpeg.mjs';
-import { chooseStreams, externalLanguages, isCover, isDurationChange, languageTag, verifyRemux } from './rules.mjs';
+import {
+  chooseStreams,
+  externalLanguages,
+  isCover,
+  isDurationChange,
+  languageTag,
+  verifyRemux,
+  withDefault,
+} from './rules.mjs';
 import { dropped, nameOf, plainReason, removedSummary } from './words.mjs';
 
 /** The files it trims, and ffmpeg's name for each kind. */
@@ -63,15 +71,15 @@ export function fileTrimmer(parts) {
     const leave = whyLeave(f, before, key);
     if (leave) return leave;
 
-    const { probe, keep, drop, waits } = await plan(f);
+    const { probe: original, keep, drop, waits, mark, losesCover } = await plan(f);
     if (stopped()) return 'stopped';
-    if (!drop.length) {
+    if (!drop.length && mark === null) {
       lookedAt(f.path, key, waits);
       save();
       return 'kept';
     }
-    // ffmpeg would make its cover an ordinary video track (in an mp4 it stays a cover)
-    if (format === 'matroska' && probe.streams.some((s) => isCover(s) && keep.includes(s.index)))
+    const probe = mark === null ? original : withDefault(original, mark);
+    if (losesCover)
       return failed(f, key, { failure: "it has a cover image, which a copy wouldn't keep", permanent: true });
     if (await isPlaying(f)) return 'playing';
     if (!hasRoomFor(f.path, before.size)) {
@@ -87,9 +95,10 @@ export function fileTrimmer(parts) {
     state.current = null;
     if (result.failure) return failed(f, key, result);
     if (!result.replaced) return result.leave;
-    remember(f, { before, probe, keep, drop, waits });
+    if (drop.length) remember(f, { before, probe, keep, drop, waits });
+    else rememberMarked(f, waits);
     await tellApps(f).catch((error) => log(`${nameOf(f)}: done, but ${error.message}`));
-    return 'trimmed';
+    return drop.length ? 'trimmed' : 'marked';
   }
 
   /** Why a file isn't even probed, or null. */
@@ -139,7 +148,10 @@ export function fileTrimmer(parts) {
     (waits ? state.waiting : state.done)[path] = key;
   }
 
-  /** What a file keeps and drops, as a trim would decide it (check.mjs shows it too): probes it. */
+  /**
+   * What a file keeps, drops and marks as default, as a trim would decide it (check.mjs shows it too), and whether its
+   * copy would lose its cover: probes it.
+   */
   async function plan(f) {
     const { profile, wanted } = intent.profileOf(f);
     const { code } = intent;
@@ -147,13 +159,22 @@ export function fileTrimmer(parts) {
     const external = externalLanguages(f.path, { code });
     const original = intent.byName(f.original);
     const externalWanted = wanted.some((language) => external.has(language));
+    const chosen = chooseStreams(probe, { wanted, original, code, externalWanted });
+    const isMatroska = FORMATS[extname(f.path).toLowerCase()] === 'matroska';
+    // ffmpeg would make its cover an ordinary video track (in an mp4 it stays a cover)
+    const losesCover = isMatroska && probe.streams.some((s) => isCover(s) && chosen.keep.includes(s.index));
+    // The mark alone is worth a copy only when a browser may not play the sound (AAC plays everywhere)
+    const isAac = probe.streams.find((s) => s.index === chosen.mark)?.codec_name === 'aac';
+    const isWorthIt = chosen.drop.length > 0 || (!losesCover && !isAac);
     return {
       profile,
       wanted,
       original,
       external: [...external],
       probe,
-      ...chooseStreams(probe, { wanted, original, code, externalWanted }),
+      ...chosen,
+      mark: isMatroska && isWorthIt ? chosen.mark : null,
+      losesCover,
     };
   }
 
@@ -269,6 +290,16 @@ export function fileTrimmer(parts) {
     journal?.add({ kind: 'tracks', subject: f.title, text });
     save();
     log(`${text}: ${dropped(drop)}`);
+  }
+
+  /** A file with nothing removed, only its audio marked as the default track: the page's activity and the log. */
+  function rememberMarked(f, waits) {
+    lookedAt(f.path, statKey(statSync(f.path)), waits);
+    delete state.failed[f.path];
+    save();
+    const text = `${nameOf(f)}: audio marked as the default track, for sound in browsers`;
+    journal?.add({ kind: 'tracks', subject: f.title, text });
+    log(text);
   }
 
   /** How tracks.json names a file. */

@@ -3,6 +3,13 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.18.0] - 2027-01-01
+
+### Added
+- **Remove unused languages** also marks the original audio as the default track in an `.mkv` where none is. Without
+  that mark Jellyfin may send a browser Dolby or DTS sound it can't play: no sound on a laptop, fine on the phone. Files
+  already looked at are looked at once more for it.
+
 ## [3.17.0] - 2027-01-01
 
 ### Changed
@@ -542,6 +549,8 @@ First release: what Jellyfin's and Seerr's events mean, sent over MQTT, with no 
 - Cleanup after a real Jellyfin deletion (off by default): Leaving Soon copies and upgrades are never deletions.
 - An admin's request for someone else counts as approved.
 
+[3.18.0]: https://github.com/mindtricksdev/courierr/compare/v3.17.0...v3.18.0
+[3.17.0]: https://github.com/mindtricksdev/courierr/compare/v3.16.0...v3.17.0
 [3.16.0]: https://github.com/mindtricksdev/courierr/compare/v3.15.1...v3.16.0
 [3.15.1]: https://github.com/mindtricksdev/courierr/compare/v3.15.0...v3.15.1
 [3.15.0]: https://github.com/mindtricksdev/courierr/compare/v3.14.0...v3.15.0

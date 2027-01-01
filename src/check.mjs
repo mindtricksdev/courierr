@@ -150,8 +150,7 @@ async function checkTracks(path) {
     plan.external.length && `subtitle files next to it: ${plan.external.join(', ')}`,
   ];
   console.log(`${file.title}: ${about.filter(Boolean).join(', ')}`);
-  for (const stream of plan.probe.streams)
-    console.log(`${plan.keep.includes(stream.index) ? 'keep' : 'DROP'}  ${described(stream)}`);
+  for (const stream of plan.probe.streams) console.log(`${keptOrNot(plan, stream)}  ${described(stream)}`);
 }
 
 /** A track as ffprobe says it: "#2 subtitle subrip eng "SDH" sdh". */
@@ -161,4 +160,10 @@ function described({ index, codec_type: type, codec_name: codec, tags, dispositi
   if (disposition?.forced) parts.push('forced');
   if (disposition?.hearing_impaired) parts.push('sdh');
   return parts.join(' ');
+}
+
+/** What a trim would do with a track of plan()'s. */
+function keptOrNot({ keep, mark }, { index }) {
+  if (!keep.includes(index)) return 'DROP';
+  return index === mark ? 'keep, mark as default' : 'keep';
 }

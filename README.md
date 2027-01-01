@@ -268,6 +268,10 @@ using the language profile that title has in Bazarr, it keeps:
 - **Everything else**: the video, fonts, chapters. (An `.mkv` with a cover image in it is left as it is: a copy would
   make the cover a second video track.)
 
+It also repairs a common fault: an `.mkv` with no audio track marked as the default one. Without that mark Jellyfin may
+send a browser Dolby or DTS sound it can't play, and there's no sound. Courierr marks the original audio, in a copy made
+and checked the same way. With nothing to remove, AAC sound (it plays everywhere) and files with a cover are left alone.
+
 So a Spanish household with a Korean film keeps the Korean audio, the Spanish and English subtitles, and loses the
 rest.
 
