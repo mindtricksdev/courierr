@@ -1,7 +1,17 @@
 // Seerr's events, as its webhook sends them (the poller, seerr-poll.mjs, makes exactly those payloads): a request
 // auto-approved, available (with how long it took, and WhatsApp to whoever asked), failed, an issue reported. Each also
 // sets the arr status sensor and is told as it is (arr/event/seerr/<requested|available|failed|issue>).
-import { took, fulfilled, reminder, homeRelease, firstRelease, titleCase, person, withLink } from './text.mjs';
+import {
+  took,
+  fulfilled,
+  reminder,
+  homeRelease,
+  firstRelease,
+  titleCase,
+  person,
+  requestTag,
+  withLink,
+} from './text.mjs';
 
 /** The events it handles, and their names on MQTT. */
 const EVENTS = {
@@ -79,7 +89,7 @@ export function seerrEvents({
       message: `Requested by ${person(ev.username) || 'someone'}, approved automatically.`,
       icon: 'mdi:download-circle',
       color: '#4CAF50',
-      tag: `jellyseerr_approved ${ev.tmdb || ev.subject}`,
+      tag: requestTag(ev.mediaType, ev.tmdb || ev.subject),
       logbook: logbook(`${titleCase(ev.mediaType)} '${ev.subject}' requested by ${person(ev.username)}`),
       facts: { requester: ev.email || ev.username },
     }),
@@ -96,7 +106,8 @@ export function seerrEvents({
         message: story || 'Ready to watch.',
         icon: 'mdi:check-circle',
         color: '#2196F3',
-        tag: `jellyseerr_available ${ev.tmdb || ev.subject}`,
+        tag: requestTag(ev.mediaType, ev.tmdb || ev.subject),
+        priority: 'high',
         ...whatsapp,
         logbook: logbook(`${titleCase(ev.mediaType)} '${ev.subject}' is now available. ${story}`.trim()),
         facts: { requester, took_seconds: seconds || undefined, took: took(seconds) },
@@ -110,7 +121,8 @@ export function seerrEvents({
         message: `${arr} didn't take it. Request it again, or check ${arr}.`,
         icon: 'mdi:alert-circle',
         color: '#F44336',
-        tag: `jellyseerr_failed ${ev.tmdb || ev.subject}`,
+        tag: requestTag(ev.mediaType, ev.tmdb || ev.subject),
+        priority: 'high',
       };
     },
 

@@ -420,7 +420,7 @@ Some examples (made-up titles):
 
 | When | Message on `arr/notify` | Notes | Event |
 |---|---|---|---|
-| A request is auto-approved in Seerr | **The Glass Orchard (2024) was requested**<br>Requested by Ana, approved automatically. | Seerr's poster, a "View" button to Seerr | `seerr/requested` |
+| A request is auto-approved in Seerr | **The Glass Orchard (2024) was requested**<br>Requested by Ana, approved automatically. | Seerr's poster, a "View" button to Seerr. On the phone, "is now available" or "failed" takes its place | `seerr/requested` |
 | A requested season is there | **Harbor Lights season 2 is now available**<br>Requested by Ana. It took 2 hours 5 minutes. 3 episodes so far.<br><br>Requested before it was released:<br>Requested by Ana 5 months before release. Ready 15 hours after it came out. | Once, when every episode released so far can be watched (or after 6 hours with nothing new, with how many are missing). Seerr's own "available", which comes only with the last episode, isn't sent on top. WhatsApp-ready text for the requester: `Harbor Lights season 2 is ready to watch (3 episodes so far)`, and when they requested it before it was released: `Released 15 hours ago. You requested it 5 months ago.` | `seerr/available`, when the season is complete |
 | A new episode of it | **New episode of Harbor Lights**<br>S2E4 "Salt Marsh" is ready to watch. Released 2 hours ago. | One that arrives early: "Will be released in 2 hours." One message for several that arrive together. WhatsApp-ready text for the requester: the same sentence | `jellyfin/item_added` |
 | A requested movie is there | **The Glass Orchard (2024) is now available**<br>Requested by Ana. It took 2 hours 5 minutes.<br>*its overview*<br><br>Requested before its digital or disc release:<br>Requested by Ana 5 weeks before its home release. Ready 1 day early. | Once, as it arrives in Jellyfin (Seerr's own "available", minutes later, isn't sent on top; it's the message when Courierr didn't see it arrive). The poster, "View" and "View on IMDB" buttons; WhatsApp-ready text for the requester (`whatsapp_to`: their Seerr email, `whatsapp_message`: `"The Glass Orchard (2024)" is ready to watch`, and when they requested it before that release: `Its home release was 2 days ago. You requested it 5 weeks ago.`) | `jellyfin/item_added`, `seerr/available` |
@@ -453,7 +453,7 @@ Courierr also adds an **arr** device to Home Assistant, with no YAML:
 
 | Topic | Retained | Payload |
 |---|---|---|
-| `arr/notify` | no (QoS 1) | A message: `{ title, message, data: { tag, group, channel, color, notification_icon, importance?, persistent?, image?, actions?, whatsapp_to?, whatsapp_message?, logbook? } }` |
+| `arr/notify` | no (QoS 1) | A message: `{ title, message, data: { tag, group, channel, color, notification_icon, importance?, priority?, persistent?, image?, actions?, whatsapp_to?, whatsapp_message?, logbook? } }` |
 | `arr/event/<source>/<type>` | no (QoS 1) | What happened, as JSON, with `source`, `type`, `at` |
 | `arr/state/<name>` | yes | A sensor's value |
 | `homeassistant/sensor/arr/<name>/config` | yes | Discovery: one device, **arr** |

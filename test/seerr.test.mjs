@@ -720,13 +720,7 @@ test('MEDIA_AVAILABLE → how long it took (request → Radarr import), who aske
     );
     assert.deepEqual(
       [note.icon, note.color, note.tag, note.group, note.image],
-      [
-        'mdi:check-circle',
-        '#2196F3',
-        'jellyseerr_available 700101',
-        'jellyseerr',
-        'https://image.tmdb.org/ember-tide.jpg',
-      ],
+      ['mdi:check-circle', '#2196F3', 'requested movie 700101', 'jellyseerr', 'https://image.tmdb.org/ember-tide.jpg'],
     );
     assert.deepEqual(note.logbook, {
       name: 'Seerr',
@@ -738,9 +732,10 @@ test('MEDIA_AVAILABLE → how long it took (request → Radarr import), who aske
       title: 'Ember Tide (2021) is now available',
       message: 'Requested by Ana. It took 1 hour 25 minutes.',
       data: {
-        tag: 'jellyseerr_available 700101',
+        tag: 'requested movie 700101',
         group: 'jellyseerr',
         channel: 'Media requests',
+        priority: 'high',
         color: '#2196F3',
         notification_icon: 'mdi:check-circle',
         image: 'https://image.tmdb.org/ember-tide.jpg',
@@ -855,12 +850,12 @@ test("approved, failed, issue: titles, icons, colours, tags; anything else isn't
     assert.equal(approved.message, 'Requested by ana, approved automatically.');
     assert.deepEqual(
       [approved.icon, approved.color, approved.tag],
-      ['mdi:download-circle', '#4CAF50', 'jellyseerr_approved 700101'],
+      ['mdi:download-circle', '#4CAF50', 'requested movie 700101'],
     );
     assert.equal(failed.title, 'The request for Ember Tide (2021) failed');
     assert.deepEqual(
       [failed.icon, failed.color, failed.tag],
-      ['mdi:alert-circle', '#F44336', 'jellyseerr_failed 700101'],
+      ['mdi:alert-circle', '#F44336', 'requested movie 700101'],
     );
     assert.deepEqual([issue.title, issue.message], ['Someone reported a problem with Ember Tide (2021)', '"Sand."']);
     assert.equal(custom.message, 'Requested by bob, approved automatically.');

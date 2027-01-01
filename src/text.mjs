@@ -199,3 +199,9 @@ export function eventItem(it, { ids = false } = {}) {
     ...(ids ? { tmdb: it.tmdb, imdb: it.imdb, tvdb: it.tvdb } : {}),
   };
 }
+
+/**
+ * The tag of what's told about a request, by its movie or show (Seerr's type, tmdb id): it's one story, so on a phone
+ * "now available" or "failed" takes the place of "was requested".
+ */
+export const requestTag = (mediaType, id) => `requested ${mediaType} ${id}`;

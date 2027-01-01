@@ -4,8 +4,8 @@
 //   arr/event/<source>/<type>   what happened, as clean JSON (not retained): for anything that wants to react
 // A message:
 //   { title, message,
-//     data: { tag, group, channel, importance?, color, notification_icon, image? (the poster), actions?, persistent?,
-//             whatsapp_to? (the requester's Seerr email or name), whatsapp_message?,
+//     data: { tag, group, channel, importance?, priority?, color, notification_icon, image? (the poster), actions?,
+//             persistent?, whatsapp_to? (the requester's Seerr email or name), whatsapp_message?,
 //             logbook?: { name, message, entity_id? } } }
 // Nothing else at the top level. The companion app ignores the keys it doesn't know (whatsapp_*, logbook): they're for
 // an automation that does more than the push.
@@ -22,6 +22,8 @@ const DATA = [
   'group',
   'channel',
   'importance',
+  // 'high': Android shows it at once, asleep or not (no ttl: 0, which loses it on a phone without signal)
+  'priority',
   'color',
   'icon',
   'image',

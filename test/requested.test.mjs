@@ -151,6 +151,39 @@ test('a show still airing: once when what is released is there, then each new ep
   }
 });
 
+test("asked for, then there (or failed): one notification on the phone, the new one in the old one's place", async () => {
+  const w = await world();
+  const seerr = (type, media = { media_type: 'tv', tmdbId: '800201', tvdbId: '900201' }) =>
+    w.t.app.seerr.handle({
+      notification_type: type,
+      subject: 'Copper Lane (2026)',
+      media,
+      request: { request_id: '7', requestedBy_username: 'Ana' },
+    });
+  w.sonarr[1] = { 1: { has: true, at: w.clock.at - 900 * HOUR } };
+  try {
+    await seerr('MEDIA_AUTO_APPROVED');
+    await w.come(copper, ep(1));
+    await seerr('MEDIA_FAILED');
+    await seerr('MEDIA_AUTO_APPROVED', { media_type: 'movie', tmdbId: '800201' });
+    const [asked, there, failed, movie] = w.t.notes();
+    assert.deepEqual(
+      [asked.title, there.title, failed.title],
+      [
+        'Copper Lane (2026) was requested',
+        'Copper Lane season 1 is now available',
+        'The request for Copper Lane (2026) failed',
+      ],
+    );
+    assert.equal(asked.tag, 'requested tv 800201');
+    assert.deepEqual([there.tag, failed.tag], [asked.tag, asked.tag]);
+    assert.notEqual(movie.tag, asked.tag, 'a movie with the same TMDB number is another story');
+    assert.deepEqual([asked.priority, there.priority, failed.priority], [undefined, 'high', 'high']);
+  } finally {
+    await w.t.stop();
+  }
+});
+
 test('a whole season file by file, or two of them: one message', async () => {
   const w = await world({ seasons: [1, 2] });
   const past = w.clock.at - 900 * HOUR;

@@ -1,6 +1,6 @@
 // The messages for whoever asked: the notification, and the WhatsApp text for them (sent when Seerr says who they are).
 import { shortAvailable } from '../seerr.mjs';
-import { fulfilled, listed, numbered, poster, reminder, seasonsText, withLink } from '../text.mjs';
+import { fulfilled, listed, numbered, poster, reminder, requestTag, seasonsText, withLink } from '../text.mjs';
 
 const REQUESTS = { group: 'jellyseerr', channel: 'Media requests' };
 const LIBRARY = { group: 'jellyfin', channel: 'Media library' };
@@ -10,11 +10,11 @@ const imdbLink = (id) => link('View on IMDB', `https://www.imdb.com/title/${id}`
 const lines = (...parts) => parts.filter(Boolean).join('\n');
 const sentences = (...parts) => parts.filter(Boolean).join(' ');
 
-/** What every one has: `it` is the movie or show, `links` its buttons, `who` asked (text: what they get). */
-const common = ({ it, links, who, text, jellyfinUrl }) => ({
+/** What every one has: `it` is the movie or show (`type`: Seerr's word for it), `links` its buttons, `who` asked (text: what they get). */
+const common = ({ it, type, links, who, text, jellyfinUrl }) => ({
   color: '#2196F3',
   image: poster({ id: it?.id }, jellyfinUrl),
-  tag: `requested ${it?.id ?? ''}`,
+  tag: requestTag(type, it?.tmdb || it?.id || ''),
   ...(links.some(Boolean) ? { actions: links.filter(Boolean) } : {}),
   ...(who.to ? { whatsapp_to: who.to, whatsapp_message: text } : {}),
 });
@@ -37,9 +37,11 @@ export function seasonsNote({ name, show, seasons, looks, who, arrived, page, se
     title: `${what} ${are} now available`,
     message: sentences(fulfilled({ name: who.name, ...times }), count && `${count}.`) || 'Ready to watch.',
     icon: 'mdi:check-circle',
+    priority: 'high',
     ...REQUESTS,
     ...common({
       it: show,
+      type: 'tv',
       links: [seerrUrl && show?.tmdb && link('View', `${seerrUrl}/tv/${show.tmdb}`)],
       who,
       text: withLink(ready + reminder({ ...times, now, several: isSeveral }), page, jellyfinUrl),
@@ -65,9 +67,11 @@ export function movieNote({ movie, who, release, seerrUrl, jellyfinUrl, now }) {
     title: `${title} is now available`,
     message: lines(fulfilled({ name: who.name, ...times }), String(movie.overview ?? '').trim()) || 'Ready to watch.',
     icon: 'mdi:check-circle',
+    priority: 'high',
     ...REQUESTS,
     ...common({
       it: movie,
+      type: 'movie',
       links: [seerrUrl && link('View', `${seerrUrl}/movie/${movie.tmdb}`), movie.imdb && imdbLink(movie.imdb)],
       who,
       text: withLink(shortAvailable(title) + reminder({ ...times, now }), movie, jellyfinUrl),
@@ -94,6 +98,7 @@ export function episodesNote({ name, show, episodes, who, when, page, jellyfinUr
     ...LIBRARY,
     ...common({
       it: show,
+      type: 'tv',
       links: [show?.imdb && imdbLink(show.imdb)],
       who,
       text: withLink(`${title}: ${text}`, only ?? page, jellyfinUrl),

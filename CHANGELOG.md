@@ -3,6 +3,14 @@
 What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.17.0] - 2027-01-01
+
+### Changed
+- A request is one notification on the phone: "is now available" or "failed" takes the place of "was requested"
+  instead of coming next to it, and still makes a sound.
+- "Is now available" and a failed request are sent with high priority, so Android shows them at once, not when the
+  phone next wakes up.
+
 ## [3.16.0] - 2026-12-31
 
 ### Added
